@@ -1,9 +1,9 @@
-// The 5.1 pan gains (sdk/runtime/audio/surround.h) run on this Mac over directions as a 3D voice has them in the listener's own axes
-// (right, up, ahead), with no game and no device. Prints a PASS or FAIL line for each case; exits 1 if any is wrong.
+// The 5.1 pan gains and the choice of the speaker mode (sdk/runtime/audio/surround.h) run on this Mac over directions as a 3D voice has
+// them in the listener's own axes (right, up, ahead) and over the setting and the device's channel counts, with no game and no device. Prints a PASS or FAIL line for each case; exits 1 if any is wrong.
 // tools/check_surround.sh builds and runs it.
 #include <cmath>
 #include <cstdio>
-#include <initializer_list>
+#include <cstring>
 
 #include "audio/surround.h"
 
@@ -79,6 +79,15 @@ int main() {
     Check(bad_range == 0, "gains stay between 0 and 1");
     Check(rising, "on the level, the back share only grows from ahead to behind");
     Check(Near(Six(0.5f, 0.25f, 0, 0, 3).g[0], 0.5f) && Near(Six(0.5f, 0.25f, 0, 0, 3).g[1], 0.25f), "the stereo law's left and right are kept in front");
+    // [audio] speakers (0 auto, 1 stereo, 2 5.1) and the output device's channels
+    auto mode = [](unsigned setting, unsigned device) { return audio::ChooseSpeakers(setting, device).channels; };
+    Check(mode(0, 2) == 2 && mode(0, 1) == 2 && mode(0, 4) == 2, "auto: stereo on a device with fewer than 6 channels");
+    Check(mode(0, 6) == 6 && mode(0, 8) == 6, "auto: 5.1 on a device with 6 or more channels (5.1, 7.1)");
+    Check(mode(1, 8) == 2 && mode(1, 6) == 2 && mode(1, 2) == 2, "stereo: stereo on any device");
+    Check(mode(2, 2) == 6 && mode(2, 6) == 6 && mode(2, 8) == 6, "5.1: 5.1 on any device (a stereo device is mixed down by the output)");
+    Check(std::strcmp(audio::ChooseSpeakers(0, 6).how, "auto") == 0 && std::strcmp(audio::ChooseSpeakers(2, 2).how, "the setting") == 0,
+          "the log names what decided it: auto, or the setting");
+    Check(mode(7, 8) == 6 && mode(7, 2) == 2, "a value that is no mode counts as auto");
     std::printf("%d directions\n", n);
     return g_fail;
 }

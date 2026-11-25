@@ -21,6 +21,18 @@ inline float StraightAngle(float a, float b) {
 }
 }  // namespace detail
 
+// The speaker mode the output opens in, from [audio] speakers (0 auto, 1 stereo, 2 5.1) and the channels the output device reports: 6
+// for the 5.1 mix, 2 for the stereo mix. Auto takes 5.1 when the device has 6 or more channels. how says what decided it, for the log.
+struct SpeakerMode {
+    unsigned channels;
+    const char* how;
+};
+inline SpeakerMode ChooseSpeakers(unsigned setting, unsigned device_channels) {
+    if (setting == 1) return {2, "the setting"};
+    if (setting == 2) return {6, "the setting"};
+    return {device_channels >= 6 ? 6u : 2u, "auto"};
+}
+
 // How a 3D voice at (right, up, ahead) from the listener, in the listener's own axes, splits between the front and the rear pair.
 // From the XDK's CFullHrtfSource::CalcFrontRearGains (Buffy's XBE, 0x5A94F5): the share of the power at the rear is
 // 1/2 + (1 - elevation / 90) (azimuth / 90 - 1), kept between 0 and 1, with the azimuth from 0 (ahead) to 180 (behind) and the elevation from

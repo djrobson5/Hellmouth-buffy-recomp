@@ -74,7 +74,13 @@ What this port changed:
     to both pairs at 0.707.
   - `sdk/runtime/audio/surround.h` (new): the front and back gains of a direction, from the XDK's `CFullHrtfSource::CalcFrontRearGains`, and the six
     speaker gains; `tools/surround_check.cpp` runs them (`tools/check_surround.sh`, from `tools/gates.sh`).
-  - `sdk/runtime/audio/xaudio2.cpp`, `sdk/host/audio_sdl.cpp`, `sdk/harness/null_audio.cpp`: pass the mixer its channel count (still 2 here).
+  - `sdk/runtime/audio/surround.h`: `ChooseSpeakers`, the speaker mode from `[audio] speakers` and the device's channels (auto: 5.1 from 6 channels up).
+  - `sdk/runtime/app/app.h`, `settings_list.cpp`, `overlay.cpp`: `[audio] speakers` (`auto`, `stereo`, `5.1`), on F10's Game page and in the Mac
+    launcher's list: it takes effect while playing.
+  - `sdk/host/audio_sdl.cpp`: the SDL stream is opened at the device's own channel count and its mixer end is the speaker mode (2 or 6 channels, SDL's
+    order, changed while playing when the setting changes); the log names the mode, what chose it and the device's channels.
+  - `sdk/runtime/audio/xaudio2.cpp`, `sdk/harness/null_audio.cpp`: pass the mixer its channel count (2: Windows stays stereo, and says so when
+    `speakers` is `5.1`).
   - `--prepare` (`app::PrepareOnly`, in `game_code.cpp`, called from `main.cpp` before the settings are read): the same build with no
     window, `progress` lines on stdout, exit 0 or `kExitBuildFailed` with the reason on stderr.
   - `sdk/tools/recomp`: `[xbe] library`, which only a DLL build needs, makes the recompiler write `exports.def` (what the DLL exports: its tables and one

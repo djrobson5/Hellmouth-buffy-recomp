@@ -179,6 +179,11 @@ std::vector<cfg::Desc> SettingsList() {
          "How far the triggers must be pulled to count as pressed, in % of their travel. 0 leaves it to the game, as "
          "on the Xbox.",
          nullptr, &s.trigger_threshold, nullptr, 0, 90},
+        {"audio", "speakers", Type::Choice, "Speakers",
+         "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels (a surround receiver or "
+         "speakers), stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and "
+         "the back speakers as it did on the Xbox in surround; music and the rest stay in front.",
+         nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1"}, nullptr, nullptr, {"Auto", "Stereo", "5.1 surround"}},
         {"network", "join_ip", Type::String, "Co-op host address",
          "Also looks for a co-op host at this address, past the local network. Empty searches the local network only.",
          nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"},

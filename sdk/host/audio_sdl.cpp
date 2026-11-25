@@ -1,5 +1,9 @@
 // mixer output through SDL, as xaudio2.cpp: 10 ms pieces, three queued at most. AUDIO_LOG in the environment logs the
 // loudest sample and the queue each second, to tell silence from sound without listening.
+//
+// The speaker mode ([audio] speakers) is 2 channels or 6 (5.1, SDL's order: front left and right, centre, LFE, back left and right).
+// The stream is opened at the device's own count (6 when it has 6 or more, else 2) and the mixer's end of it is set to the mode, so the
+// mode can change while playing and SDL converts what is left over (a 5.1 mix on a stereo device is mixed down).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -16,23 +20,52 @@
 
 namespace audio {
 
+namespace {
+
+const char* ModeName(uint32_t channels) { return channels == 6 ? "5.1" : "stereo"; }
+
+}  // namespace
+
 void StartOutput(Mixer render) {
     std::thread([render] {
-        constexpr uint32_t kFrames = kRate / 100, kBytes = kFrames * 8;
-        const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, int(kRate)};
+        constexpr uint32_t kFrames = kRate / 100;
+        SDL_AudioSpec dev{};
+        const uint32_t dev_channels = SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &dev, nullptr) ? uint32_t(dev.channels) : 2;
+        uint32_t setting = app::Get().speakers;
+        SpeakerMode mode = ChooseSpeakers(setting, dev_channels);
+        uint32_t channels = mode.channels;
+        const SDL_AudioSpec spec{SDL_AUDIO_F32, dev_channels >= 6 ? 6 : 2, int(kRate)};
         SDL_AudioStream* s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-        if (s && SDL_ResumeAudioStreamDevice(s)) {
+        // the mixer's end of the stream
+        auto sourceFormat = [&](uint32_t n) {
+            const SDL_AudioSpec src{SDL_AUDIO_F32, int(n), int(kRate)};
+            return SDL_SetAudioStreamFormat(s, &src, nullptr);
+        };
+        if (s && sourceFormat(channels) && SDL_ResumeAudioStreamDevice(s)) {
             const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(s));
             LOGR("audio: SDL, %s, %s", SDL_GetCurrentAudioDriver(), name ? name : "default device");
         } else {
             LOGE("audio: no sound: %s", SDL_GetError());
+            if (s) SDL_DestroyAudioStream(s);
             s = nullptr;
         }
+        LOGR("audio: speakers %s (%s; the device has %u channels)", ModeName(channels), mode.how, dev_channels);
         static const bool log = std::getenv("AUDIO_LOG") != nullptr;
         float peak = 0;
-        std::vector<float> b(kFrames * 2);
+        std::vector<float> b(kFrames * channels);
         for (uint32_t n = 0;;) {
-            if (s && SDL_GetAudioStreamQueued(s) >= int(3 * kBytes)) {
+            // [audio] speakers changed (F10 or a launcher): the mixer's end of the stream follows it
+            if (app::Get().speakers != setting) {
+                setting = app::Get().speakers;
+                mode = ChooseSpeakers(setting, dev_channels);
+                if (mode.channels != channels && (!s || sourceFormat(mode.channels))) {
+                    channels = mode.channels;
+                    b.assign(kFrames * channels, 0.0f);
+                }
+                LOGR("audio: speakers %s (%s; the device has %u channels)", ModeName(channels), mode.how, dev_channels);
+            }
+            const uint32_t bytes = kFrames * channels * 4;
+            if (s && SDL_GetAudioStreamQueued(s) >= int(3 * bytes)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
@@ -41,10 +74,10 @@ void StartOutput(Mixer render) {
             // and handing over to the next instance, which has its own sound
             if (app::Held() || kernel::g_relaunching) std::fill(b.begin(), b.end(), 0.0f);
             else {
-                render(b.data(), kFrames, 2);
+                render(b.data(), kFrames, channels);
                 if (app::Muted()) std::fill(b.begin(), b.end(), 0.0f);
             }
-            if (s) SDL_PutAudioStreamData(s, b.data(), int(kBytes));
+            if (s) SDL_PutAudioStreamData(s, b.data(), int(bytes));
             // without a device the mixer still takes its time: the game waits on its sounds ending
             else std::this_thread::sleep_for(std::chrono::milliseconds(10));
             if (log) {

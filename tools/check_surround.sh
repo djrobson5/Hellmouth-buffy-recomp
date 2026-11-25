@@ -1,5 +1,6 @@
 #!/bin/bash
-# The 5.1 pan gains (sdk/runtime/audio/surround.h): tools/surround_check.cpp built here (clang++, no libraries) and run over directions.
+# The 5.1 pan gains and the choice of the speaker mode (sdk/runtime/audio/surround.h): tools/surround_check.cpp built here (clang++, no
+# libraries) and run over directions, settings and device channel counts.
 # No game, no window, no sound device. Prints PASS or FAIL for each check; exits 1 on a FAIL.
 #   tools/check_surround.sh
 cd "$(dirname "$0")/.." || exit 1
