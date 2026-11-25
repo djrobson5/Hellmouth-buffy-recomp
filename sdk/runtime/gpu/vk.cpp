@@ -41,6 +41,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/common.h"
+#include "gpu/perf.h"
 #include "gpu/shaders.h"
 #include "gpu/spirv.h"
 #include "gpu/vertex.h"
@@ -59,6 +60,49 @@ namespace {
 using namespace gpu::vk;
 
 constexpr uint32_t kFrames = 2;  // frames in flight
+
+// perf (gpu/perf.h): Direct3D 12's counters, filled where the work is the same so the two logs read line by line, and
+// what only Vulkan does. The counts are always kept; the clocks are PerfScope's (one pair of reads per event) except
+// on the per draw paths, which read DrawClock and so only run with XBE_PERF.
+struct VkPerf : Perf {
+    // milliseconds
+    double nested = 0;       // slot turnover taken inside another timed scope, which leaves it out of its own total
+    double reset = 0;        // the slot's command pool, descriptor pool and retired images reset (in present, as wait is)
+    double acquire = 0;      // vkAcquireNextImageKHR; with queue present, the swap above
+    double qpresent = 0;     // vkQueuePresentKHR
+    double submit = 0;       // vkQueueSubmit
+    double submit_wait = 0;  // a Submit that waited for the GPU: a read-back, a full ring, a target made again
+    double v_desc = 0, v_begin = 0, v_rec = 0, v_barrier = 0;  // per draw: descriptors, begin rendering, recording, barriers
+    uint64_t fence_waits = 0, submit_waits = 0, submits = 0;
+    uint64_t pipe_lookups = 0, pipe_binds = 0, pipe_changes = 0;
+    uint64_t set_allocs = 0, set_writes = 0, set_binds = 0, dyn_cmds = 0, geo_binds = 0;
+    uint64_t barriers = 0, copies = 0, render_begins = 0, render_ends = 0;
+    uint64_t mem_allocs = 0, buf_creates = 0, img_creates = 0, ring_calls = 0;
+};
+VkPerf g_perf;
+
+// a top level timed scope (a draw, clear, copy, read-back, the present): its time less the slot turnover that fell inside it
+struct TopScope {
+    double& acc;
+    PerfClock::time_point t;
+    double nested0 = g_perf.nested;
+    explicit TopScope(double& a, bool timed = true) : acc(a), t(timed ? PerfClock::now() : PerfClock::time_point{}) {}
+    ~TopScope() {
+        if (t != PerfClock::time_point{}) acc += PerfMs(t) - (g_perf.nested - nested0);
+    }
+};
+// a draw's parts in order (XBE_PERF only, 0 otherwise): Mark is the time since the last, less the slot turnover in it
+struct PartTimer {
+    PerfClock::time_point t = DrawClock::now();
+    double nested0 = g_perf.nested;
+    double Mark() {
+        if (!g_draw_timing) return 0.0;
+        double ms = PerfMs(t) - (g_perf.nested - nested0);
+        t = PerfClock::now();
+        nested0 = g_perf.nested;
+        return ms;
+    }
+};
 
 #ifdef _WIN32
 constexpr const char* kWindowSurfaceExtension = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
@@ -269,6 +313,19 @@ private:
     std::unordered_map<uint64_t, Image> pack_cache_;  // by hash; shared by every texture with those contents
     std::unordered_set<uint64_t> dumped_, hud_logged_;
     VkPipeline Pipeline(const PipeKey& k);
+    // the draw before's pipeline, views, samplers and constants, kept with XBE_PERF only, for the perf line "draws like the one
+    // before" (what Direct3D 12's repeat path would skip); bound_pipe_ is the pipeline last bound in this command buffer
+    struct LastDraw {
+        bool valid = false;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkImageView views[4] = {};
+        VkSampler samplers[4] = {};
+        alignas(16) uint8_t vsc[sizeof(State::vsc)];
+        DrawConstants dc;
+    } last_draw_;
+    VkPipeline bound_pipe_ = VK_NULL_HANDLE;
+    bool PresentFrame(const Surface& front);
+    void LogFrame();
 
     std::string error_;
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -376,6 +433,8 @@ uint64_t TargetKey(uint32_t data, bool depth) { return uint64_t(data) << 1 | (de
 uint64_t MemSig(uint32_t data, uint32_t total) {
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
     uint64_t sig = Hash(&total, sizeof(total));
+    g_perf.sigs++;
+    g_perf.sig_bytes += total <= 65536 ? total : 64 * 64;
     if (total <= 65536) return Hash(p, total, sig);
     for (uint32_t i = 0; i < 64; i++) sig = Hash(p + uint64_t(total - 64) * i / 63, 64, sig);
     return sig;
@@ -879,6 +938,10 @@ VkBackend::Target* VkBackend::EnsureTarget(const Surface& s, bool depth) {
         DestroyTarget(it->second);
         targets_.erase(it);
     }
+    PerfScope perf_create{g_perf.create};
+    g_perf.targets++;
+    g_perf.img_creates++;
+    g_perf.mem_allocs++;
     Target t;
     t.depth = depth;
     t.gw = gw;
@@ -944,6 +1007,7 @@ VkBackend::Target* VkBackend::EnsureTarget(const Surface& s, bool depth) {
     }
     EndRendering();
     ToLayout(t.image, depth, t.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    g_perf.copies++;
     if (depth) {
         VkClearDepthStencilValue v{1.0f, 0};
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
@@ -963,22 +1027,36 @@ VkCommandBuffer VkBackend::Cmd() {
     if (lost_ || !device_) return VK_NULL_HANDLE;
     Frame& f = frames_[frame_];
     if (recording_) return f.cmd;
+    // the slot turnover, once a frame: waiting for the GPU to finish this slot's last frame is Direct3D 12's wait (in
+    // present there); it and the resets are counted there and left out of the scope they fell in
+    auto perf_wait = PerfClock::now();
     VkResult r = vkWaitForFences(device_, 1, &f.done, VK_TRUE, UINT64_MAX);
+    double waited = PerfMs(perf_wait);
+    g_perf.wait += waited;
+    g_perf.present += waited;
+    g_perf.nested += waited;
+    g_perf.fence_waits++;
     if (r == VK_ERROR_DEVICE_LOST) {
         lost_ = true;
         app::Fail(app::kExitGpuLost, L"The graphics driver stopped responding (Vulkan device lost).");
         return VK_NULL_HANDLE;
     }
+    auto perf_reset = PerfClock::now();
     vkResetCommandPool(device_, f.pool, 0);
     // the slot's last use is done: its ring, descriptor sets and retired images are free again
     f.used = 0;
     if (f.sets) vkResetDescriptorPool(device_, f.sets, 0);
     for (Image& im : f.garbage) DestroyImage(im);
     f.garbage.clear();
+    double reset = PerfMs(perf_reset);
+    g_perf.reset += reset;
+    g_perf.present += reset;
+    g_perf.nested += reset;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.cmd, &bi);
     recording_ = true;
+    bound_pipe_ = VK_NULL_HANDLE;
     return f.cmd;
 }
 
@@ -993,7 +1071,10 @@ void VkBackend::Submit(bool wait) {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &f.cmd;
+    auto perf_submit = PerfClock::now();
     VkResult r = vkQueueSubmit(queue_, 1, &si, f.done);
+    g_perf.submit += PerfMs(perf_submit);
+    g_perf.submits++;
     if (r != VK_SUCCESS) {
         lost_ = true;  // the fence was reset and never submitted: waiting on it would never end
         if (r == VK_ERROR_DEVICE_LOST)
@@ -1001,8 +1082,13 @@ void VkBackend::Submit(bool wait) {
         LOG_FIRST(4, "vulkan: vkQueueSubmit failed (%s)", ResultName(r));
         return;
     }
-    if (wait) vkWaitForFences(device_, 1, &f.done, VK_TRUE, UINT64_MAX);
-    else frame_ = (frame_ + 1) % kFrames;
+    if (wait) {
+        PerfScope perf_submit_wait{g_perf.submit_wait};
+        g_perf.submit_waits++;
+        vkWaitForFences(device_, 1, &f.done, VK_TRUE, UINT64_MAX);
+    } else {
+        frame_ = (frame_ + 1) % kFrames;
+    }
 }
 
 void VkBackend::Flush() { Submit(true); }
@@ -1026,6 +1112,7 @@ void VkBackend::ToLayout(VkImage image, bool depth, VkImageLayout& cur, VkImageL
     EndRendering();  // no barriers inside a rendering
     VkCommandBuffer cb = Cmd();
     if (!cb) return;
+    auto perf_barrier = DrawClock::now();
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -1039,6 +1126,8 @@ void VkBackend::ToLayout(VkImage image, bool depth, VkImageLayout& cur, VkImageL
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
     cur = want;
+    g_perf.barriers++;
+    g_perf.v_barrier += PerfMs(perf_barrier);
 }
 
 bool VkBackend::BeginRendering(Target* rt, Target* ds) {
@@ -1074,6 +1163,7 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
     ri.pDepthAttachment = ds ? &da : nullptr;
     ri.pStencilAttachment = ds ? &da : nullptr;
     vkCmdBeginRenderingKHR(cb, &ri);
+    g_perf.render_begins++;
     rendering_ = true;
     if (rt) rt->drawn = true;
     if (ds) ds->drawn = true;
@@ -1085,6 +1175,7 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
 void VkBackend::EndRendering() {
     if (!rendering_) return;
     vkCmdEndRenderingKHR(frames_[frame_].cmd);
+    g_perf.render_ends++;
     rendering_ = false;
     render_rt_ = render_ds_ = nullptr;
 }
@@ -1190,6 +1281,8 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
 // rects: count D3DRECTs, else the viewport; colour channels other than all four are not cleared yet (logged)
 void VkBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                       uint32_t stencil) {
+    TopScope perf_clear{g_perf.clear};
+    g_perf.copies++;
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && CpuWrote(*rt)) UploadTarget(*rt);  // what the CPU wrote goes in first, the clear goes over it
@@ -1477,6 +1570,8 @@ bool VkBackend::CreateDummy(Image& im, VkImageType type, VkImageViewType view, V
 
 // an image with its own memory and one view; view_aspect: what the view reads
 bool VkBackend::MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewType view, VkImageAspectFlags view_aspect) {
+    g_perf.img_creates++;
+    g_perf.mem_allocs++;
     VkResult r = vkCreateImage(device_, &ci, nullptr, &im.image);
     if (r != VK_SUCCESS) return false;
     VkMemoryRequirements req{};
@@ -1527,6 +1622,7 @@ void VkBackend::Barrier(VkImage image, const VkImageSubresourceRange& range, VkI
     EndRendering();
     VkCommandBuffer cb = Cmd();
     if (!cb || cur == want) return;
+    auto perf_barrier = DrawClock::now();
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -1538,15 +1634,21 @@ void VkBackend::Barrier(VkImage image, const VkImageSubresourceRange& range, VkI
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
     cur = want;
+    g_perf.barriers++;
+    g_perf.v_barrier += PerfMs(perf_barrier);
 }
 
 // size bytes in this frame's upload ring; may_flush: when it is full, the recorded work is finished first and the ring
 // starts over (only safe before anything of the current draw sits in the ring)
 bool VkBackend::Upload(VkDeviceSize size, VkDeviceSize align, bool may_flush, VkDeviceSize& off, uint8_t*& cpu) {
     if (!Cmd()) return false;
+    g_perf.ring_calls++;
+    g_perf.upload += size;
     VkDeviceSize at = (frames_[frame_].used + align - 1) & ~(align - 1);
     if (at + size > kUploadSize) {
         if (!may_flush || size > kUploadSize) return false;
+        PerfScope perf_flush{g_perf.flush};
+        g_perf.flushes++;
         Submit(true);
         if (!Cmd()) return false;
         at = 0;
@@ -1561,6 +1663,8 @@ bool VkBackend::Upload(VkDeviceSize size, VkDeviceSize align, bool may_flush, Vk
 VkShaderModule VkBackend::ShaderModule(uint64_t key, const std::string& hlsl, spirv::Stage stage, const char* entry) {
     auto it = modules_.find(key);
     if (it != modules_.end()) return it->second;
+    PerfScope perf_compile{g_perf.compile};  // HLSL to SPIR-V and the module; the HLSL text is made by the caller
+    g_perf.shaders++;
     std::vector<uint32_t> code;
     std::string error;
     VkShaderModule m = VK_NULL_HANDLE;
@@ -1618,6 +1722,7 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
             VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             Barrier(t.fb.image, range, t.fb.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            g_perf.copies++;
             VkImageCopy c{};
             c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             c.extent = {t.w, t.h, 1};
@@ -1658,6 +1763,8 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
     bool same = tx.img.image && tx.d.format == d.format && tx.d.width == d.width && tx.d.height == d.height &&
                 tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch;
     if (!same) {
+        PerfScope perf_create{g_perf.create};
+        g_perf.newtex++;
         Retire(tx.img);
         tx = Tex{};
         tx.d = d;
@@ -1695,8 +1802,13 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         uint32_t total = TotalSize(d);
         const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
         bool font_cache = (d.format == 0x19 || d.format == 0x1F) && total <= (1u << 20);
+        auto perf_t = DrawClock::now();
         uint64_t sig = (font_cache ? Hash(p, total, total) : MemSig(d.data, total)) ^ DirtyEpoch(d.data) ^ pal_hash;
+        g_perf.sig += PerfMs(perf_t);
         if (sig != tx.sig || !same) {
+            PerfScope perf_up{g_perf.texup};
+            g_perf.texups++;
+            g_perf.texup_bytes += total;
             tx.sig = sig;
             UploadTexture(tx, p, pal_va ? colours : nullptr);
         } else if (tx.packable && app::Get().texture_dump && !dumped_.count(tx.pack_hash)) {
@@ -1855,6 +1967,7 @@ void VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
             c.imageExtent = {lw, lh, ld};
             // the upload may have finished the frame and begun another: barriers again in the new command buffer
             Barrier(tx.img.image, all, tx.img.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            g_perf.copies++;
             vkCmdCopyBufferToImage(Cmd(), frames_[frame_].upload, tx.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                    &c);
         }
@@ -1922,9 +2035,12 @@ VkSampler VkBackend::StageSampler(const State& s, int i, const TexInfo& info, bo
 }
 
 VkPipeline VkBackend::Pipeline(const PipeKey& k) {
+    g_perf.pipe_lookups++;
     uint64_t key = Hash(&k, sizeof(k));
     auto it = pipelines_.find(key);
     if (it != pipelines_.end()) return it->second;
+    PerfScope perf_pso{g_perf.pso};
+    g_perf.psos++;
 
     VkPipelineShaderStageCreateInfo st[2]{};
     st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, k.vs, "main", nullptr};
@@ -2033,23 +2149,45 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         LOG_FIRST(1, "vulkan: draws need dynamic rendering (render passes are a later step)");
         return;
     }
+    // the draw's total and its parts are timed with XBE_PERF only (d3d12.cpp's draw parts, filled in the same order of
+    // the work: Vulkan places 2D after the constants are begun and uploads the geometry before the descriptors)
+    TopScope perf_draw{g_perf.draw, g_draw_timing};
+    PartTimer part;
+    g_perf.draws++;
     if (g_draw_observer) g_draw_observer(s);
+    const double perf_obs = part.Mark();
+    g_perf.d_obs += perf_obs;
     Assembled& a = asm_;
-    if (!Assemble(s, prim, start, count, indices, a)) return;
+    {
+        auto perf_t = DrawClock::now();
+        bool assembled = Assemble(s, prim, start, count, indices, a);
+        g_perf.assemble += PerfMs(perf_t);
+        g_perf.verts += a.vertex_count;
+        g_perf.raw += a.vertices.empty();
+        if (!assembled) return;
+    }
     const bool line_quads = LinesToQuads(a);
     const bool points = a.topology == Topology::Points;
     if (points) LOG_FIRST(1, "vulkan: a point draw, size %g", Bits(s.rs[kRsPointSize]));
     // room for the draw's constants and vertices: a full ring is finished and started over first
-    if (Cmd() && frames_[frame_].used > kUploadSize - kUploadReserve) Submit(true);
+    if (Cmd() && frames_[frame_].used > kUploadSize - kUploadReserve) {
+        PerfScope perf_flush{g_perf.flush};
+        g_perf.flushes++;
+        Submit(true);
+    }
+    g_perf.d_pre += perf_obs + part.Mark();
 
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
     if (!rt && !ds) return;
     if (rt && CpuWrote(*rt)) UploadTarget(*rt);
+    g_perf.d_targets += part.Mark();
 
     // vertex shader
     ShaderChoice sh = ClassifyShaders(s, a, count);
+    g_perf.pretransformed += a.pretransformed;
+    g_perf.programs += sh.prog;
     if (line_quads || points) sh.quad = false;
     if (sh.prog) EnsureProgramHash(s);
     sh.vkey = VertexKey(s, a, sh);
@@ -2066,10 +2204,12 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             vs = ShaderModule(sh.vkey, src, spirv::Stage::Vertex);
         }
     }
+    g_perf.d_vs += part.Mark();
 
     // stage textures (uploads and copies end the rendering), then the pixel shader made for them
     StageBind sb[4];
     TexInfo info[4];
+    auto perf_bind = DrawClock::now();
     for (int i = 0; i < 4; i++) BindTexture(s, i, rt, ds, sb[i], info[i]);
     const bool two_d = g_screen_space_test && g_screen_space_test(s);
     const float lines = scale_ * float(guest_h_);
@@ -2097,6 +2237,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             sharp[i] = hud;
         }
     }
+    g_perf.bind += PerfMs(perf_bind);
+    g_perf.d_tex += part.Mark();
     PixelKey pk = MakePixelKey(s, info);
     pk.quad = sh.quad;
     uint64_t pkey = Hash(&pk, sizeof(pk)) ^ kPixelKeySalt;
@@ -2105,6 +2247,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         auto it = modules_.find(pkey);
         ps = it != modules_.end() ? it->second : ShaderModule(pkey, PixelHlsl(pk), spirv::Stage::Pixel);
     }
+    g_perf.d_ps += part.Mark();
     if (!vs || !ps) return;
 
     // pipeline
@@ -2161,7 +2304,12 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     k.ccw = cull == kCullCw;
     k.fill = s.rs[kRsFillMode];
     VkPipeline pipe = Pipeline(k);
+    g_perf.d_pipe += part.Mark();
     if (!pipe) return;
+    if (g_draw_timing) {  // the draw like the one before (counted with XBE_PERF only: it keeps the last draw's constants)
+        LastDraw& l = last_draw_;
+        g_perf.same_pso += l.valid && l.pipe == pipe;
+    }
 
     // constants: b0 the vertex registers, b1 DrawConstants
     uint32_t gw, gh;
@@ -2174,6 +2322,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         return;
     }
     std::memcpy(vc_cpu, s.vsc.data(), sizeof(s.vsc));
+    if (g_draw_timing) g_perf.same_vsc += last_draw_.valid && !std::memcmp(last_draw_.vsc, s.vsc.data(), sizeof(s.vsc));
     DrawConstants c{};
     c.surf[0] = float(gw);
     c.surf[1] = float(gh);
@@ -2214,16 +2363,20 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     if (sh.fixed_transform) {
         float pa = 1.0f, pb = 0.0f;
         if (g_ortho_place) {
+            auto perf_ortho = DrawClock::now();
             float x0, x1, y0, y1;
             if (OrthoExtent(s, start, count, indices, x0, x1, y0, y1) && !g_ortho_place(s, x0, x1, y0, y1, pa, pb)) {
                 pa = 1.0f;
                 pb = 0.0f;
             }
+            g_perf.d_ortho += PerfMs(perf_ortho);
         }
         FillTransformConstants(s, {gw, gh}, c, pa, pb);
         FillLightConstants(s, sh.fk, c);
     }
     std::memcpy(dc_cpu, &c, sizeof(c));
+    if (g_draw_timing) g_perf.same_dc += last_draw_.valid && !std::memcmp(&last_draw_.dc, &c, sizeof(c));
+    g_perf.d_consts += part.Mark();
 
     // geometry into the ring
     VkDeviceSize vb_off[16];
@@ -2245,6 +2398,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         }
         std::memcpy(cpu, a.index_src, ibytes);
     }
+    g_perf.d_geo += part.Mark();
 
     // descriptors
     Frame& f = frames_[frame_];
@@ -2299,11 +2453,34 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         w[6 + i].pImageInfo = &smps[i];
     }
     vkUpdateDescriptorSets(device_, 10, w, 0, nullptr);
+    g_perf.set_allocs++;
+    g_perf.set_writes += 10;
+    if (g_draw_timing) {
+        LastDraw& l = last_draw_;
+        bool same_views = l.valid;
+        for (int i = 0; i < 4; i++) same_views = same_views && l.views[i] == imgs[i].imageView && l.samplers[i] == smps[i].sampler;
+        g_perf.same_views += same_views;
+        for (int i = 0; i < 4; i++) {
+            l.views[i] = imgs[i].imageView;
+            l.samplers[i] = smps[i].sampler;
+        }
+    }
+    double perf_desc = part.Mark();
+    g_perf.v_desc += perf_desc;
+    g_perf.d_views += perf_desc;
 
     // record: the targets, then the draw
-    if (!BeginRendering(rt, ds)) return;
+    bool begun = BeginRendering(rt, ds);
+    double perf_begin = part.Mark();
+    g_perf.v_begin += perf_begin;
+    g_perf.d_views += perf_begin;
+    if (!begun) return;
     VkCommandBuffer cb = Cmd();
+    g_perf.pipe_binds++;
+    g_perf.pipe_changes += pipe != bound_pipe_;
+    bound_pipe_ = pipe;
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    g_perf.set_binds++;
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &set, 0, nullptr);
     // the viewport covers the target (the guest viewport is in the shader), negative height to stand the picture up
     Target* size = rt ? rt : ds;
@@ -2324,14 +2501,31 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     Color(SimpleState(s, kMBlendColor), bf);
     vkCmdSetBlendConstants(cb, bf);
     vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+    g_perf.dyn_cmds += 4;
+    double perf_state = part.Mark();
+    g_perf.v_rec += perf_state;
+    g_perf.d_views += perf_state;
     VkBuffer bufs16[16];
     for (uint32_t b = 0; b < a.buffer_count; b++) bufs16[b] = f.upload;
-    if (a.buffer_count) vkCmdBindVertexBuffers(cb, 0, a.buffer_count, bufs16, vb_off);
+    if (a.buffer_count) {
+        vkCmdBindVertexBuffers(cb, 0, a.buffer_count, bufs16, vb_off);
+        g_perf.geo_binds++;
+    }
     if (a.index_count) {
         vkCmdBindIndexBuffer(cb, f.upload, ib_off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        g_perf.geo_binds++;
         vkCmdDrawIndexed(cb, a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(cb, a.draw_count, 1, 0, 0);
+    }
+    double perf_call = part.Mark();
+    g_perf.v_rec += perf_call;
+    g_perf.d_geo += perf_call;
+    if (g_draw_timing) {  // what the next draw is compared with
+        std::memcpy(last_draw_.vsc, s.vsc.data(), sizeof(s.vsc));
+        std::memcpy(&last_draw_.dc, &c, sizeof(c));
+        last_draw_.pipe = pipe;
+        last_draw_.valid = true;
     }
     LOG_FIRST(1, "vulkan: the first draw was recorded");
 }
@@ -2400,6 +2594,8 @@ bool VkBackend::CpuWrote(Target& t) {
 
 // guest memory (32 bit, rows 64 byte aligned) into a colour target
 void VkBackend::UploadTarget(Target& t) {
+    g_perf.rtups++;
+    g_perf.copies++;
     uint32_t row = t.gw * 4, pitch = GuestPitch(t.gw);
     VkDeviceSize off;
     uint8_t* cpu;
@@ -2433,6 +2629,7 @@ void VkBackend::UploadTarget(Target& t) {
 
 // CopyRects: a target the GPU drew is copied on the GPU, rect by rect; pixels the CPU made are copied in memory
 void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) {
+    TopScope perf_copy{g_perf.copy};
     Target* st = FindTarget(src, false);
     if (!st || !st->drawn) {
         if (!CopySurfaceMemory(src, dst, count, src_rects, dst_points))
@@ -2480,6 +2677,7 @@ void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
     if (CpuWrote(*dt)) UploadTarget(*dt);  // the copy may cover only part of it
     ToLayout(st->image, false, st->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     ToLayout(dt->image, false, dt->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    g_perf.copies++;
     vkCmdBlitImage(Cmd(), st->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dt->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    uint32_t(regions.size()), regions.data(), VK_FILTER_NEAREST);
     dt->drawn = true;
@@ -2497,6 +2695,8 @@ bool VkBackend::EnsureReadback(VkDeviceSize bytes) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = bytes;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    g_perf.buf_creates++;
+    g_perf.mem_allocs++;
     if (vkCreateBuffer(device_, &bi, nullptr, &readback_) != VK_SUCCESS) return false;
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(device_, readback_, &req);
@@ -2526,6 +2726,9 @@ bool VkBackend::EnsureReadback(VkDeviceSize bytes) {
 void VkBackend::Sync(uint32_t data, uint32_t) {
     auto it = targets_.find(TargetKey(data, false));
     if (it == targets_.end() || !it->second.drawn || lost_) return;
+    TopScope perf_sync{g_perf.sync};
+    g_perf.syncs++;
+    g_perf.copies++;
     Target& t = it->second;
     VkDeviceSize bytes = VkDeviceSize(t.gw) * t.gh * 4;
     if (!EnsureReadback(bytes)) return;
@@ -2537,6 +2740,7 @@ void VkBackend::Sync(uint32_t data, uint32_t) {
         vkCmdCopyImageToBuffer(Cmd(), t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_, 1, &c);
     } else {
         // shrunk to the console's size first (a linear blit: each pixel the average of the four nearest)
+        g_perf.shrinks++;
         if (!EnsureScratch(t.gw, t.gh)) return;
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         Barrier(scratch_.image, range, scratch_.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -3103,25 +3307,76 @@ void VkBackend::ShotSave(uint32_t w, uint32_t h) {
     LOGR("screenshot: %s (%ux%u)", file.string().c_str(), w, h);
 }
 
+// once a frame, after Present: the fps and hitch lines, and with XBE_PERF the perf lines (gpu/perf.h, as d3d12.cpp's); only
+// Vulkan has what the lines for it say. "swap" is the acquire and the queue present together: where Direct3D 12's Present
+// call waits for the display, and wait is the GPU finishing this frame slot's last frame (taken in Cmd, counted in present)
+void VkBackend::LogFrame() {
+    if (diag::Perf()) {
+        g_perf.d_shaders = g_perf.d_vs + g_perf.d_tex + g_perf.d_ps + g_perf.d_pipe;
+        g_perf.overflow = g_perf.flushes;  // the upload ring filling: finished and started over, not a buffer of its own
+        FramePerf(
+            g_perf, [](const VkPerf&, double) {},  // no repeat path, capture or depth copy here
+            [](const VkPerf& p, double n) {
+                LogPerfCounts(p, n);
+                LOGR("perf: vulkan per frame, ms: swap = acquire %.2f + queue present %.2f | queue submit %.2f (%.1f submits) | "
+                     "waited for the GPU: frame slot %.2f (%.1f waits, counted in present as wait), submit and wait %.2f "
+                     "(%.1f), slot reset %.2f (in present) | draw, inside its parts: descriptors %.2f, begin rendering %.2f, "
+                     "bind, state and draw commands %.2f, barriers %.2f",
+                     p.acquire / n, p.qpresent / n, p.submit / n, p.submits / n, p.wait / n, p.fence_waits / n,
+                     p.submit_wait / n, p.submit_waits / n, p.reset / n, p.v_desc / n, p.v_begin / n, p.v_rec / n,
+                     p.v_barrier / n);
+                LOGR("perf: vulkan per frame: %.0f pipeline lookups (%.1f made), %.0f pipeline binds (%.0f changed), %.0f "
+                     "descriptor sets (%.0f writes, %.0f binds), %.0f state and %.0f geometry commands | %.1f barriers, %.1f "
+                     "copies and clears, %.1f render begins %.1f ends | %.1f memory allocations (%.1f images, %.1f buffers) | "
+                     "%.0f ring uploads %.1f MB, %u frames in flight",
+                     p.pipe_lookups / n, p.psos / n, p.pipe_binds / n, p.pipe_changes / n, p.set_allocs / n, p.set_writes / n,
+                     p.set_binds / n, p.dyn_cmds / n, p.geo_binds / n, p.barriers / n, p.copies / n, p.render_begins / n,
+                     p.render_ends / n, p.mem_allocs / n, p.img_creates / n, p.buf_creates / n, p.ring_calls / n,
+                     p.upload / n / 1048576.0, kFrames);
+            });
+    } else {
+        FrameHitch(g_perf, [](const VkPerf& p, const VkPerf& before) {
+            LOGR("hitch:   vulkan: waited for the GPU %.0f ms (frame slot) and %.0f ms (%llu submits that waited), queue "
+                 "submit %.0f ms, acquire %.0f ms, queue present %.0f ms, slot reset %.0f ms | %llu draws (their time is in "
+                 "game and other without XBE_PERF), %llu ring flushes",
+                 p.wait - before.wait, p.submit_wait - before.submit_wait,
+                 (unsigned long long)(p.submit_waits - before.submit_waits), p.submit - before.submit,
+                 p.acquire - before.acquire, p.qpresent - before.qpresent, p.reset - before.reset,
+                 (unsigned long long)(p.draws - before.draws), (unsigned long long)(p.flushes - before.flushes));
+        });
+    }
+}
+
+// the frame's logging (gpu/perf.h, as d3d12.cpp's) once what was presented is timed: a frame that did not reach the
+// screen (a new swapchain, a minimised window, a target size change) is not one
 void VkBackend::Present(const Surface& front) {
-    if (lost_ || !device_) return;
+    bool presented;
+    {
+        TopScope perf_present{g_perf.present};
+        presented = PresentFrame(front);
+    }
+    if (presented) LogFrame();
+}
+
+bool VkBackend::PresentFrame(const Surface& front) {
+    if (lost_ || !device_) return false;
     // the window resized, minimised or v-sync changed in the menu: a new swapchain
     if (!swap_ || vsync_ != app::Get().vsync) {
         Submit(true);
         vkDeviceWaitIdle(device_);
         if (!CreateSwapchain()) {
             LOG_FIRST(4, "vulkan: the swapchain could not be made again: %s", error_.c_str());
-            return;
+            return false;
         }
         if (!swap_) {  // minimised: the frame's work still goes to the GPU
             Submit(false);
-            return;
+            return false;
         }
     }
 
     // this frame's targets are gone, and the next is drawn at the new size; not while the menu holds the game, as no frame
     // would come to fill them and the picture behind it would go black
-    if (!app::Held() && ScaleChanged()) return;
+    if (!app::Held() && ScaleChanged()) return false;
     // brightness changed: the lookup again, an identity ramp to carry it for a game that never set its own
     if (float b = app::Get().brightness; b != brightness_) {
         if (!ramp_set_ && brightness_ == 1.0f)
@@ -3133,21 +3388,25 @@ void VkBackend::Present(const Surface& front) {
     Target* t = FindTarget(front, false);
     if (!t) LOG_FIRST(2, "vulkan: Present found no target for the front buffer %08X (black)", front.data);
     VkCommandBuffer cb = Cmd();
-    if (!cb) return;
+    if (!cb) return false;
     EndRendering();
     Frame& f = frames_[frame_];
     uint32_t index = 0;
+    auto perf_acquire = PerfClock::now();
     VkResult r = vkAcquireNextImageKHR(device_, swap_, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
+    double acquired = PerfMs(perf_acquire);
+    g_perf.acquire += acquired;
+    g_perf.swap += acquired;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         Submit(true);  // the frame's draws still run; the acquire semaphore was not signalled, so it stays usable
         vkDeviceWaitIdle(device_);
         if (!CreateSwapchain()) LOG_FIRST(4, "vulkan: the swapchain could not be made again: %s", error_.c_str());
-        return;
+        return false;
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         LOG_FIRST(4, "vulkan: vkAcquireNextImageKHR failed (%s)", ResultName(r));
         Submit(false);
-        return;
+        return false;
     }
     presents_++;
     if (static bool was_movie = false; was_movie != g_movie) {
@@ -3174,13 +3433,16 @@ void VkBackend::Present(const Surface& front) {
     si.pCommandBuffers = &cb;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &rendered_[index];
+    auto perf_submit = PerfClock::now();
     r = vkQueueSubmit(queue_, 1, &si, f.done);
+    g_perf.submit += PerfMs(perf_submit);
+    g_perf.submits++;
     if (r != VK_SUCCESS) {
         lost_ = true;  // the fence is reset and was never submitted: waiting on it would never end
         if (r == VK_ERROR_DEVICE_LOST)
             app::Fail(app::kExitGpuLost, L"The graphics driver stopped responding (Vulkan device lost).");
         LOG_FIRST(4, "vulkan: vkQueueSubmit failed (%s)", ResultName(r));
-        return;
+        return false;
     }
     if (shot) {  // one frame's wait, only on the press
         vkWaitForFences(device_, 1, &f.done, VK_TRUE, UINT64_MAX);
@@ -3193,14 +3455,20 @@ void VkBackend::Present(const Surface& front) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &swap_;
     pi.pImageIndices = &index;
+    auto perf_queue_present = PerfClock::now();
     r = vkQueuePresentKHR(queue_, &pi);
+    double presented = PerfMs(perf_queue_present);
+    g_perf.qpresent += presented;
+    g_perf.swap += presented;
     frame_ = (frame_ + 1) % kFrames;
+    last_draw_.valid = false;  // "the draw before" stays within a frame
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
         vkDeviceWaitIdle(device_);
         if (!CreateSwapchain()) LOG_FIRST(4, "vulkan: the swapchain could not be made again: %s", error_.c_str());
     } else if (r != VK_SUCCESS) {
         LOG_FIRST(4, "vulkan: vkQueuePresentKHR failed (%s)", ResultName(r));
     }
+    return true;
 }
 
 }  // namespace
