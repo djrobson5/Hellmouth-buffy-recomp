@@ -84,6 +84,9 @@ What this port changed:
     (the header made right every 0.1 s); a file of its own for each speaker mode of the run and for each relaunched instance.
   - `sdk/runtime/audio/xaudio2.cpp`, `sdk/harness/null_audio.cpp`: pass the mixer its channel count (2: Windows stays stereo, and says so when
     `speakers` is `5.1`).
+  - `sdk/host/spatial_mac.{h,cpp}` (new, Mac only): the 5.1 mix as binaural headphone sound through Apple's AUSpatialMixer, rendered by hand block by
+    block (`Create`, `Process`, `Destroy`), then a fixed -1.5 dB trim and the mixer's soft clip on each of the two channels; `tools/spatial_check.cpp` runs it
+    through `tools/check_surround.sh` (skipped off a Mac).
   - `--prepare` (`app::PrepareOnly`, in `game_code.cpp`, called from `main.cpp` before the settings are read): the same build with no
     window, `progress` lines on stdout, exit 0 or `kExitBuildFailed` with the reason on stderr.
   - `sdk/tools/recomp`: `[xbe] library`, which only a DLL build needs, makes the recompiler write `exports.def` (what the DLL exports: its tables and one
