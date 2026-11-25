@@ -111,6 +111,16 @@ int main() {
     Check(std::strcmp(audio::ChooseSpeakers(0, 6).how, "auto") == 0 && std::strcmp(audio::ChooseSpeakers(2, 2).how, "the setting") == 0,
           "the log names what decided it: auto, or the setting");
     Check(mode(7, 8) == 6 && mode(7, 2) == 2, "a value that is no mode counts as auto");
+    {
+        // spatial headphones: the mixer renders the 5.1 mix and the output turns it into stereo; only the setting picks it, never auto
+        const audio::SpeakerMode h2 = audio::ChooseSpeakers(3, 2), h8 = audio::ChooseSpeakers(3, 8);
+        Check(h2.channels == 6 && h2.spatial && h8.channels == 6 && h8.spatial, "spatial headphones: the 5.1 mix, spatial, on any device");
+        Check(std::strcmp(h2.how, "the setting") == 0, "spatial headphones: the log says the setting chose it");
+        bool auto_never = true;
+        for (unsigned device = 0; device <= 8; device++)
+            for (unsigned setting : {0u, 1u, 2u, 7u}) auto_never &= !audio::ChooseSpeakers(setting, device).spatial;
+        Check(auto_never, "auto, stereo and 5.1 are never spatial, whatever the device has");
+    }
     // AUDIO_DUMP's writer: 6 channels, the header right while the file is still open (a killed run) and after it is closed
     {
         const char* path = "build/surround/dump_check.wav";

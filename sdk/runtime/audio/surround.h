@@ -21,15 +21,20 @@ inline float StraightAngle(float a, float b) {
 }
 }  // namespace detail
 
-// The speaker mode the output opens in, from [audio] speakers (0 auto, 1 stereo, 2 5.1) and the channels the output device reports: 6
-// for the 5.1 mix, 2 for the stereo mix. Auto takes 5.1 when the device has 6 or more channels. how says what decided it, for the log.
+// The speaker mode the output opens in, from [audio] speakers (0 auto, 1 stereo, 2 5.1, 3 spatial headphones) and the channels the output
+// device reports: the channels the mixer renders, 6 for the 5.1 mix and 2 for the stereo mix. Auto takes 5.1 when the device has 6 or more
+// channels, and never headphones. how says what decided it, for the log. Spatial headphones (a Mac output, see sdk/host/spatial_mac.h) renders
+// the 5.1 mix and has the output turn it into stereo for headphones: channels is 6 and spatial is set; an output that cannot do that plays the
+// 5.1 mix as it is, or stereo.
 struct SpeakerMode {
     unsigned channels;
     const char* how;
+    bool spatial = false;
 };
 inline SpeakerMode ChooseSpeakers(unsigned setting, unsigned device_channels) {
     if (setting == 1) return {2, "the setting"};
     if (setting == 2) return {6, "the setting"};
+    if (setting == 3) return {6, "the setting", true};
     return {device_channels >= 6 ? 6u : 2u, "auto"};
 }
 

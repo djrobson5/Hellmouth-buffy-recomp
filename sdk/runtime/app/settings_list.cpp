@@ -182,8 +182,11 @@ std::vector<cfg::Desc> SettingsList() {
         {"audio", "speakers", Type::Choice, "Speakers",
          "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels (a surround receiver or "
          "speakers), stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and "
-         "the back speakers as it did on the Xbox in surround; music and the rest stay in front.",
-         nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1"}, nullptr, nullptr, {"Auto", "Stereo", "5.1 surround"}},
+         "the back speakers as it did on the Xbox in surround; music and the rest stay in front. Spatial headphones (Mac "
+         "only) is for headphones and AirPods: it plays that same 5.1 mix so that it sounds around you, in front, to the "
+         "sides and behind, instead of inside your head. Auto never picks it.",
+         nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1", "headphones"}, nullptr, nullptr,
+         {"Auto", "Stereo", "5.1 surround", "Spatial headphones"}},
         {"network", "join_ip", Type::String, "Co-op host address",
          "Also looks for a co-op host at this address, past the local network. Empty searches the local network only.",
          nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"},

@@ -468,6 +468,11 @@ except where it says otherwise.
   and choose Resurrect, the game goes back to a recent copy instead of loading the level again from its start. It is read when a level
   begins; `false` gives the game's own reload. Load Game and the saved games are untouched, and nothing is shown when a copy is taken
   or used. See "Mid-level checkpoints" below.
+- `[audio] speakers` is `"auto"` (the default), `"stereo"`, `"5.1"` or, on a Mac, `"headphones"`. In 5.1 the sounds that come from a place in the
+  game move between the front and back speakers as they did on the Xbox in surround, and music stays in front; auto uses 5.1 when the
+  sound output has 6 or more channels. `"headphones"` (the menu's "Spatial headphones", also in the launcher) plays that 5.1 mix through
+  Apple's spatial audio renderer for headphones and AirPods, so the sounds come from around you; auto never picks it, and Windows does not
+  offer it. It changes while you play.
 - `[graphics] renderer = 0` uses the software renderer, at a few pictures a second. The game also falls back on it if MoltenVK
   can't start.
 
@@ -504,7 +509,7 @@ replaced.
 
 `SCRIPT=<file>` presses buttons on a virtual controller (see `sdk/host/script_pad.cpp`), `FPS=N` overrides the 60 frames a second,
 `FPS_LOG=1` logs the frame rate, `AUDIO_LOG=1` logs how loud the sound is each second, `AUDIO_DUMP=<file.wav>` writes what the Mac
-host sends to the sound device (a 32 bit float WAV with 2 or 6 channels, one more file for each speaker mode and each restarted instance),
+host sends to the sound device (a 32 bit float WAV with 2 or 6 channels, one more file for each speaker mode and each restarted instance; in Spatial headphones the 2 channels after the spatial mixer),
 `DSOUND_STATS=1` logs what the mixer plays every 2 seconds (with the loudness of each output channel in dB), and `REF=N` shows every Nth frame with the
 software renderer (6 by default). `MTL_HUD_ENABLED=1` shows Apple's fuller overlay of frame times, GPU time and memory.
 

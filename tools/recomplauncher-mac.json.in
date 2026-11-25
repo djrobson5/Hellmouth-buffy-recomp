@@ -146,11 +146,12 @@
     },
     {
       "id": "speakers", "label": "Speakers", "group": "Audio",
-      "help": "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels, stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and back speakers; music stays in front.",
+      "help": "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels, stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and back speakers; music stays in front. Spatial headphones is for headphones and AirPods: it plays that same 5.1 mix so that it sounds around you instead of inside your head. Auto never picks it.",
       "choices": [
         { "label": "Auto", "set": { "audio/speakers": "\"auto\"" } },
         { "label": "Stereo", "set": { "audio/speakers": "\"stereo\"" } },
-        { "label": "5.1 surround", "set": { "audio/speakers": "\"5.1\"" } }
+        { "label": "5.1 surround", "set": { "audio/speakers": "\"5.1\"" } },
+        { "label": "Spatial headphones", "set": { "audio/speakers": "\"headphones\"" } }
       ],
       "defaults": { "audio/speakers": "\"auto\"" }
     },

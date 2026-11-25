@@ -23,6 +23,7 @@ void StartOutput(Mixer render) {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         // the output is stereo for now
         if (app::Get().speakers == 2) LOGW("audio: speakers 5.1 is not supported on Windows yet, so stereo is played");
+        if (app::Get().speakers == 3) LOGW("audio: speakers spatial headphones is a Mac setting, so stereo is played");
         IXAudio2* xa = nullptr;
         IXAudio2MasteringVoice* master = nullptr;
         IXAudio2SourceVoice* voice = nullptr;
