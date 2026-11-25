@@ -76,7 +76,7 @@ What this port changed:
     speaker gains; `tools/surround_check.cpp` runs them (`tools/check_surround.sh`, from `tools/gates.sh`).
   - `sdk/runtime/audio/surround.h`: `ChooseSpeakers`, the speaker mode from `[audio] speakers` and the device's channels (auto: 5.1 from 6 channels up).
   - `sdk/runtime/app/app.h`, `settings_list.cpp`, `overlay.cpp`: `[audio] speakers` (`auto`, `stereo`, `5.1`), on F10's Game page and in the Mac
-    launcher's list: it takes effect while playing.
+    launcher's list: it takes effect while playing. Not offered on Windows (F10 or its launcher list) until its output plays 5.1.
   - `sdk/host/audio_sdl.cpp`: the SDL stream is opened at the device's own channel count and its mixer end is the speaker mode (2 or 6 channels, SDL's
     order, changed while playing when the setting changes); the log names the mode, what chose it and the device's channels.
   - `sdk/runtime/xdk/dsound.cpp`: with `DSOUND_STATS` another line every 2 s with the energy of each output channel in dB (L R, or FL FR FC LFE BL BR).

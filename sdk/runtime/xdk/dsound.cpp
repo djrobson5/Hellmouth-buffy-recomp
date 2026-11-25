@@ -353,9 +353,11 @@ void Levels(Voice& v, float g[2][2], Spot* spot = nullptr) {
     }
     if (spot) {
         spot->on = true;
-        spot->right = side;
-        spot->up = rel ? d[1] : d[0] * g_top[0] + d[1] * g_top[1] + d[2] * g_top[2];
-        spot->ahead = rel ? d[2] : d[0] * g_front[0] + d[1] * g_front[1] + d[2] * g_front[2];
+        if (dist > 1e-3f) {  // nearer, it is at the listener (centred in stereo) and goes to the front
+            spot->right = side;
+            spot->up = rel ? d[1] : d[0] * g_top[0] + d[1] * g_top[1] + d[2] * g_top[2];
+            spot->ahead = rel ? d[2] : d[0] * g_front[0] + d[1] * g_front[1] + d[2] * g_front[2];
+        }
     }
 }
 
@@ -580,6 +582,12 @@ void Render(float* out, uint32_t frames, uint32_t channels) {
     // DSOUND_STATS=1: every 2 s, the energy of each output channel as it leaves the mixer, to see where the sound goes without listening
     static double channel_e[audio::kMaxChannels] = {};
     static uint64_t channel_frames = 0;
+    static uint32_t channel_count = 0;
+    if (stats && channels != channel_count) {  // the speaker mode changed: start the sums again
+        std::fill(channel_e, channel_e + audio::kMaxChannels, 0.0);
+        channel_frames = 0;
+        channel_count = channels;
+    }
     if (stats) {
         for (uint32_t i = 0; i < frames; i++)
             for (uint32_t k = 0; k < channels; k++) channel_e[k] += double(out[i * channels + k]) * out[i * channels + k];

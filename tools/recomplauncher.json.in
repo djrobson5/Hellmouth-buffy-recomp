@@ -128,17 +128,6 @@
     },
 
     {
-      "id": "speakers", "label": "Speakers", "group": "Audio",
-      "help": "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels, stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and back speakers; music stays in front.",
-      "choices": [
-        { "label": "Auto", "set": { "audio/speakers": "\"auto\"" } },
-        { "label": "Stereo", "set": { "audio/speakers": "\"stereo\"" } },
-        { "label": "5.1 surround", "set": { "audio/speakers": "\"5.1\"" } }
-      ],
-      "defaults": { "audio/speakers": "\"auto\"" }
-    },
-
-    {
       "id": "achievement_notes", "label": "Achievement notes", "group": "Game",
       "help": "A note in the corner of the screen when you earn an achievement.",
       "choices": [
