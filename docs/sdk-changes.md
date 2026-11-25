@@ -79,6 +79,9 @@ What this port changed:
     launcher's list: it takes effect while playing.
   - `sdk/host/audio_sdl.cpp`: the SDL stream is opened at the device's own channel count and its mixer end is the speaker mode (2 or 6 channels, SDL's
     order, changed while playing when the setting changes); the log names the mode, what chose it and the device's channels.
+  - `sdk/runtime/xdk/dsound.cpp`: with `DSOUND_STATS` another line every 2 s with the energy of each output channel in dB (L R, or FL FR FC LFE BL BR).
+  - `sdk/runtime/audio/wav_dump.h` (new), `sdk/host/audio_sdl.cpp`: `AUDIO_DUMP=<file.wav>` writes what is sent to the device as an N channel 32 bit float WAV
+    (the header made right every 0.1 s); a file of its own for each speaker mode of the run and for each relaunched instance.
   - `sdk/runtime/audio/xaudio2.cpp`, `sdk/harness/null_audio.cpp`: pass the mixer its channel count (2: Windows stays stereo, and says so when
     `speakers` is `5.1`).
   - `--prepare` (`app::PrepareOnly`, in `game_code.cpp`, called from `main.cpp` before the settings are read): the same build with no

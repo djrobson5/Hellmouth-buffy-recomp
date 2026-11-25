@@ -577,6 +577,27 @@ void Render(float* out, uint32_t frames, uint32_t channels) {
         float x = std::fabs(out[i]);
         if (x > 0.8f) out[i] = std::copysign(0.8f + 0.2f * std::tanh((x - 0.8f) / 0.2f), out[i]);
     }
+    // DSOUND_STATS=1: every 2 s, the energy of each output channel as it leaves the mixer, to see where the sound goes without listening
+    static double channel_e[audio::kMaxChannels] = {};
+    static uint64_t channel_frames = 0;
+    if (stats) {
+        for (uint32_t i = 0; i < frames; i++)
+            for (uint32_t k = 0; k < channels; k++) channel_e[k] += double(out[i * channels + k]) * out[i * channels + k];
+        channel_frames += frames;
+        if (channel_frames >= 2 * audio::kRate) {
+            static const char* const kNames[2][audio::kMaxChannels] = {{"L", "R"}, {"FL", "FR", "FC", "LFE", "BL", "BR"}};
+            std::string line;
+            for (uint32_t k = 0; k < channels; k++) {
+                double e = channel_e[k] / double(channel_frames);
+                char one[40];
+                std::snprintf(one, sizeof one, " %s %.1f", kNames[six][k], e > 0 ? 10 * std::log10(e) : -999.0);
+                line += one;
+                channel_e[k] = 0;
+            }
+            channel_frames = 0;
+            LOGI("dsound: output dB%s", line.c_str());
+        }
+    }
 }
 
 int64_t NowMs() {

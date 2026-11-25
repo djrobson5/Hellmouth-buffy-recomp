@@ -1,11 +1,14 @@
-// The 5.1 pan gains and the choice of the speaker mode (sdk/runtime/audio/surround.h) run on this Mac over directions as a 3D voice has
+// The 5.1 pan gains and the choice of the speaker mode (sdk/runtime/audio/surround.h) and the dump's WAV writer (wav_dump.h) run on this Mac over directions as a 3D voice has
 // them in the listener's own axes (right, up, ahead) and over the setting and the device's channel counts, with no game and no device. Prints a PASS or FAIL line for each case; exits 1 if any is wrong.
 // tools/check_surround.sh builds and runs it.
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
+#include <vector>
 
 #include "audio/surround.h"
+#include "audio/wav_dump.h"
 
 namespace {
 
@@ -29,6 +32,26 @@ struct Six {
         for (int i = 0; i < 6; i++)
             if (!Near(g[i], want[i])) return false;
         return true;
+    }
+};
+
+// the dump file as a reader sees it: the header's fields, and the samples after it
+struct Wav {
+    std::vector<uint8_t> bytes;
+    explicit Wav(const char* path) {
+        if (std::FILE* f = std::fopen(path, "rb")) {
+            uint8_t buf[4096];
+            for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) bytes.insert(bytes.end(), buf, buf + n);
+            std::fclose(f);
+        }
+    }
+    uint32_t U32(size_t at) const { return bytes.size() >= at + 4 ? uint32_t(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | uint32_t(bytes[at + 3]) << 24) : 0; }
+    uint32_t U16(size_t at) const { return bytes.size() >= at + 2 ? uint32_t(bytes[at] | bytes[at + 1] << 8) : 0; }
+    bool Tag(size_t at, const char* t) const { return bytes.size() >= at + 4 && std::memcmp(&bytes[at], t, 4) == 0; }
+    float Sample(size_t index) const {
+        float x = 0;
+        if (bytes.size() >= 80 + (index + 1) * 4) std::memcpy(&x, &bytes[80 + index * 4], 4);
+        return x;
     }
 };
 
@@ -88,6 +111,34 @@ int main() {
     Check(std::strcmp(audio::ChooseSpeakers(0, 6).how, "auto") == 0 && std::strcmp(audio::ChooseSpeakers(2, 2).how, "the setting") == 0,
           "the log names what decided it: auto, or the setting");
     Check(mode(7, 8) == 6 && mode(7, 2) == 2, "a value that is no mode counts as auto");
+    // AUDIO_DUMP's writer: 6 channels, the header right while the file is still open (a killed run) and after it is closed
+    {
+        const char* path = "build/surround/dump_check.wav";
+        audio::WavDump dump;
+        std::vector<float> frames(4800 * 6);
+        for (size_t i = 0; i < frames.size(); i++) frames[i] = float(i % 6) + 0.25f;  // channel k holds k + 0.25
+        bool opened = dump.Open(path, 6, 48000);
+        dump.Write(frames.data(), 4800);  // 0.1 s: the header is made right
+        Wav open_file(path);
+        Check(opened && open_file.Tag(0, "RIFF") && open_file.Tag(8, "WAVE") && open_file.Tag(12, "fmt ") && open_file.Tag(60, "fact") && open_file.Tag(72, "data"),
+              "the dump file is a RIFF WAVE with fmt, fact and data chunks");
+        Check(open_file.U16(20) == 0xFFFE && open_file.U16(22) == 6 && open_file.U32(24) == 48000 && open_file.U32(28) == 48000 * 24 &&
+                  open_file.U16(32) == 24 && open_file.U16(34) == 32 && open_file.U32(40) == 0x3F && open_file.U16(44) == 3,
+              "its format is 6 channels of 32 bit float at 48000 Hz, the 5.1 speaker mask");
+        Check(open_file.U32(76) == 4800 * 24 && open_file.U32(4) == 72 + 4800 * 24 && open_file.U32(68) == 4800,
+              "its header is right while the file is open: a killed run leaves a readable file");
+        dump.Write(frames.data(), 200);
+        dump.Close();
+        Wav closed(path);
+        Check(closed.U32(76) == 5000 * 24 && closed.bytes.size() == 80 + 5000 * 24 && closed.U32(4) == closed.bytes.size() - 8, "and after Close: every frame counted");
+        Check(closed.Sample(0) == 0.25f && closed.Sample(5) == 5.25f && closed.Sample(6) == 0.25f && closed.Sample(4800 * 6 + 7) == 1.25f,
+              "the samples are those written, interleaved");
+        audio::WavDump two;
+        two.Open("build/surround/dump_check2.wav", 2, 48000);
+        two.Close();
+        Wav stereo("build/surround/dump_check2.wav");
+        Check(stereo.U16(22) == 2 && stereo.U32(40) == 3 && stereo.U32(76) == 0 && stereo.bytes.size() == 80, "a stereo file has the stereo mask and an empty data chunk");
+    }
     std::printf("%d directions\n", n);
     return g_fail;
 }

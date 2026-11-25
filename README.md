@@ -503,7 +503,9 @@ replaced.
 ### For testing
 
 `SCRIPT=<file>` presses buttons on a virtual controller (see `sdk/host/script_pad.cpp`), `FPS=N` overrides the 60 frames a second,
-`FPS_LOG=1` logs the frame rate, `AUDIO_LOG=1` logs how loud the sound is each second, and `REF=N` shows every Nth frame with the
+`FPS_LOG=1` logs the frame rate, `AUDIO_LOG=1` logs how loud the sound is each second, `AUDIO_DUMP=<file.wav>` writes what the Mac
+host sends to the sound device (a 32 bit float WAV with 2 or 6 channels, one more file for each speaker mode and each restarted instance),
+`DSOUND_STATS=1` logs what the mixer plays every 2 seconds (with the loudness of each output channel in dB), and `REF=N` shows every Nth frame with the
 software renderer (6 by default). `MTL_HUD_ENABLED=1` shows Apple's fuller overlay of frame times, GPU time and memory.
 
 To run with no window:
