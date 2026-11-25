@@ -302,9 +302,15 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
     }
 }
 
+// where a 3D voice is from the listener, in the listener's own axes, for the 5.1 mix
+struct Spot {
+    bool on = false;
+    float right = 0, up = 0, ahead = 0;
+};
+
 // gain of voice channel c on host left and right. A hardware voice holds two channels and owns a run of slots,
-// which alternate left and right.
-void Levels(Voice& v, float g[2][2]) {
+// which alternate left and right. For a 3D voice, spot (when given) tells where it is.
+void Levels(Voice& v, float g[2][2], Spot* spot = nullptr) {
     static const uint8_t kFront[2] = {0, 1};
     const uint8_t* bin = v.nbins ? v.bin : kFront;
     uint32_t n = v.nbins ? v.nbins : 2, voices = (std::max<uint32_t>(v.channels, 1) - 1) / 2 + 1;
@@ -345,6 +351,47 @@ void Levels(Voice& v, float g[2][2]) {
         g[c][0] *= att * std::min(1.0f, 1.0f - pan);
         g[c][1] *= att * std::min(1.0f, 1.0f + pan);
     }
+    if (spot) {
+        spot->on = true;
+        spot->right = side;
+        spot->up = rel ? d[1] : d[0] * g_top[0] + d[1] * g_top[1] + d[2] * g_top[2];
+        spot->ahead = rel ? d[2] : d[0] * g_front[0] + d[1] * g_front[1] + d[2] * g_front[2];
+    }
+}
+
+// Levels for the 5.1 mix: gain of voice channel c on each of the six speakers. A 3D voice has the stereo law's left and right gains,
+// each shared between its front and back speaker by where the voice is (audio::FrontRearGains). Any other voice keeps to its mix
+// bins, each bin on its own speaker: 0 and 1 the front pair, 2 the centre, 3 the LFE, 4 and 5 the back pair, and the crosstalk bins
+// 6 to 9 on the front left (even) and front right (odd), as the stereo mix has them; a voice with none of them (only sends) plays on
+// the front pair, as there. The stereo mix's downmix of the centre (0.707) and its leaving out of the LFE do not apply.
+void Levels51(Voice& v, float g[2][6]) {
+    float s[2][2];
+    Spot spot;
+    Levels(v, s, &spot);
+    if (spot.on) {
+        audio::FrontRear fr = audio::FrontRearGains(spot.right, spot.up, spot.ahead);
+        for (int c = 0; c < 2; c++) audio::Pan51(s[c][0], s[c][1], fr, g[c]);
+        return;
+    }
+    static const uint8_t kFront[2] = {0, 1};
+    const uint8_t* bin = v.nbins ? v.bin : kFront;
+    uint32_t n = v.nbins ? v.nbins : 2, voices = (std::max<uint32_t>(v.channels, 1) - 1) / 2 + 1;
+    uint32_t per = std::max<uint32_t>(n / voices, 2), step = v.channels == 1 ? 1 : 2;
+    bool speakers = false;
+    for (uint32_t i = 0; i < n; i++) speakers |= bin[i] < 10 && bin[i] != 3;
+    for (uint32_t c = 0; c < 2; c++) {
+        std::fill(g[c], g[c] + 6, 0.0f);
+        for (uint32_t i = c; c < v.channels && i < per && i < n; i += step) {
+            uint32_t b = bin[i];
+            if (speakers && b > 9) continue;  // the effect send
+            float x = Db(v.bin_mb[b]) * v.volume * v.headroom;
+            if (!speakers) g[c][0] = std::max(g[c][0], x), g[c][1] = std::max(g[c][1], x);
+            else {
+                uint32_t k = b < 6 ? b : b & 1;
+                g[c][k] = std::max(g[c][k], x);
+            }
+        }
+    }
 }
 
 // the voice's level into the I3DL2 bin, 0 when it sends none
@@ -360,16 +407,19 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
-void Render(float* out, uint32_t frames) {
-    std::memset(out, 0, frames * 2 * sizeof(float));
+// channels: 2, left and right, or 6, the 5.1 speakers (audio::StartOutput). With 2 the mix is what it was before there was a 5.1 one.
+void Render(float* out, uint32_t frames, uint32_t channels) {
+    const bool six = channels == 6;
+    std::memset(out, 0, frames * channels * sizeof(float));
     HostWriter writing;
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     bool reverb = g_reverb_set && ReverbOn();
     if (reverb) g_send.assign(frames, 0.0f);
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
-        float g[2][2];
-        Levels(v, g);
+        float g[2][2], g6[2][6];
+        if (six) Levels51(v, g6);
+        else Levels(v, g);
         float send = reverb ? SendLevel(v) : 0.0f;
         uint32_t base = v.data + v.play_start;
         double step = double(v.freq ? v.freq : v.rate) / audio::kRate;
@@ -427,8 +477,12 @@ void Render(float* out, uint32_t frames) {
             float t = float(v.pos - f);
             a += (a1 - a) * t;
             b += (b1 - b) * t;
-            out[i * 2] += a * g[0][0] + b * g[1][0];
-            out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
+            if (six) {
+                for (int k = 0; k < 6; k++) out[i * 6 + k] += a * g6[0][k] + b * g6[1][k];
+            } else {
+                out[i * 2] += a * g[0][0] + b * g[1][0];
+                out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
+            }
             if (send > 0) g_send[i] += (v.channels > 1 ? 0.5f * (a + b) : a) * send;
             v.pos += step;
         }
@@ -437,7 +491,7 @@ void Render(float* out, uint32_t frames) {
     static double send_e = 0, wet_e = 0, dry_e = 0;
     static int senders = 0, send_mb_min = 0, send_mb_max = -10000;
     if (stats) {
-        for (uint32_t i = 0; i < frames * 2; i++) dry_e += double(out[i]) * out[i];
+        for (uint32_t i = 0; i < frames * channels; i++) dry_e += double(out[i]) * out[i];
         if (reverb) for (uint32_t i = 0; i < frames; i++) send_e += double(g_send[i]) * g_send[i];
         for (auto& [obj, v] : g_voices) {
             bool on = v.stream ? !v.packets.empty() : v.playing;
@@ -451,15 +505,31 @@ void Render(float* out, uint32_t frames) {
         }
     }
     std::vector<float> before;
-    if (stats) before.assign(out, out + frames * 2);
-    if (reverb && !(g_reverb.Silent() && std::all_of(g_send.begin(), g_send.end(), [](float x) { return x == 0; })))
-        g_reverb.Process(g_send.data(), out, frames);
+    if (stats && !six) before.assign(out, out + frames * 2);
+    if (reverb && !(g_reverb.Silent() && std::all_of(g_send.begin(), g_send.end(), [](float x) { return x == 0; }))) {
+        if (!six) g_reverb.Process(g_send.data(), out, frames);
+        else {
+            // the reverb is stereo: its wet signal goes to the front and the back pair, each at 0.707, so the total wet energy is the stereo mix's
+            static std::vector<float> wet;
+            wet.assign(frames * 2, 0.0f);
+            g_reverb.Process(g_send.data(), wet.data(), frames);
+            constexpr float kHalf = 0.70710678f;
+            for (uint32_t i = 0; i < frames; i++) {
+                for (int side = 0; side < 2; side++) {
+                    float w = wet[i * 2 + side] * kHalf;
+                    out[i * 6 + side] += w;
+                    out[i * 6 + 4 + side] += w;
+                    if (stats) wet_e += double(wet[i * 2 + side]) * wet[i * 2 + side];
+                }
+            }
+        }
+    }
     if (!before.empty())
         for (uint32_t i = 0; i < frames * 2; i++) wet_e += double(out[i] - before[i]) * (out[i] - before[i]);
     // DSOUND_STATS=1: every 2 s, what the mixer is playing (diagnostics)
     static uint64_t mixed = 0;
     static float peak = 0;
-    for (uint32_t i = 0; i < frames * 2; i++) peak = std::max(peak, std::fabs(out[i]));
+    for (uint32_t i = 0; i < frames * channels; i++) peak = std::max(peak, std::fabs(out[i]));
     mixed += frames;
     if (stats && mixed >= 2 * audio::kRate) {
         mixed = 0;
@@ -503,7 +573,7 @@ void Render(float* out, uint32_t frames) {
     }
     // above 0.8 the mix is bent smoothly towards 1 instead of clipped: a busy scene of full scale voices
     // otherwise distorts
-    for (uint32_t i = 0; i < frames * 2; i++) {
+    for (uint32_t i = 0; i < frames * channels; i++) {
         float x = std::fabs(out[i]);
         if (x > 0.8f) out[i] = std::copysign(0.8f + 0.2f * std::tanh((x - 0.8f) / 0.2f), out[i]);
     }

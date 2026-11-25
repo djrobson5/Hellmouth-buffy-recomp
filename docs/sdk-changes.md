@@ -68,6 +68,13 @@ What this port changed:
     effects since the last line and the strongest, instead of once a session.
   - `sdk/runtime/xdk/dsound.cpp`: a buffer or stream created with no mix bins gets the ones the XDK's DSOUND picks (`DefaultBins`), so
     a 3D voice sends to the I3DL2 reverb; before, Buffy's reverb never got any sound.
+  - `sdk/runtime/xdk/dsound.cpp`, `audio/audio.h`: the mixer renders 2 or 6 interleaved channels (the output's choice, passed to the mixer on each
+    call); with 2 it is the mix it was. With 6 (front left and right, centre, LFE, back left and right) a voice's speaker bins 0 to 5 play on their own
+    speakers and a 3D voice's left and right gains are shared between the front and back pair by its direction; the reverb's wet signal goes
+    to both pairs at 0.707.
+  - `sdk/runtime/audio/surround.h` (new): the front and back gains of a direction, from the XDK's `CFullHrtfSource::CalcFrontRearGains`, and the six
+    speaker gains; `tools/surround_check.cpp` runs them (`tools/check_surround.sh`, from `tools/gates.sh`).
+  - `sdk/runtime/audio/xaudio2.cpp`, `sdk/host/audio_sdl.cpp`, `sdk/harness/null_audio.cpp`: pass the mixer its channel count (still 2 here).
   - `--prepare` (`app::PrepareOnly`, in `game_code.cpp`, called from `main.cpp` before the settings are read): the same build with no
     window, `progress` lines on stdout, exit 0 or `kExitBuildFailed` with the reason on stderr.
   - `sdk/tools/recomp`: `[xbe] library`, which only a DLL build needs, makes the recompiler write `exports.def` (what the DLL exports: its tables and one

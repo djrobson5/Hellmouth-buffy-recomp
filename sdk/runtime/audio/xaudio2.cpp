@@ -18,7 +18,7 @@
 
 namespace audio {
 
-void StartOutput(std::function<void(float*, uint32_t)> render) {
+void StartOutput(Mixer render) {
     std::thread([render] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         IXAudio2* xa = nullptr;
@@ -51,7 +51,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
             // muted, they play on unheard
             if (app::Held()) std::fill(b, b + kFrames * 2, 0.0f);
             else {
-                render(b, kFrames);
+                render(b, kFrames, 2);
                 if (app::Muted()) std::fill(b, b + kFrames * 2, 0.0f);
             }
             XAUDIO2_BUFFER xb{};

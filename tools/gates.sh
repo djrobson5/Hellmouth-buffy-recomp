@@ -11,6 +11,7 @@
 # recomplauncher.json; the Mac packaging needs it too). With MAC_DEPS (tools/mac/build_libs.sh's output) the Mac checks also build and check the game-code-dylib app
 # against the source-built libraries; without it that part is skipped and says so.
 #
+# Both: tools/check_surround.sh (the 5.1 pan gains, no build of the game needed).
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
 # recomplauncher.json check and both audits), sim_first_start.sh.
 # Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app),
@@ -67,6 +68,8 @@ counted() {
     echo "$label: $pass PASS, $bad FAIL"
     [ "$rc" = 0 ] && [ "$bad" = 0 ] && [ "$pass" -gt 0 ] || fail "$label" "$log" "exit status $rc"
 }
+
+counted surround "$LOGS/check-surround.log" 'bash tools/check_surround.sh'
 
 if [ "$WIN" = 1 ]; then
     run "win build" "$LOGS/win-build.log" \

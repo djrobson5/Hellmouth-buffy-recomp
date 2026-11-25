@@ -24,7 +24,7 @@ void Header(std::FILE* f, uint32_t bytes) {
 
 }  // namespace
 
-void StartOutput(std::function<void(float*, uint32_t)> render) {
+void StartOutput(Mixer render) {
     std::thread([render] {
         std::FILE* wav = nullptr;
         if (const char* p = std::getenv("AUDIO_WAV")) {
@@ -35,7 +35,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
         std::vector<float> b(kRate / 100 * 2);
         std::vector<int16_t> s(b.size());
         for (uint32_t n = 0;; n++) {
-            render(b.data(), kRate / 100);
+            render(b.data(), kRate / 100, 2);
             if (wav) {
                 for (size_t i = 0; i < b.size(); i++) {
                     float x = b[i] < -1 ? -1 : b[i] > 1 ? 1 : b[i];

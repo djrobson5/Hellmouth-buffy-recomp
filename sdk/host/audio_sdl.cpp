@@ -16,7 +16,7 @@
 
 namespace audio {
 
-void StartOutput(std::function<void(float*, uint32_t)> render) {
+void StartOutput(Mixer render) {
     std::thread([render] {
         constexpr uint32_t kFrames = kRate / 100, kBytes = kFrames * 8;
         const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, int(kRate)};
@@ -41,7 +41,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
             // and handing over to the next instance, which has its own sound
             if (app::Held() || kernel::g_relaunching) std::fill(b.begin(), b.end(), 0.0f);
             else {
-                render(b.data(), kFrames);
+                render(b.data(), kFrames, 2);
                 if (app::Muted()) std::fill(b.begin(), b.end(), 0.0f);
             }
             if (s) SDL_PutAudioStreamData(s, b.data(), int(kBytes));
