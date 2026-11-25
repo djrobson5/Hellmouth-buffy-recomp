@@ -36,18 +36,6 @@ namespace {
 enum class Out { Stereo, Surround, Spatial };
 const char* ModeName(Out out) { return out == Out::Spatial ? "spatial headphones" : out == Out::Surround ? "5.1" : "stereo"; }
 
-// The dump's file name: base as given for the first file of the first instance; for an instance the game started for the next level
-// (--relaunched) -<its process id> before the extension, and for each later speaker mode of the run -<n>.
-std::string DumpPath(const std::string& base, bool relaunched, uint32_t part) {
-    std::string tail;
-    if (relaunched) tail += "-" + std::to_string(getpid());
-    if (part) tail += "-" + std::to_string(part + 1);
-    if (tail.empty()) return base;
-    size_t dot = base.rfind('.'), slash = base.find_last_of("/\\");
-    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) dot = base.size();
-    return base.substr(0, dot) + tail + base.substr(dot);
-}
-
 }  // namespace
 
 void StartOutput(Mixer render) {
@@ -100,7 +88,7 @@ void StartOutput(Mixer render) {
         uint32_t dump_parts = 0;
         auto openDump = [&] {
             if (!dump_base || !*dump_base) return;
-            const std::string path = DumpPath(dump_base, app::Args().relaunched, dump_parts++);
+            const std::string path = DumpPath(dump_base, app::Args().relaunched ? uint32_t(getpid()) : 0, dump_parts++);
             if (dump.Open(path.c_str(), out_channels, kRate)) {
                 LOGR("audio: AUDIO_DUMP writes %s (%u channels%s)", path.c_str(), out_channels,
                      out == Out::Spatial ? ", after the spatial mixer, the trim and the soft clip" : "");

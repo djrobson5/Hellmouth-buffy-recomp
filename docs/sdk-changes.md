@@ -87,8 +87,13 @@ What this port changed:
   - `sdk/runtime/xdk/dsound.cpp`: with `DSOUND_STATS` another line every 2 s with the energy of each output channel in dB (L R, or FL FR FC LFE BL BR).
   - `sdk/runtime/audio/wav_dump.h` (new), `sdk/host/audio_sdl.cpp`: `AUDIO_DUMP=<file.wav>` writes what is sent to the device as an N channel 32 bit float WAV
     (the header made right every 0.1 s); a file of its own for each speaker mode of the run and for each relaunched instance.
-  - `sdk/runtime/audio/xaudio2.cpp`, `sdk/harness/null_audio.cpp`: pass the mixer its channel count (2: Windows stays stereo, and says so when
-    `speakers` is `5.1` or `headphones`).
+  - `sdk/harness/null_audio.cpp`: passes the mixer its channel count (2).
+  - `sdk/runtime/audio/xaudio2.cpp`, `audio/wave_format.h` (new): the mastering voice is made for the device's own channels (read back with
+    `GetVoiceDetails` and `GetChannelMask`), and the source voice has the speaker mode's channels: 2 as before (a 2 channel float `WAVEFORMATEX`) or 6
+    (`WAVEFORMATEXTENSIBLE`, `KSAUDIO_SPEAKER_5POINT1` 0x3F, IEEE float), so XAudio2 mixes a 5.1 mix down on a stereo device itself. A change of the setting
+    that changes the channels lets the queue play out (30 ms at most), destroys the voice and makes the other. `audio: speakers ...` is logged at start and
+    at each change (Report level, so a release build writes it); Spatial headphones plays stereo (`ChooseSpeakersNoSpatial`, one warning each time the setting becomes it); as on the Mac, `kernel::g_relaunching` silences it while the next instance takes over, and `AUDIO_DUMP` works.
+  - `sdk/runtime/audio/wav_dump.h`: `DumpPath` (the dump's file names) moved here from `audio_sdl.cpp`, taking the process id instead of calling `getpid`.
   - `sdk/host/spatial_mac.{h,cpp}` (new, Mac only): the 5.1 mix as binaural headphone sound through Apple's AUSpatialMixer, rendered by hand block by
     block (`Create`, `Process`, `Destroy`), then a fixed -1.5 dB trim and the mixer's soft clip on each of the two channels; `tools/spatial_check.cpp` runs it
     through `tools/check_surround.sh` (skipped off a Mac).

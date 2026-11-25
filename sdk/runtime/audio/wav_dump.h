@@ -4,8 +4,21 @@
 // process that was killed still reads, up to its last 0.1 s.
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 namespace audio {
+
+// The dump's file name: base as given for the first file of the first instance; for an instance the game started for the next level
+// (--relaunched) -<its process id> before the extension (pid is 0 for the first instance), and for each later speaker mode of the run -<n>.
+inline std::string DumpPath(const std::string& base, uint32_t pid, uint32_t part) {
+    std::string tail;
+    if (pid) tail += "-" + std::to_string(pid);
+    if (part) tail += "-" + std::to_string(part + 1);
+    if (tail.empty()) return base;
+    size_t dot = base.rfind('.'), slash = base.find_last_of("/\\");
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) dot = base.size();
+    return base.substr(0, dot) + tail + base.substr(dot);
+}
 
 class WavDump {
 public:

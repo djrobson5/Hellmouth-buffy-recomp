@@ -38,6 +38,12 @@ inline SpeakerMode ChooseSpeakers(unsigned setting, unsigned device_channels) {
     return {device_channels >= 6 ? 6u : 2u, "auto"};
 }
 
+// ChooseSpeakers for an output that has no spatial headphones (Windows): that setting plays stereo, and how says so for the log.
+inline SpeakerMode ChooseSpeakersNoSpatial(unsigned setting, unsigned device_channels) {
+    if (setting == 3) return {2, "the setting, but spatial headphones is a Mac setting"};
+    return ChooseSpeakers(setting, device_channels);
+}
+
 // How a 3D voice at (right, up, ahead) from the listener, in the listener's own axes, splits between the front and the rear pair.
 // From the XDK's CFullHrtfSource::CalcFrontRearGains (Buffy's XBE, 0x5A94F5): the share of the power at the rear is
 // 1/2 + (1 - elevation / 90) (azimuth / 90 - 1), kept between 0 and 1, with the azimuth from 0 (ahead) to 180 (behind) and the elevation from

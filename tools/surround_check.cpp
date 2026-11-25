@@ -3,12 +3,14 @@
 // tools/check_surround.sh builds and runs it.
 #include <cmath>
 #include <cstdio>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 #include "audio/surround.h"
 #include "audio/wav_dump.h"
+#include "audio/wave_format.h"
 
 namespace {
 
@@ -120,6 +122,42 @@ int main() {
         for (unsigned device = 0; device <= 8; device++)
             for (unsigned setting : {0u, 1u, 2u, 7u}) auto_never &= !audio::ChooseSpeakers(setting, device).spatial;
         Check(auto_never, "auto, stereo and 5.1 are never spatial, whatever the device has");
+    }
+    {
+        // Windows has no spatial headphones: the setting plays stereo there, everything else is as on the Mac
+        const audio::SpeakerMode h2 = audio::ChooseSpeakersNoSpatial(3, 2), h8 = audio::ChooseSpeakersNoSpatial(3, 8);
+        Check(h2.channels == 2 && h8.channels == 2 && !h2.spatial && !h8.spatial, "Windows: headphones plays stereo, not spatial, on any device");
+        Check(std::strstr(h2.how, "Mac") != nullptr, "Windows: the log line says spatial headphones is a Mac setting");
+        bool same = true;
+        for (unsigned device = 0; device <= 8; device++)
+            for (unsigned setting : {0u, 1u, 2u, 7u}) {
+                const audio::SpeakerMode a = audio::ChooseSpeakers(setting, device), b = audio::ChooseSpeakersNoSpatial(setting, device);
+                same &= a.channels == b.channels && !b.spatial && std::strcmp(a.how, b.how) == 0;
+            }
+        Check(same, "Windows: auto, stereo and 5.1 choose as on the Mac");
+    }
+    {
+        // the source voice's format, as the bytes of WAVEFORMATEX and WAVEFORMATEXTENSIBLE
+        const audio::WaveFormat st = audio::FloatFormat(2, 48000), s6 = audio::FloatFormat(6, 48000);
+        Check(sizeof(audio::WaveFormat) == 40 && offsetof(audio::WaveFormat, extra_bytes) == 16 && offsetof(audio::WaveFormat, channel_mask) == 20 &&
+                  offsetof(audio::WaveFormat, subtype) == 24,
+              "the format struct has WAVEFORMATEXTENSIBLE's size (40) and offsets");
+        Check(st.tag == 3 && st.channels == 2 && st.rate == 48000 && st.bytes_per_second == 384000 && st.block_align == 8 && st.bits == 32 && st.extra_bytes == 0,
+              "stereo: a plain 2 channel 32 bit float WAVEFORMATEX at 48000 Hz, as it always was");
+        static const uint8_t kFloat[16] = {3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
+        Check(s6.tag == 0xFFFE && s6.channels == 6 && s6.rate == 48000 && s6.bytes_per_second == 48000 * 24 && s6.block_align == 24 && s6.bits == 32 &&
+                  s6.extra_bytes == 22 && s6.valid_bits == 32,
+              "5.1: a WAVEFORMATEXTENSIBLE of 6 channels of 32 bit float at 48000 Hz");
+        Check(s6.channel_mask == 0x3F && s6.channel_mask == (1u | 2u | 4u | 8u | 0x10u | 0x20u) && std::memcmp(s6.subtype, kFloat, 16) == 0,
+              "5.1: the mask is FL FR FC LFE BL BR (KSAUDIO_SPEAKER_5POINT1) and the subtype is KSDATAFORMAT_SUBTYPE_IEEE_FLOAT");
+    }
+    {
+        // AUDIO_DUMP's file names
+        using audio::DumpPath;
+        Check(DumpPath("a.wav", 0, 0) == "a.wav" && DumpPath("a.wav", 0, 1) == "a-2.wav" && DumpPath("a.wav", 0, 2) == "a-3.wav",
+              "dump names: the first file as given, each later speaker mode -2, -3");
+        Check(DumpPath("a.wav", 4242, 0) == "a-4242.wav" && DumpPath("a.wav", 4242, 1) == "a-4242-2.wav", "dump names: a relaunched instance has its process id");
+        Check(DumpPath("C:\\x.d\\out", 7, 1) == "C:\\x.d\\out-7-2" && DumpPath("dir/x.y/f.wav", 0, 1) == "dir/x.y/f-2.wav", "dump names: no extension, or a dot in a folder");
     }
     // AUDIO_DUMP's writer: 6 channels, the header right while the file is still open (a killed run) and after it is closed
     {
