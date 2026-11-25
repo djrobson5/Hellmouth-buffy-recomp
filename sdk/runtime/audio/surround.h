@@ -44,6 +44,11 @@ inline SpeakerMode ChooseSpeakersNoSpatial(unsigned setting, unsigned device_cha
     return ChooseSpeakers(setting, device_channels);
 }
 
+// How many of the [audio] speakers choices (auto, stereo, 5.1, headphones, in that order) a menu or launcher offers: all four on a Mac, the first
+// three elsewhere. A settings file may still say headphones on either; ChooseSpeakersNoSpatial plays that as stereo.
+constexpr unsigned kSpeakerChoices = 4;
+inline unsigned OfferedSpeakerChoices(bool spatial_output) { return spatial_output ? kSpeakerChoices : kSpeakerChoices - 1; }
+
 // How a 3D voice at (right, up, ahead) from the listener, in the listener's own axes, splits between the front and the rear pair.
 // From the XDK's CFullHrtfSource::CalcFrontRearGains (Buffy's XBE, 0x5A94F5): the share of the power at the rear is
 // 1/2 + (1 - elevation / 90) (azimuth / 90 - 1), kept between 0 and 1, with the azimuth from 0 (ahead) to 180 (behind) and the elevation from

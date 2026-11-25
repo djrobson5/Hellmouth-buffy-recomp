@@ -470,9 +470,11 @@ except where it says otherwise.
   or used. See "Mid-level checkpoints" below.
 - `[audio] speakers` is `"auto"` (the default), `"stereo"`, `"5.1"` or, on a Mac, `"headphones"`. In 5.1 the sounds that come from a place in the
   game move between the front and back speakers as they did on the Xbox in surround, and music stays in front; auto uses 5.1 when the
-  sound output has 6 or more channels. `"headphones"` (the menu's "Spatial headphones", also in the launcher) plays that 5.1 mix through
-  Apple's spatial audio renderer for headphones and AirPods, so the sounds come from around you; auto never picks it, and Windows does not
-  offer it. It changes while you play.
+  sound output has 6 or more channels (on Windows a headset with Windows Sonic for Headphones or Dolby Atmos on reports 8, so auto picks 5.1
+  there and Windows places it around you). The menu and the launcher have it on Windows and the Mac. `"headphones"` (the Mac menu's "Spatial
+  headphones", also in its launcher) plays that 5.1 mix through Apple's spatial audio renderer for headphones and AirPods, so the sounds come
+  from around you; auto never picks it, and Windows does not offer it (a settings file that says it there plays stereo). It changes while you
+  play. The log's `audio: speakers` line says what is playing and why.
 - `[graphics] renderer = 0` uses the software renderer, at a few pictures a second. The game also falls back on it if MoltenVK
   can't start.
 

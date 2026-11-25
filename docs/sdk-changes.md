@@ -76,8 +76,9 @@ What this port changed:
     speaker gains; `tools/surround_check.cpp` runs them (`tools/check_surround.sh`, from `tools/gates.sh`).
   - `sdk/runtime/audio/surround.h`: `ChooseSpeakers`, the speaker mode from `[audio] speakers` and the device's channels (auto: 5.1 from 6 channels up).
   - `sdk/runtime/app/app.h`, `settings_list.cpp`, `overlay.cpp`: `[audio] speakers` (`auto`, `stereo`, `5.1`, and on the Mac `headphones`, shown as
-    "Spatial headphones"), on F10's Game page and in the Mac launcher's list: it takes effect while playing. Not offered on Windows (F10 or its launcher
-    list) until its output plays 5.1; a settings file that says `headphones` there plays stereo and logs one warning. `ChooseSpeakers` returns `spatial`
+    "Spatial headphones"), on F10's Game page and in both launcher lists: it takes effect while playing. `cfg::Desc::offered` (`settings_file.h`) is how many
+    of a choice's leading values a menu or `--describe-settings` offers; on Windows `speakers` offers three (`audio::OfferedSpeakerChoices`), so a settings
+    file that says `headphones` there still loads, shows as "Spatial headphones (not available here)" and plays stereo. `ChooseSpeakers` returns `spatial`
     for it (6 channels rendered, then the output makes stereo of them); auto never picks it.
   - `sdk/host/audio_sdl.cpp`: the SDL stream is opened at the device's own channel count and its mixer end is the speaker mode (2 or 6 channels, SDL's
     order, changed while playing when the setting changes); the log names the mode, what chose it and the device's channels. In Spatial headphones the

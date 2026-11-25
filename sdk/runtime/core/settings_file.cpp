@@ -270,11 +270,11 @@ std::string Describe(const std::vector<Desc>& list, const std::vector<Preset>& p
         }
         if (d.type == Type::Choice) {
             o += ", \"choices\": [";
-            for (size_t c = 0; c < d.choices.size(); c++) o += (c ? ", " : "") + Quote(d.choices[c]);
+            for (size_t c = 0; c < Offered(d); c++) o += (c ? ", " : "") + Quote(d.choices[c]);
             o += "]";
             if (d.labels.size() == d.choices.size()) {
                 o += ", \"choice_labels\": [";
-                for (size_t c = 0; c < d.labels.size(); c++) o += (c ? ", " : "") + Quote(d.labels[c]);
+                for (size_t c = 0; c < Offered(d); c++) o += (c ? ", " : "") + Quote(d.labels[c]);
                 o += "]";
             }
         }

@@ -135,6 +135,8 @@ int main() {
                 same &= a.channels == b.channels && !b.spatial && std::strcmp(a.how, b.how) == 0;
             }
         Check(same, "Windows: auto, stereo and 5.1 choose as on the Mac");
+        Check(audio::OfferedSpeakerChoices(false) == 3 && audio::OfferedSpeakerChoices(true) == 4,
+              "the speakers menu offers auto, stereo, 5.1 without a spatial output, and headphones as a fourth with one");
     }
     {
         // the source voice's format, as the bytes of WAVEFORMATEX and WAVEFORMATEXTENSIBLE

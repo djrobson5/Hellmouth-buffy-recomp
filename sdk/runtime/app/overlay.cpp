@@ -111,7 +111,7 @@ constexpr const char* kLive[] = {
     "display.show_fps", "display.vsync", "display.render_percent", "graphics.upscaler", "graphics.upscaler_quality", "graphics.anti_aliasing",
     "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.sharpening", "graphics.smooth_2d",
     "graphics.colour_look", "graphics.look_strength", "graphics.brightness", "graphics.widescreen", "graphics.movie_display",
-    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "input.vibration", "input.stick_deadzone",
+    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.speakers", "input.vibration", "input.stick_deadzone",
     "input.trigger_threshold", "window.pause_unfocused", "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y", "keyboard.mouse_menus", "keyboard.enabled",
     "keyboard.player", "achievements.notify", "discord.enabled"};
 #endif
@@ -190,8 +190,11 @@ bool Control(const cfg::Desc& d) {
                 }
             }
             auto label = [&](int i) { return size_t(i) < d.labels.size() ? d.labels[size_t(i)] : d.choices[size_t(i)]; };
-            if (ImGui::BeginCombo("##v", cur >= 0 ? label(cur) : "")) {
-                for (int i = 0; i < int(d.choices.size()); i++) {
+            // a value this build does not offer (a settings file from another system) shows as it is, with a note
+            const int offered = int(cfg::Offered(d));
+            const std::string unoffered = cur >= offered ? std::string(label(cur)) + " (not available here)" : std::string();
+            if (ImGui::BeginCombo("##v", cur >= offered ? unoffered.c_str() : cur >= 0 ? label(cur) : "")) {
+                for (int i = 0; i < offered; i++) {
                     if (ImGui::Selectable(label(i), i == cur) && i != cur) {
                         if (d.flag) *d.flag = i != 0;
                         else if (d.value) *d.value = numbers ? uint32_t(std::atoi(d.choices[size_t(i)])) : uint32_t(i);

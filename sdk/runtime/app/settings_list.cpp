@@ -4,14 +4,24 @@
 #include <string>
 
 #include "app/app.h"
+#include "audio/surround.h"
 #include "core/input.h"
 
+// the parts of [audio] speakers' help that differ: what auto counts as a surround output, and what the Mac adds (Spatial headphones is a Mac output)
 #ifdef _WIN32
 #define PACK_DIR(name) "textures\\" name
 #define SWITCH_APPS "Alt-Tab"
+#define SPEAKERS_AUTO "(a surround receiver or speakers; headphones with Windows Sonic or Dolby Atmos on count too)"
+#define SPEAKERS_SPATIAL ""
+constexpr bool kSpatialOutput = false;
 #else
 #define PACK_DIR(name) "textures/" name
 #define SWITCH_APPS "Cmd-Tab"
+#define SPEAKERS_AUTO "(a surround receiver or speakers)"
+#define SPEAKERS_SPATIAL \
+    " Spatial headphones (Mac only) is for headphones and AirPods: it plays that same 5.1 mix so that it sounds around you, in front, to the " \
+    "sides and behind, instead of inside your head. Auto never picks it."
+constexpr bool kSpatialOutput = true;
 #endif
 
 namespace app {
@@ -180,13 +190,11 @@ std::vector<cfg::Desc> SettingsList() {
          "on the Xbox.",
          nullptr, &s.trigger_threshold, nullptr, 0, 90},
         {"audio", "speakers", Type::Choice, "Speakers",
-         "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels (a surround receiver or "
-         "speakers), stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and "
-         "the back speakers as it did on the Xbox in surround; music and the rest stay in front. Spatial headphones (Mac "
-         "only) is for headphones and AirPods: it plays that same 5.1 mix so that it sounds around you, in front, to the "
-         "sides and behind, instead of inside your head. Auto never picks it.",
+         "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels " SPEAKERS_AUTO ", stereo otherwise. "
+         "In 5.1 the sounds that come from a place in the game move between the front and the back speakers as it did on the Xbox "
+         "in surround; music and the rest stay in front." SPEAKERS_SPATIAL,
          nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1", "headphones"}, nullptr, nullptr,
-         {"Auto", "Stereo", "5.1 surround", "Spatial headphones"}},
+         {"Auto", "Stereo", "5.1 surround", "Spatial headphones"}, audio::OfferedSpeakerChoices(kSpatialOutput)},
         {"network", "join_ip", Type::String, "Co-op host address",
          "Also looks for a co-op host at this address, past the local network. Empty searches the local network only.",
          nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"},

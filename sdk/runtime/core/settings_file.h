@@ -31,7 +31,12 @@ struct Desc {
     // Choice: how a launcher shows each choice ("Off", "2x", "60 fps"), in the choices' order; empty shows them as
     // written. The file always stores the choice itself.
     std::vector<const char*> labels;
+    // Choice: how many of the leading choices a menu or launcher offers, 0 for all of them. The others are still read from the file and
+    // kept, for a value that this build does not offer but a file may hold (one made on another system).
+    size_t offered = 0;
 };
+// the choices a menu or launcher shows
+inline size_t Offered(const Desc& d) { return d.offered && d.offered < d.choices.size() ? d.offered : d.choices.size(); }
 
 // the setting's current value as the file writes it: true, 60, "30", "borderless"
 std::string ValueText(const Desc& d);
