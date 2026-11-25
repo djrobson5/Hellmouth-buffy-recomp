@@ -575,6 +575,20 @@ void SetBins(Voice& v, uint32_t mixbins) {
     }
     v.nbins = uint8_t(n);
 }
+// No bins given: the ones the XDK's DSOUND picks (CDirectSoundVoiceSettings::SetMixBins, its tables read from Buffy's
+// XBE). A 3D voice gets the crosstalk bins and the I3DL2 send, so it reaches the room reverb; the others go by channel
+// count. Volumes stay at 0 mB.
+void DefaultBins(Voice& v, bool is3d) {
+    static const uint8_t k3d[] = {6, 8, 7, 9, kI3dl2Bin}, kQuad[] = {0, 1, 4, 5}, kSix[] = {0, 1, 2, 3, 4, 5};
+    const uint8_t* bins = nullptr;
+    uint8_t n = 0;
+    if (is3d) bins = k3d, n = sizeof(k3d);
+    else if (v.channels >= 6) bins = kSix, n = sizeof(kSix);
+    else if (v.channels >= 4) bins = kQuad, n = sizeof(kQuad);
+    if (!bins) return;  // mono and stereo: front left and right, as an empty list means here
+    std::memcpy(v.bin, bins, n);
+    v.nbins = n;
+}
 // volumes only, the bins stay
 void SetBinVolumes(Voice& v, uint32_t mixbins) {
     if (!mixbins) return;
@@ -600,6 +614,7 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     ReadFormat(v, R32(desc + 12));
     SetBins(v, R32(desc + 16));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+    if (!v.nbins) DefaultBins(v, v.is3d);
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
         v.data = v.owned = mem::AllocContiguous(bytes, 0, 0xFFFFFFFF, 4);
@@ -1008,6 +1023,7 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     v.context = R32(desc + 16);
     SetBins(v, R32(desc + 20));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
+    if (!v.nbins) DefaultBins(v, v.is3d);
     v.headroom = DefaultHeadroom(flags);
     W32(out, obj);
     return 0;
