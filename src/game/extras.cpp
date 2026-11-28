@@ -5,6 +5,7 @@
 // buttons look and navigate like the stock ones.
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -281,6 +282,8 @@ void EnsureSeeded() {
 // straight to its list of checkpoints, filled with the levels reached, earliest first. A pick goes on through the game's own
 // New Game flow, the Start Game confirmation (menu 12) and then the difficulty (menu 13), and LaunchMap swaps the new game's
 // first level for the one picked. The mode is on from Extras opening menu 5 until any change to a menu other than 5, 12 and 13.
+// HELLMOUTH_ALL_LEVELS=1 in the environment lists every story level, reached or not: a switch for testing on a machine without
+// saves, not a setting (players see only the levels they reached).
 constexpr uint32_t kMenuLoadSession = 5, kMenuStartGame = 12, kMenuDifficulty = 13;
 constexpr uint32_t kTitleControl = 0x2C, kHeadingControl = 0x2E, kCaptionControl = 0xFC;  // "Load Game", "Checkpoint", "Select Checkpoint"
 constexpr uint32_t kCheckpointList = 0x46, kSessionList = 0x44, kSessionBar = 0x45, kCheckpointBar = 0x47;
@@ -399,7 +402,12 @@ void ShowLevelSelect(X86Context& ctx, uint32_t menu) {
         return;
     }
     SeedFromSaves();
-    g_ls.list = levels::Reachable(table, [](const std::string& map) { return ach::Count(ReachedKey(map).c_str()) > 0; });
+    static const bool all_levels = [] {
+        const char* e = std::getenv("HELLMOUTH_ALL_LEVELS");
+        return e && *e && std::strcmp(e, "0") != 0;
+    }();
+    g_ls.list = levels::Reachable(table, [](const std::string& map) { return all_levels || ach::Count(ReachedKey(map).c_str()) > 0; });
+    if (all_levels) LOGR("extras: Level Select lists every level (HELLMOUTH_ALL_LEVELS), %zu of them", g_ls.list.size());
     const uint32_t list = find(kCheckpointList);
     Virt(ctx, list, kListReset, {});
     for (size_t index : g_ls.list) Virt(ctx, list, kListAddString, {kernel::R32(g_ls.array + uint32_t(index) * 0x2C + 0x10)});
