@@ -2524,6 +2524,11 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         FillLightConstants(s, sh.fk, c);
         now.shape.place_a = pa;  // what the next draw's is compared with: the one this was drawn with
         now.shape.place_b = pb;
+    } else {
+        // no 2D placement: the one worked out above (for the draw before) isn't this draw's, and a next draw like this one, which
+        // works out none, has 1 and 0
+        now.shape.place_a = 1.0f;
+        now.shape.place_b = 0.0f;
     }
     // both blocks go to the ring, unless the draw before's were the same bytes in this ring: then its place is used
     uint64_t vc_off = 0, dc_off = 0;

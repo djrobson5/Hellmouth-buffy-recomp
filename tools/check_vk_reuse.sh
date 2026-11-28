@@ -53,6 +53,12 @@ print('%s  Draw() tells the next draw when it stopped short, before it assembles
 # the command buffer is begun before the repeat check and the constants and sets are looked up (a ring flush inside the draw ends it)
 ok3 = d.index('if (!Cmd()) return;') < d.index('rep_.Check(')
 print('%s  Draw() begins the command buffer before it looks at what was kept of the last one' % ('PASS' if ok3 else 'FAIL'))
-sys.exit(1 if bad or not ok or not ok2 or not ok3 else 0)
+# texture uploads may flush the ring (a Submit that ends the buffer and resets the pool), so the textures are bound before the
+# constants' ring places and the set are taken: a flush after them would leave the draw pointing into the old ring
+first = lambda s: d.index(s) if s in d else -1
+bt, vc, dc, sc = first('BindTexture('), first('vsc_cache_.Resolve('), first('dc_cache_.Resolve('), first('set_cache')
+ok4 = bt >= 0 and vc > bt and dc > bt and (sc < 0 or sc > bt)
+print('%s  Draw() binds the textures (which may flush the ring) before it takes the constants\' places and the set' % ('PASS' if ok4 else 'FAIL'))
+sys.exit(1 if bad or not ok or not ok2 or not ok3 or not ok4 else 0)
 PY
 exit $rc
