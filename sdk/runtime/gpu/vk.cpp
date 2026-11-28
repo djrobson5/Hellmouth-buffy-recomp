@@ -78,6 +78,9 @@ struct VkPerf : Perf {
     uint64_t set_allocs = 0, set_writes = 0, set_binds = 0, dyn_cmds = 0, geo_binds = 0;
     uint64_t barriers = 0, copies = 0, render_begins = 0, render_ends = 0;
     uint64_t mem_allocs = 0, buf_creates = 0, img_creates = 0, ring_calls = 0;
+    uint64_t marks = 0;  // clock reads by the draw's part timer (XBE_PERF)
+    double d_gap = 0;    // XBE_PERF: the draw's time less the sum of its parts
+    double d_tail = 0;   // XBE_PERF: after the draw call: what the draw before is compared with is kept
 };
 VkPerf g_perf;
 
@@ -95,12 +98,31 @@ struct TopScope {
 struct PartTimer {
     PerfClock::time_point t = DrawClock::now();
     double nested0 = g_perf.nested;
+    double sum = 0;  // the parts so far, for the draw's gap: its time in no part
+    uint32_t marks = 0;
+    // one clock read a mark: the time since the last, less the slot turnover in it, and the next part starts at once. (It once read the
+    // clock twice, to measure and to start the next, which left the time between the two in no part: about 13 reads a draw)
     double Mark() {
         if (!g_draw_timing) return 0.0;
-        double ms = PerfMs(t) - (g_perf.nested - nested0);
-        t = PerfClock::now();
+        PerfClock::time_point n = PerfClock::now();
+        double ms = std::chrono::duration<double, std::milli>(n - t).count() - (g_perf.nested - nested0);
+        t = n;
         nested0 = g_perf.nested;
+        sum += ms;
+        marks++;
         return ms;
+    }
+};
+// the draw's time less its parts, at the end of the draw, and the clock reads the parts took (XBE_PERF only)
+struct DrawGap {
+    PartTimer& part;
+    PerfClock::time_point t = DrawClock::now();
+    double nested0 = g_perf.nested;
+    explicit DrawGap(PartTimer& p) : part(p) {}
+    ~DrawGap() {
+        if (!g_draw_timing) return;
+        g_perf.d_gap += PerfMs(t) - (g_perf.nested - nested0) - part.sum;
+        g_perf.marks += part.marks;
     }
 };
 
@@ -2153,6 +2175,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     // the work: Vulkan places 2D after the constants are begun and uploads the geometry before the descriptors)
     TopScope perf_draw{g_perf.draw, g_draw_timing};
     PartTimer part;
+    DrawGap perf_gap{part};
     g_perf.draws++;
     if (g_draw_observer) g_draw_observer(s);
     const double perf_obs = part.Mark();
@@ -2528,6 +2551,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         last_draw_.valid = true;
     }
     LOG_FIRST(1, "vulkan: the first draw was recorded");
+    g_perf.d_tail += part.Mark();
 }
 
 // ---- render scale
@@ -3314,10 +3338,24 @@ void VkBackend::LogFrame() {
     if (diag::Perf()) {
         g_perf.d_shaders = g_perf.d_vs + g_perf.d_tex + g_perf.d_ps + g_perf.d_pipe;
         g_perf.overflow = g_perf.flushes;  // the upload ring filling: finished and started over, not a buffer of its own
+        // what one read of the clock costs here, once: the per draw timers read it a dozen times a draw
+        static const double clock_ns = [] {
+            PerfClock::time_point t0 = PerfClock::now(), t = t0;
+            for (int i = 0; i < 20000; i++) t = PerfClock::now();
+            return std::chrono::duration<double, std::nano>(t - t0).count() / 20000.0;
+        }();
         FramePerf(
             g_perf, [](const VkPerf&, double) {},  // no repeat path, capture or depth copy here
             [](const VkPerf& p, double n) {
                 LogPerfCounts(p, n);
+                {
+                    const double dn = std::max(double(p.draws), 1.0);
+                    // the draw's time in no part (0.8 ms of 5.2 on one laptop): the clock reads of the timers themselves are in it
+                    const double reads = (double(p.marks) + 9.0 * dn) / dn;
+                    LOGR("perf: vulkan draw time in no part %.2f ms a frame: after the draw call (remembering the draw) %.2f, and "
+                         "the timers' own: about %.0f clock reads a draw at %.0f ns = %.2f ms",
+                         p.d_gap / n, p.d_tail / n, reads, clock_ns, reads * clock_ns * dn / 1e6 / n);
+                }
                 LOGR("perf: vulkan per frame, ms: swap = acquire %.2f + queue present %.2f | queue submit %.2f (%.1f submits) | "
                      "waited for the GPU: frame slot %.2f (%.1f waits, counted in present as wait), submit and wait %.2f "
                      "(%.1f), slot reset %.2f (in present) | draw, inside its parts: descriptors %.2f, begin rendering %.2f, "
