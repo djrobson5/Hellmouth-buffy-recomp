@@ -78,7 +78,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
-- **Diagnostics** - Logs frame timing with `XBE_PERF` (the Direct3D 12 and Vulkan renderers write the same lines, so their logs of one spot compare; without it each logs `fps:` every 5 seconds and a `hitch:` line for a frame of 50 ms or more), captures a frame with F3 when `XBE_CAPTURE_DIR` is set and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`.
+- **Diagnostics** - Logs frame timing with `XBE_PERF` (the Direct3D 12 and Vulkan renderers write the same lines, so their logs of one spot compare; without it each logs `fps:` every 5 seconds and a `hitch:` line for a frame of 50 ms or more), captures a frame with F3 when `XBE_CAPTURE_DIR` is set and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`. `XBE_VK_NO_REUSE=1` switches off the Vulkan renderer's reuse of the draw before (its repeat path, descriptor sets, constants already in the ring and binds already made), for comparing logs of one spot or working round a bug; `XBE_VK_NO_CONST_REUSE=1` leaves only the constants kept in the ring out of it.
 - **Headless Harness** - Builds and runs a game on Linux without a window, GPU, audio or controller, for testing.
 - **SDK Sync** - Keeps the `sdk/` copies in game repositories in step with this repository.
 

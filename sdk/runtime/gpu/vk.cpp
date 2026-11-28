@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <iterator>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -45,6 +46,7 @@
 #include "gpu/shaders.h"
 #include "gpu/spirv.h"
 #include "gpu/vertex.h"
+#include "gpu/vk_reuse.h"
 #include "gpu/texture.h"
 #include "gpu/texture_pack.h"
 #include "gpu/vk_loader.h"
@@ -78,9 +80,16 @@ struct VkPerf : Perf {
     uint64_t set_allocs = 0, set_writes = 0, set_binds = 0, dyn_cmds = 0, geo_binds = 0;
     uint64_t barriers = 0, copies = 0, render_begins = 0, render_ends = 0;
     uint64_t mem_allocs = 0, buf_creates = 0, img_creates = 0, ring_calls = 0;
-    uint64_t marks = 0;  // clock reads by the draw's part timer (XBE_PERF)
-    double d_gap = 0;    // XBE_PERF: the draw's time less the sum of its parts
-    double d_tail = 0;   // XBE_PERF: after the draw call: what the draw before is compared with is kept
+    // the reuse (vk_reuse.h): how each draw went, and what was skipped
+    uint64_t why[size_t(vkreuse::Why::kCount)] = {};     // the repeat path taken, or why not (the first reason)
+    uint64_t set_last = 0, set_frame = 0;                 // a descriptor set the draw before's, or from the frame's cache
+    uint64_t set_bind_skips = 0, pipe_bind_skips = 0;     // binds left out: the set and offsets, the pipeline, already bound
+    uint64_t vsc_reused = 0, dc_reused = 0;               // constants already in the ring from an earlier draw
+    uint64_t tex_skipped = 0;                             // draws that did not look up their four textures (the repeat path)
+    uint64_t marks = 0;                                   // clock reads by the draw's part timer (XBE_PERF)
+    double d_cmp = 0;   // XBE_PERF: the compare of constants and the lookup of sets, inside the constants and views parts
+    double d_gap = 0;   // XBE_PERF: the draw's time less the sum of its parts
+    double d_tail = 0;  // XBE_PERF: after the draw call: what the draw before is remembered by
 };
 VkPerf g_perf;
 
@@ -156,6 +165,13 @@ const char* ResultName(VkResult r) {
         case VK_ERROR_OUT_OF_DATE_KHR: return "VK_ERROR_OUT_OF_DATE_KHR";
         default: return "VkResult";
     }
+}
+
+// a Vulkan handle as a number (a pointer on 64 bit builds, a number on 32 bit ones)
+template <class H>
+uint64_t HandleNumber(H h) {
+    if constexpr (std::is_pointer_v<H>) return uint64_t(reinterpret_cast<uintptr_t>(h));
+    else return uint64_t(h);
 }
 
 class VkBackend final : public Backend {
@@ -335,17 +351,39 @@ private:
     std::unordered_map<uint64_t, Image> pack_cache_;  // by hash; shared by every texture with those contents
     std::unordered_set<uint64_t> dumped_, hud_logged_;
     VkPipeline Pipeline(const PipeKey& k);
-    // the draw before's pipeline, views, samplers and constants, kept with XBE_PERF only, for the perf line "draws like the one
-    // before" (what Direct3D 12's repeat path would skip); bound_pipe_ is the pipeline last bound in this command buffer
+    // the draw before's pipeline, views and samplers, kept with XBE_PERF only, for the perf line "draws like the one before" (its constants
+    // are the reuse's: vsc_cache_, dc_cache_); bound_pipe_ is the pipeline last bound in this command buffer
     struct LastDraw {
         bool valid = false;
         VkPipeline pipe = VK_NULL_HANDLE;
         VkImageView views[4] = {};
         VkSampler samplers[4] = {};
-        alignas(16) uint8_t vsc[sizeof(State::vsc)];
-        DrawConstants dc;
     } last_draw_;
     VkPipeline bound_pipe_ = VK_NULL_HANDLE;
+    // reuse (vk_reuse.h). reuse_ is off with XBE_VK_NO_REUSE: every draw goes the whole way, with a descriptor set of its own, its
+    // constants uploaded, and every bind and state command recorded (the dynamic offsets of the layout stay, as the draw's layouts do)
+    bool reuse_ = std::getenv("XBE_VK_NO_REUSE") == nullptr;
+    // the constants kept in the ring have a switch of their own, XBE_VK_NO_CONST_REUSE (the compare of 3 KB is not cheaper than the copy it
+    // saves on every machine: its gain is ring bytes and a set bind left out), to compare on a ring and a card
+    bool reuse_consts_ = reuse_ && std::getenv("XBE_VK_NO_CONST_REUSE") == nullptr;
+    bool draw_done_ = true;  // the last Draw went to its end (as a repeat or the whole way); false: it stopped short
+    uint64_t rec_ = 0;  // command buffers begun: counts frames, and ring and pool resets
+    uint64_t gen_ = 0;  // counts what was recorded besides the draws' own commands
+    // every command that is not a draw's own (barrier, rendering begun or ended, clear, copy, upload, pass, menu) calls this
+    // (tools/check_vk_reuse.sh checks that each function of this file that records one does)
+    void Recorded() {
+        gen_++;
+        bound_.Forget();
+    }
+    vkreuse::Repeat rep_;
+    vkreuse::Bound bound_;
+    vkreuse::Constants vsc_cache_, dc_cache_;
+    bool read_own_target_ = false;  // a stage of the draw read the target it draws into (a copy of it is recorded for the draw)
+    bool last_prog_ = false;        // the draw before had a vertex program (the perf line counts the repeats' too)
+    vkreuse::Settings ReadSettings() const;
+    bool RepeatDraw(const Assembled& a);
+    VkDescriptorSetLayout draw_set_layout_ = VK_NULL_HANDLE;  // the draws' set: b0 and b1 as dynamic uniform buffers
+    VkPipelineLayout draw_pipe_layout_ = VK_NULL_HANDLE;
     bool PresentFrame(const Surface& front);
     void LogFrame();
 
@@ -377,6 +415,7 @@ private:
         uint8_t* upload_cpu = nullptr;
         VkDeviceSize used = 0;
         VkDescriptorPool sets = VK_NULL_HANDLE;
+        vkreuse::SetCache<VkDescriptorSet> set_cache;  // the draws' sets of this command buffer, by what they hold (cleared with the pool)
         std::vector<Image> garbage;  // destroyed when the slot comes round again
     };
     static constexpr VkDeviceSize kUploadSize = 64ull << 20;
@@ -632,6 +671,11 @@ bool VkBackend::CreateDevice() {
     on.features.largePoints = have.features.largePoints;
     point_max_ = have.features.largePoints ? p.limits.pointSizeRange[1] : 1.0f;
     ubo_align_ = std::max<VkDeviceSize>(p.limits.minUniformBufferOffsetAlignment, 16);
+    // the draws' two constant buffers are dynamic uniform buffers; the specification guarantees 8 a set
+    LOGR("vulkan: dynamic uniform buffers a set %u (2 used), offset alignment %llu, draw reuse %s, constants kept in the ring %s",
+         p.limits.maxDescriptorSetUniformBuffersDynamic, (unsigned long long)ubo_align_,
+         reuse_ ? "on" : "off (XBE_VK_NO_REUSE)", reuse_consts_ ? "on" : "off");
+    if (p.limits.maxDescriptorSetUniformBuffersDynamic < 2) return Fail("the card has fewer than 2 dynamic uniform buffers a set");
 
     std::vector<const char*> names = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     if (dynamic_rendering_) names.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
@@ -868,6 +912,8 @@ void VkBackend::Destroy() {
         plain_sampler_ = compare_sampler_ = VK_NULL_HANDLE;
         if (pipe_cache_) vkDestroyPipelineCache(device_, pipe_cache_, nullptr);
         if (pipe_layout_) vkDestroyPipelineLayout(device_, pipe_layout_, nullptr);
+        if (draw_pipe_layout_) vkDestroyPipelineLayout(device_, draw_pipe_layout_, nullptr);
+        draw_pipe_layout_ = VK_NULL_HANDLE;
         for (VkPipeline& cp : clear_pipes_) {
             if (cp) vkDestroyPipeline(device_, cp, nullptr);
             cp = VK_NULL_HANDLE;
@@ -875,6 +921,8 @@ void VkBackend::Destroy() {
         if (clear_layout_) vkDestroyPipelineLayout(device_, clear_layout_, nullptr);
         clear_layout_ = VK_NULL_HANDLE;
         if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
+        if (draw_set_layout_) vkDestroyDescriptorSetLayout(device_, draw_set_layout_, nullptr);
+        draw_set_layout_ = VK_NULL_HANDLE;
         pipe_cache_ = VK_NULL_HANDLE;
         pipe_layout_ = VK_NULL_HANDLE;
         set_layout_ = VK_NULL_HANDLE;
@@ -1029,6 +1077,7 @@ VkBackend::Target* VkBackend::EnsureTarget(const Surface& s, bool depth) {
     }
     EndRendering();
     ToLayout(t.image, depth, t.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    Recorded();
     g_perf.copies++;
     if (depth) {
         VkClearDepthStencilValue v{1.0f, 0};
@@ -1078,7 +1127,13 @@ VkCommandBuffer VkBackend::Cmd() {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.cmd, &bi);
     recording_ = true;
+    // a new command buffer: the ring and the pool start over, so the sets and the constants of the frame are gone, and nothing is bound
+    rec_++;
     bound_pipe_ = VK_NULL_HANDLE;
+    f.set_cache.Clear();
+    vsc_cache_.Forget();
+    dc_cache_.Forget();
+    Recorded();
     return f.cmd;
 }
 
@@ -1086,9 +1141,14 @@ VkCommandBuffer VkBackend::Cmd() {
 void VkBackend::Submit(bool wait) {
     if (!recording_ || lost_) return;
     EndRendering();
+    Recorded();
     Frame& f = frames_[frame_];
     vkEndCommandBuffer(f.cmd);
     recording_ = false;
+    // the buffer is over: until the next one begins (Cmd) its ring and pool are not to be taken from, though they are not reset yet
+    f.set_cache.Clear();
+    vsc_cache_.Forget();
+    dc_cache_.Forget();
     vkResetFences(device_, 1, &f.done);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
@@ -1120,6 +1180,7 @@ void VkBackend::Flush() { Submit(true); }
 void VkBackend::ResetResources() {
     if (!device_ || lost_) return;
     Submit(true);
+    Recorded();
     vkDeviceWaitIdle(device_);
     render_rt_ = render_ds_ = nullptr;
     for (auto& [key, t] : targets_) DestroyTarget(t);
@@ -1147,6 +1208,7 @@ void VkBackend::ToLayout(VkImage image, bool depth, VkImageLayout& cur, VkImageL
                           0, 1, 0, 1};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
+    Recorded();
     cur = want;
     g_perf.barriers++;
     g_perf.v_barrier += PerfMs(perf_barrier);
@@ -1185,6 +1247,7 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
     ri.pDepthAttachment = ds ? &da : nullptr;
     ri.pStencilAttachment = ds ? &da : nullptr;
     vkCmdBeginRenderingKHR(cb, &ri);
+    Recorded();
     g_perf.render_begins++;
     rendering_ = true;
     if (rt) rt->drawn = true;
@@ -1197,6 +1260,7 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
 void VkBackend::EndRendering() {
     if (!rendering_) return;
     vkCmdEndRenderingKHR(frames_[frame_].cmd);
+    Recorded();
     g_perf.render_ends++;
     rendering_ = false;
     render_rt_ = render_ds_ = nullptr;
@@ -1214,6 +1278,7 @@ float4 ps() : SV_Target { return col; }
 
 void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uint8_t* rects, uint32_t color,
                             uint32_t mask) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     mask &= 0xF;
     if (!mask || !dynamic_rendering_) return;
     if (!clear_layout_) {
@@ -1303,6 +1368,7 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
 // rects: count D3DRECTs, else the viewport; colour channels other than all four are not cleared yet (logged)
 void VkBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                       uint32_t stencil) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     TopScope perf_clear{g_perf.clear};
     g_perf.copies++;
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
@@ -1493,12 +1559,14 @@ bool VkBackend::CreateDrawResources() {
         if (r != VK_SUCCESS) return Fail("vkMapMemory (upload ring)", r);
         f.upload_cpu = static_cast<uint8_t*>(p);
 
+        // the draws' sets take the dynamic type, the passes' (RunPass) the plain one
         VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetsPerFrame * 2},
+                                        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerFrame * 2},
                                         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerFrame * 4},
                                         {VK_DESCRIPTOR_TYPE_SAMPLER, kSetsPerFrame * 4}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = kSetsPerFrame;
-        pi.poolSizeCount = 3;
+        pi.poolSizeCount = 4;
         pi.pPoolSizes = sizes;
         r = vkCreateDescriptorPool(device_, &pi, nullptr, &f.sets);
         if (r != VK_SUCCESS) return Fail("vkCreateDescriptorPool", r);
@@ -1521,6 +1589,18 @@ bool VkBackend::CreateDrawResources() {
     pl.pSetLayouts = &set_layout_;
     r = vkCreatePipelineLayout(device_, &pl, nullptr, &pipe_layout_);
     if (r != VK_SUCCESS) return Fail("vkCreatePipelineLayout", r);
+    // the draws' own: the same bindings with b0 and b1 as dynamic uniform buffers, so a set holds the views and samplers alone and the
+    // constants it reads are named when it is bound (the offset in the ring): a draw with other constants and the same textures
+    // needs no set of its own
+    VkDescriptorSetLayoutBinding db[10]{};
+    for (uint32_t i = 0; i < 10; i++) db[i] = b[i];
+    for (uint32_t i = 0; i < 2; i++) db[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    li.pBindings = db;
+    r = vkCreateDescriptorSetLayout(device_, &li, nullptr, &draw_set_layout_);
+    if (r != VK_SUCCESS) return Fail("vkCreateDescriptorSetLayout (draws)", r);
+    pl.pSetLayouts = &draw_set_layout_;
+    r = vkCreatePipelineLayout(device_, &pl, nullptr, &draw_pipe_layout_);
+    if (r != VK_SUCCESS) return Fail("vkCreatePipelineLayout (draws)", r);
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     vkCreatePipelineCache(device_, &ci, nullptr, &pipe_cache_);
 
@@ -1561,6 +1641,7 @@ bool VkBackend::CreateDrawResources() {
 }
 
 bool VkBackend::CreateDummy(Image& im, VkImageType type, VkImageViewType view, VkFormat fmt, uint32_t layers) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     bool depth = fmt == depth_fmt_;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.flags = view == VK_IMAGE_VIEW_TYPE_CUBE ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
@@ -1655,6 +1736,7 @@ void VkBackend::Barrier(VkImage image, const VkImageSubresourceRange& range, VkI
     b.subresourceRange = range;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
+    Recorded();
     cur = want;
     g_perf.barriers++;
     g_perf.v_barrier += PerfMs(perf_barrier);
@@ -1744,6 +1826,9 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
             VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             Barrier(t.fb.image, range, t.fb.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            // a copy of the target for this draw alone, recorded again for every draw that reads it: such a draw is never repeated
+            read_own_target_ = true;
+            Recorded();
             g_perf.copies++;
             VkImageCopy c{};
             c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1900,6 +1985,7 @@ const VkBackend::Image* VkBackend::PackImage(uint64_t hash) {
 
 // a PNG or DDS file into an image of its own size: a DDS file's mip levels, or ones made for a PNG
 bool VkBackend::LoadPackImage(const std::filesystem::path& file, Image& out) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     pack::Image img;
     std::string ext = file.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -1953,6 +2039,7 @@ bool VkBackend::LoadPackImage(const std::filesystem::path& file, Image& out) {
 }
 
 void VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     const TextureDesc& d = tx.d;
     const FormatInfo& fi = Format(d.format);
     VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, tx.levels, 0, d.cube ? 6u : 1u};
@@ -2154,7 +2241,7 @@ VkPipeline VkBackend::Pipeline(const PipeKey& k) {
     pi.pDepthStencilState = &ds;
     pi.pColorBlendState = &bs;
     pi.pDynamicState = &dy;
-    pi.layout = pipe_layout_;
+    pi.layout = draw_pipe_layout_;
     VkPipeline p = VK_NULL_HANDLE;
     VkResult r = vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &p);
     if (r != VK_SUCCESS) {
@@ -2173,6 +2260,10 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     }
     // the draw's total and its parts are timed with XBE_PERF only (d3d12.cpp's draw parts, filled in the same order of
     // the work: Vulkan places 2D after the constants are begun and uploads the geometry before the descriptors)
+    // g_draw_same_state is relative to the draw the game made before this one, which may have stopped short (nothing to assemble, no
+    // target): then what was remembered is not that draw's
+    if (!draw_done_) rep_.Forget();
+    draw_done_ = false;
     TopScope perf_draw{g_perf.draw, g_draw_timing};
     PartTimer part;
     DrawGap perf_gap{part};
@@ -2192,11 +2283,14 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     const bool line_quads = LinesToQuads(a);
     const bool points = a.topology == Topology::Points;
     if (points) LOG_FIRST(1, "vulkan: a point draw, size %g", Bits(s.rs[kRsPointSize]));
-    // room for the draw's constants and vertices: a full ring is finished and started over first
-    if (Cmd() && frames_[frame_].used > kUploadSize - kUploadReserve) {
+    // room for the draw's constants and vertices: a full ring is finished and started over first. The command buffer is begun here, so
+    // that the ring, the pool and what was remembered of them (the sets, the constants) are this frame's from here on
+    if (!Cmd()) return;
+    if (frames_[frame_].used > kUploadSize - kUploadReserve) {
         PerfScope perf_flush{g_perf.flush};
         g_perf.flushes++;
         Submit(true);
+        if (!Cmd()) return;
     }
     g_perf.d_pre += perf_obs + part.Mark();
 
@@ -2207,11 +2301,50 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     if (rt && CpuWrote(*rt)) UploadTarget(*rt);
     g_perf.d_targets += part.Mark();
 
+    // the repeat path (Direct3D 12's, vk_reuse.h): the same state as the draw before, in the same command buffer with nothing recorded
+    // between them, on the same targets and with the same vertex layout, 2D placement and settings, is drawn with what that draw set:
+    // pipeline, constants, set and dynamic state stay bound, and only the vertices and the draw call are recorded. The 2D placement
+    // (fixed function on untransformed vertices) comes from the vertices, so it is worked out here when the draw before had one.
+    // sh.quad: ClassifyShaders' test (and not for line quads and points)
+    const bool quad = count <= kQuadVertices && !s.rs[kRsZEnable] && !line_quads && !points;
+    float place_a = 1.0f, place_b = 0.0f;
+    bool placed = false;
+    if (reuse_ && g_ortho_place && rep_.fixed_transform()) {
+        auto perf_ortho = DrawClock::now();
+        float x0, x1, y0, y1;
+        if (OrthoExtent(s, start, count, indices, x0, x1, y0, y1) && !g_ortho_place(s, x0, x1, y0, y1, place_a, place_b)) {
+            place_a = 1.0f;
+            place_b = 0.0f;
+        }
+        placed = true;
+        g_perf.d_ortho += PerfMs(perf_ortho);
+    }
+    vkreuse::Draw now;
+    now.rt = rt;
+    now.ds = ds;
+    now.shape = vkreuse::Shape::Of(a, quad, line_quads, points, place_a, place_b);
+    now.settings = ReadSettings();
+    {
+        now.rec = rec_;
+        now.gen = gen_;
+        now.rendering = rendering_ && render_rt_ == rt && render_ds_ == ds;
+        const vkreuse::Why why = rep_.Check(reuse_, g_draw_same_state, now);
+        g_perf.why[size_t(why)]++;
+        if (why == vkreuse::Why::Taken) {
+            draw_done_ = RepeatDraw(a);
+            g_perf.d_geo += part.Mark();
+            return;
+        }
+    }
+    rep_.Forget();  // set again when this draw has gone to its end
+    read_own_target_ = false;
+
     // vertex shader
     ShaderChoice sh = ClassifyShaders(s, a, count);
     g_perf.pretransformed += a.pretransformed;
     g_perf.programs += sh.prog;
     if (line_quads || points) sh.quad = false;
+    now.shape.quad = sh.quad;  // the truth, for the next draw to compare with
     if (sh.prog) EnsureProgramHash(s);
     sh.vkey = VertexKey(s, a, sh);
     if (points) sh.vkey ^= 0x706F696E74ull;  // a separate shader, which also writes the size
@@ -2337,15 +2470,6 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     // constants: b0 the vertex registers, b1 DrawConstants
     uint32_t gw, gh;
     SurfaceSize(rt ? s.rt : s.zs, gw, gh);
-    VkDeviceSize vc_off, dc_off;
-    uint8_t *vc_cpu, *dc_cpu;
-    if (!Upload(sizeof(s.vsc), ubo_align_, false, vc_off, vc_cpu) ||
-        !Upload(sizeof(DrawConstants), ubo_align_, false, dc_off, dc_cpu)) {
-        LOG_FIRST(2, "vulkan: a draw's constants did not fit the upload ring");
-        return;
-    }
-    std::memcpy(vc_cpu, s.vsc.data(), sizeof(s.vsc));
-    if (g_draw_timing) g_perf.same_vsc += last_draw_.valid && !std::memcmp(last_draw_.vsc, s.vsc.data(), sizeof(s.vsc));
     DrawConstants c{};
     c.surf[0] = float(gw);
     c.surf[1] = float(gh);
@@ -2384,10 +2508,12 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         c.bumpl[i][1] = Bits(t[kTssBumpEnvLOffset]);
     }
     if (sh.fixed_transform) {
-        float pa = 1.0f, pb = 0.0f;
-        if (g_ortho_place) {
+        float pa = place_a, pb = place_b;  // worked out above when the draw before had one
+        if (g_ortho_place && !placed) {
             auto perf_ortho = DrawClock::now();
             float x0, x1, y0, y1;
+            pa = 1.0f;
+            pb = 0.0f;
             if (OrthoExtent(s, start, count, indices, x0, x1, y0, y1) && !g_ortho_place(s, x0, x1, y0, y1, pa, pb)) {
                 pa = 1.0f;
                 pb = 0.0f;
@@ -2396,9 +2522,38 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         }
         FillTransformConstants(s, {gw, gh}, c, pa, pb);
         FillLightConstants(s, sh.fk, c);
+        now.shape.place_a = pa;  // what the next draw's is compared with: the one this was drawn with
+        now.shape.place_b = pb;
     }
-    std::memcpy(dc_cpu, &c, sizeof(c));
-    if (g_draw_timing) g_perf.same_dc += last_draw_.valid && !std::memcmp(&last_draw_.dc, &c, sizeof(c));
+    // both blocks go to the ring, unless the draw before's were the same bytes in this ring: then its place is used
+    uint64_t vc_off = 0, dc_off = 0;
+    bool vc_same = false, dc_same = false;
+    {
+        auto perf_cmp = DrawClock::now();
+        const bool track = reuse_consts_ || g_draw_timing;
+        auto room = [this](size_t n) {
+            return [this, n](uint64_t& off, uint8_t*& cpu) {
+                VkDeviceSize at;
+                if (!Upload(n, ubo_align_, false, at, cpu)) return false;
+                off = at;
+                return true;
+            };
+        };
+        const bool fitted =
+            vsc_cache_.Resolve(s.vsc.data(), sizeof(s.vsc), rec_, reuse_consts_, track, room(sizeof(s.vsc)), vc_off, vc_same) &&
+            dc_cache_.Resolve(&c, sizeof(c), rec_, reuse_consts_, track, room(sizeof(c)), dc_off, dc_same);
+        g_perf.d_cmp += PerfMs(perf_cmp);
+        if (!fitted) {
+            LOG_FIRST(2, "vulkan: a draw's constants did not fit the upload ring");
+            return;
+        }
+    }
+    g_perf.vsc_reused += vc_same && reuse_consts_;
+    g_perf.dc_reused += dc_same && reuse_consts_;
+    if (g_draw_timing) {
+        g_perf.same_vsc += vc_same;
+        g_perf.same_dc += dc_same;
+    }
     g_perf.d_consts += part.Mark();
 
     // geometry into the ring
@@ -2423,22 +2578,14 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     }
     g_perf.d_geo += part.Mark();
 
-    // descriptors
+    // descriptors: a set holds the views and the samplers, the constants it reads are the offsets it is bound with; the set of the draw
+    // before, or one this frame made, when it holds the same
     Frame& f = frames_[frame_];
-    VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dai.descriptorPool = f.sets;
-    dai.descriptorSetCount = 1;
-    dai.pSetLayouts = &set_layout_;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if (vkAllocateDescriptorSets(device_, &dai, &set) != VK_SUCCESS) {
-        LOG_FIRST(2, "vulkan: the frame ran out of descriptor sets (more than %u draws)", kSetsPerFrame);
-        return;
-    }
-    VkDescriptorBufferInfo bufs[2] = {{f.upload, vc_off, sizeof(s.vsc)}, {f.upload, dc_off, sizeof(DrawConstants)}};
     VkDescriptorImageInfo imgs[4], smps[4];
     // console_textures: a 3D draw's textures one mip level softer per doubling of the console's 480 lines, so they show the
     // detail they had on a TV (2D pictures, render targets and the shadow maps keep theirs)
     const float softer = app::Get().console_textures && lines > 480.0f && !two_d ? std::log2(lines / 480.0f) : 0.0f;
+    vkreuse::SetKey set_key;
     for (int i = 0; i < 4; i++) {
         VkImageView view = sb[i].view;
         VkImageLayout layout = sb[i].layout;
@@ -2451,33 +2598,55 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         }
         imgs[i] = {VK_NULL_HANDLE, view, layout};
         smps[i] = {StageSampler(s, i, info[i], sb[i].target, sb[i].target || info[i].shadow ? 0.0f : softer), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        set_key.h[i] = HandleNumber(view);
+        set_key.h[4 + i] = HandleNumber(smps[i].sampler);
+        set_key.h[8 + i] = uint64_t(layout);
     }
-    VkWriteDescriptorSet w[10]{};
-    for (uint32_t i = 0; i < 2; i++) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstSet = set;
-        w[i].dstBinding = i;
-        w[i].descriptorCount = 1;
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w[i].pBufferInfo = &bufs[i];
+    auto make_set = [&](const vkreuse::SetKey&) -> VkDescriptorSet {
+        VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dai.descriptorPool = f.sets;
+        dai.descriptorSetCount = 1;
+        dai.pSetLayouts = &draw_set_layout_;
+        VkDescriptorSet made = VK_NULL_HANDLE;
+        if (vkAllocateDescriptorSets(device_, &dai, &made) != VK_SUCCESS) return VK_NULL_HANDLE;
+        // the constants: the whole ring, read from the offset each bind gives
+        VkDescriptorBufferInfo bufs[2] = {{f.upload, 0, sizeof(s.vsc)}, {f.upload, 0, sizeof(DrawConstants)}};
+        VkWriteDescriptorSet w[10]{};
+        for (uint32_t i = 0; i < 2; i++) {
+            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[i].dstSet = made;
+            w[i].dstBinding = i;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            w[i].pBufferInfo = &bufs[i];
+        }
+        for (uint32_t i = 0; i < 4; i++) {
+            w[2 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[2 + i].dstSet = made;
+            w[2 + i].dstBinding = 8 + i;
+            w[2 + i].descriptorCount = 1;
+            w[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            w[2 + i].pImageInfo = &imgs[i];
+            w[6 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[6 + i].dstSet = made;
+            w[6 + i].dstBinding = 16 + i;
+            w[6 + i].descriptorCount = 1;
+            w[6 + i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+            w[6 + i].pImageInfo = &smps[i];
+        }
+        vkUpdateDescriptorSets(device_, 10, w, 0, nullptr);
+        g_perf.set_allocs++;
+        g_perf.set_writes += 10;
+        return made;
+    };
+    vkreuse::SetHit set_hit;
+    const VkDescriptorSet set = f.set_cache.Resolve(set_key, reuse_, make_set, set_hit);
+    if (!set) {
+        LOG_FIRST(2, "vulkan: the frame ran out of descriptor sets (more than %u draws)", kSetsPerFrame);
+        return;
     }
-    for (uint32_t i = 0; i < 4; i++) {
-        w[2 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[2 + i].dstSet = set;
-        w[2 + i].dstBinding = 8 + i;
-        w[2 + i].descriptorCount = 1;
-        w[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        w[2 + i].pImageInfo = &imgs[i];
-        w[6 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[6 + i].dstSet = set;
-        w[6 + i].dstBinding = 16 + i;
-        w[6 + i].descriptorCount = 1;
-        w[6 + i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-        w[6 + i].pImageInfo = &smps[i];
-    }
-    vkUpdateDescriptorSets(device_, 10, w, 0, nullptr);
-    g_perf.set_allocs++;
-    g_perf.set_writes += 10;
+    g_perf.set_last += set_hit == vkreuse::SetHit::Last;
+    g_perf.set_frame += set_hit == vkreuse::SetHit::Frame;
     if (g_draw_timing) {
         LastDraw& l = last_draw_;
         bool same_views = l.valid;
@@ -2499,12 +2668,23 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     g_perf.d_views += perf_begin;
     if (!begun) return;
     VkCommandBuffer cb = Cmd();
-    g_perf.pipe_binds++;
     g_perf.pipe_changes += pipe != bound_pipe_;
     bound_pipe_ = pipe;
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    g_perf.set_binds++;
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &set, 0, nullptr);
+    if (reuse_ && bound_.Pipe(HandleNumber(pipe))) {
+        g_perf.pipe_bind_skips++;
+    } else {
+        g_perf.pipe_binds++;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        bound_.BindPipe(HandleNumber(pipe));
+    }
+    const uint32_t dyn[2] = {uint32_t(vc_off), uint32_t(dc_off)};
+    if (reuse_ && bound_.Set(HandleNumber(set), dyn[0], dyn[1])) {
+        g_perf.set_bind_skips++;
+    } else {
+        g_perf.set_binds++;
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipe_layout_, 0, 1, &set, 2, dyn);
+        bound_.BindSet(HandleNumber(set), dyn[0], dyn[1]);
+    }
     // the viewport covers the target (the guest viewport is in the shader), negative height to stand the picture up
     Target* size = rt ? rt : ds;
     VkViewport vp{0, float(size->h), float(size->w), -float(size->h), 0.0f, 1.0f};
@@ -2545,13 +2725,85 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     g_perf.v_rec += perf_call;
     g_perf.d_geo += perf_call;
     if (g_draw_timing) {  // what the next draw is compared with
-        std::memcpy(last_draw_.vsc, s.vsc.data(), sizeof(s.vsc));
-        std::memcpy(&last_draw_.dc, &c, sizeof(c));
         last_draw_.pipe = pipe;
         last_draw_.valid = true;
     }
+    // the draw went to its end: the next may repeat it, in this command buffer, if nothing else is recorded
+    now.rec = rec_;
+    now.gen = gen_;
+    now.rendering = rendering_ && render_rt_ == rt && render_ds_ == ds;
+    now.feedback = read_own_target_;
+    now.fixed_transform = sh.fixed_transform;
+    rep_.Remember(now);
+    draw_done_ = true;
+    last_prog_ = sh.prog;
     LOG_FIRST(1, "vulkan: the first draw was recorded");
     g_perf.d_tail += part.Mark();
+}
+
+// what a draw reads that the game's state does not hold and that can change between two draws (see vkreuse::Settings)
+vkreuse::Settings VkBackend::ReadSettings() const {
+    const app::Settings& a = app::Get();
+    vkreuse::Settings r;
+    r.scale = scale_;
+    r.xmul = xmul_;
+    r.fog_scale = g_fog_scale.load();
+    r.widen = g_program_widen.load();
+    r.lod_bias = a.lod_bias;
+    r.aniso = a.aniso;
+    r.flags = uint32_t(a.sharpening != 0) | uint32_t(a.smooth_2d) << 1 | uint32_t(a.console_textures) << 2 |
+              uint32_t(g_movie.load()) << 3 | uint32_t(g_sharpen_off.load()) << 4 | uint32_t(g_pack_off.load()) << 5 |
+              uint32_t(a.texture_dump) << 6 | uint32_t(a.texture_replace) << 7;
+    return r;
+}
+
+// the repeat path's draw: the vertices and indices into the ring, and the draw call, on the pipeline, set and dynamic state that the
+// draw before left bound in this command buffer
+bool VkBackend::RepeatDraw(const Assembled& a) {
+    VkDeviceSize vb_off[16];
+    for (uint32_t b = 0; b < a.buffer_count; b++) {
+        uint8_t* cpu;
+        if (!Upload(a.buffers[b].bytes, 16, false, vb_off[b], cpu)) {
+            LOG_FIRST(2, "vulkan: a draw's vertices did not fit the upload ring");
+            return false;
+        }
+        std::memcpy(cpu, a.buffers[b].src, a.buffers[b].bytes);
+    }
+    VkDeviceSize ib_off = 0;
+    if (a.index_count) {
+        uint32_t ibytes = a.index_count * (a.index16 ? 2 : 4);
+        uint8_t* cpu;
+        if (!Upload(ibytes, 4, false, ib_off, cpu)) {
+            LOG_FIRST(2, "vulkan: a draw's indices did not fit the upload ring");
+            return false;
+        }
+        std::memcpy(cpu, a.index_src, ibytes);
+    }
+    VkCommandBuffer cb = Cmd();
+    const VkBuffer ring = frames_[frame_].upload;
+    VkBuffer bufs16[16];
+    for (uint32_t b = 0; b < a.buffer_count; b++) bufs16[b] = ring;
+    if (a.buffer_count) {
+        vkCmdBindVertexBuffers(cb, 0, a.buffer_count, bufs16, vb_off);
+        g_perf.geo_binds++;
+    }
+    if (a.index_count) {
+        vkCmdBindIndexBuffer(cb, ring, ib_off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        g_perf.geo_binds++;
+        vkCmdDrawIndexed(cb, a.index_count, 1, 0, a.base_vertex, 0);
+    } else {
+        vkCmdDraw(cb, a.draw_count, 1, 0, 0);
+    }
+    g_perf.tex_skipped++;
+    g_perf.pretransformed += a.pretransformed;
+    g_perf.programs += last_prog_;
+    if (g_draw_timing) {  // a repeat is every one of these by definition
+        g_perf.same_pso++;
+        g_perf.same_views++;
+        g_perf.same_vsc++;
+        g_perf.same_dc++;
+    }
+    return true;
 }
 
 // ---- render scale
@@ -2618,6 +2870,7 @@ bool VkBackend::CpuWrote(Target& t) {
 
 // guest memory (32 bit, rows 64 byte aligned) into a colour target
 void VkBackend::UploadTarget(Target& t) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     g_perf.rtups++;
     g_perf.copies++;
     uint32_t row = t.gw * 4, pitch = GuestPitch(t.gw);
@@ -2653,6 +2906,7 @@ void VkBackend::UploadTarget(Target& t) {
 
 // CopyRects: a target the GPU drew is copied on the GPU, rect by rect; pixels the CPU made are copied in memory
 void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     TopScope perf_copy{g_perf.copy};
     Target* st = FindTarget(src, false);
     if (!st || !st->drawn) {
@@ -2748,6 +3002,7 @@ bool VkBackend::EnsureReadback(VkDeviceSize bytes) {
 
 // the CPU reads a surface the GPU drew: the pixels go back to guest memory (the GPU's work so far finished first)
 void VkBackend::Sync(uint32_t data, uint32_t) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     auto it = targets_.find(TargetKey(data, false));
     if (it == targets_.end() || !it->second.drawn || lost_) return;
     TopScope perf_sync{g_perf.sync};
@@ -2834,6 +3089,7 @@ bool VkBackend::InitUi() {
 
 // called between ImGui::NewFrame and RenderUi's rendering, so it can record the copy
 void* VkBackend::UiPicture(const std::filesystem::path& file) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     const auto known = ui_pictures_.find(file.string());
     if (known != ui_pictures_.end()) return known->second.set;
     pack::Image png;
@@ -2875,6 +3131,7 @@ void* VkBackend::UiPicture(const std::filesystem::path& file) {
 }
 
 void VkBackend::RenderUi(VkCommandBuffer cb, uint32_t index) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     if (!ui_) return;
     std::lock_guard lock(app::UiLock());
     ImGui_ImplVulkan_NewFrame();
@@ -2962,6 +3219,7 @@ uint8_t VkBackend::Brighten(uint8_t v) const {
 }
 
 void VkBackend::UploadGammaRamp() {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     constexpr uint32_t kRampBytes = 256 * 4;  // one BGRA texel per ramp entry, the lookup's kColorFormat
     VkDeviceSize off = 0;
     uint8_t* p = nullptr;
@@ -3061,6 +3319,7 @@ bool VkBackend::PassImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h) {
 // up with uv 0,0 on the first row, as on Direct3D.
 bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constants, uint32_t bytes,
                         const VkImageView (&in)[3], const PassArea& area, VkAttachmentLoadOp load) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     VkDeviceSize off;
     uint8_t* cpu;
     if (!Upload(bytes, ubo_align_, false, off, cpu)) return false;
@@ -3122,6 +3381,7 @@ bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constan
 
 // SMAA's area and search tables, uploaded once
 bool VkBackend::SmaaTables() {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     if (smaa_area_.image && smaa_search_.image) return true;
     auto make = [&](Image& im, VkFormat f, uint32_t w, uint32_t h, uint32_t pitch, const unsigned char* bytes) {
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -3205,6 +3465,7 @@ static void BlitConstants(float* c, bool gamma, uint32_t taps, float sharpen, fl
 // the frame to the window through the passes. False with nothing drawn on the window: the caller blits instead. Leaves the
 // swapchain image as the blit does.
 bool VkBackend::DrawPicture(VkCommandBuffer cb, Target& front, uint32_t index, const PassArea& area, float sharpen, bool smaa) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     if (!dynamic_rendering_ || !vkCmdBeginRenderingKHR) return false;
     VkPipeline pipe = PassPipeline(kBlitHlsl, 0, "psmain", swap_fmt_);
     if (!pipe) return false;
@@ -3256,6 +3517,7 @@ void VkBackend::PictureRect(int32_t& x, int32_t& y, int32_t& w, int32_t& h) cons
 
 // the front buffer's target scaled into the window, the frame's shape kept with black at the sides
 void VkBackend::BlitToScreen(VkCommandBuffer cb, Target* front, uint32_t index) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageLayout swap_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     ToLayout(images_[index], false, swap_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -3287,6 +3549,7 @@ void VkBackend::BlitToScreen(VkCommandBuffer cb, Target* front, uint32_t index) 
 // a screenshot: the picture as the screen shows it (brightness included), without its bars or the menu, so taken before
 // RenderUi. The copy goes in this frame's commands and ShotSave reads it once they've run.
 bool VkBackend::ShotCopy(VkCommandBuffer cb, uint32_t index, uint32_t& w, uint32_t& h) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     if (!can_shoot_) {
         LOGW("screenshot: this window's picture can't be copied");
         return false;
@@ -3345,12 +3608,35 @@ void VkBackend::LogFrame() {
             return std::chrono::duration<double, std::nano>(t - t0).count() / 20000.0;
         }();
         FramePerf(
-            g_perf, [](const VkPerf&, double) {},  // no repeat path, capture or depth copy here
+            g_perf,
+            [](const VkPerf& p, double n) {  // the lines the repeat path and what comes before the draw have in Direct3D 12's log
+                using vkreuse::Why;
+                const double dn = std::max(double(p.draws), 1.0);
+                auto pc = [&](Why w) { return 100.0 * double(p.why[size_t(w)]) / dn; };
+                LOGR("perf: before, its parts: observer %.2f, 2D placement %.2f ms (assemble above)", p.d_obs / n, p.d_ortho / n);
+                LOGR("perf: repeat path %.0f%% of draws; not taken: state changed %.0f%%, no draw before it this frame %.0f%%, "
+                     "something recorded between %.0f%%, other vertex layout or 2D placement %.0f%% | and here: other targets "
+                     "%.0f%%, a stage read its own target %.0f%%, other settings %.0f%%, reuse switched off %.0f%%",
+                     pc(Why::Taken), pc(Why::State), pc(Why::First), pc(Why::Recorded), pc(Why::Layout), pc(Why::Targets),
+                     pc(Why::Feedback), pc(Why::Settings), pc(Why::Off));
+            },
             [](const VkPerf& p, double n) {
                 LogPerfCounts(p, n);
                 {
                     const double dn = std::max(double(p.draws), 1.0);
-                    // the draw's time in no part (0.8 ms of 5.2 on one laptop): the clock reads of the timers themselves are in it
+                    const double rep = 100.0 * double(p.why[size_t(vkreuse::Why::Taken)]) / dn;
+                    // draws that took the repeat path need none of the following; the others look for the draw before's, then the frame's
+                    LOGR("perf: vulkan reuse (of all draws): textures not looked up %.0f%% (the repeat path), descriptor sets: "
+                         "none needed %.0f%% + the draw before's %.0f%% + one of the frame's %.0f%% + made %.0f%% | vertex "
+                         "constants not uploaded %.0f%% (repeat %.0f%% + same bytes %.0f%%), draw constants %.0f%% (repeat "
+                         "%.0f%% + same bytes %.0f%%) | binds left out: pipeline %.0f%%, set and offsets %.0f%% of the %.0f "
+                         "that went the whole way | constants compare and upload %.2f ms a frame",
+                         100.0 * p.tex_skipped / dn, rep, 100.0 * p.set_last / dn, 100.0 * p.set_frame / dn,
+                         100.0 * p.set_allocs / dn, rep + 100.0 * p.vsc_reused / dn, rep, 100.0 * p.vsc_reused / dn,
+                         rep + 100.0 * p.dc_reused / dn, rep, 100.0 * p.dc_reused / dn,
+                         100.0 * p.pipe_bind_skips / std::max(dn - p.tex_skipped, 1.0),
+                         100.0 * p.set_bind_skips / std::max(dn - p.tex_skipped, 1.0), (dn - p.tex_skipped) / n, p.d_cmp / n);
+                    // the draw's time in no part (a780aa1: 0.8 ms of 5.2): the clock reads of the timers themselves are in it
                     const double reads = (double(p.marks) + 9.0 * dn) / dn;
                     LOGR("perf: vulkan draw time in no part %.2f ms a frame: after the draw call (remembering the draw) %.2f, and "
                          "the timers' own: about %.0f clock reads a draw at %.0f ns = %.2f ms",
@@ -3363,12 +3649,12 @@ void VkBackend::LogFrame() {
                      p.acquire / n, p.qpresent / n, p.submit / n, p.submits / n, p.wait / n, p.fence_waits / n,
                      p.submit_wait / n, p.submit_waits / n, p.reset / n, p.v_desc / n, p.v_begin / n, p.v_rec / n,
                      p.v_barrier / n);
-                LOGR("perf: vulkan per frame: %.0f pipeline lookups (%.1f made), %.0f pipeline binds (%.0f changed), %.0f "
-                     "descriptor sets (%.0f writes, %.0f binds), %.0f state and %.0f geometry commands | %.1f barriers, %.1f "
-                     "copies and clears, %.1f render begins %.1f ends | %.1f memory allocations (%.1f images, %.1f buffers) | "
-                     "%.0f ring uploads %.1f MB, %u frames in flight",
-                     p.pipe_lookups / n, p.psos / n, p.pipe_binds / n, p.pipe_changes / n, p.set_allocs / n, p.set_writes / n,
-                     p.set_binds / n, p.dyn_cmds / n, p.geo_binds / n, p.barriers / n, p.copies / n, p.render_begins / n,
+                LOGR("perf: vulkan per frame: %.0f pipeline lookups (%.1f made), %.0f pipeline binds (%.0f changed, %.0f left "
+                     "out), %.0f descriptor sets (%.0f writes), %.0f set binds (%.0f left out), %.0f state and %.0f geometry "
+                     "commands | %.1f barriers, %.1f copies and clears, %.1f render begins %.1f ends | %.1f memory "
+                     "allocations (%.1f images, %.1f buffers) | %.0f ring uploads %.1f MB, %u frames in flight",
+                     p.pipe_lookups / n, p.psos / n, p.pipe_binds / n, p.pipe_changes / n, p.pipe_bind_skips / n,
+                     p.set_allocs / n, p.set_writes / n, p.set_binds / n, p.set_bind_skips / n, p.dyn_cmds / n, p.geo_binds / n, p.barriers / n, p.copies / n, p.render_begins / n,
                      p.render_ends / n, p.mem_allocs / n, p.img_creates / n, p.buf_creates / n, p.ring_calls / n,
                      p.upload / n / 1048576.0, kFrames);
             });

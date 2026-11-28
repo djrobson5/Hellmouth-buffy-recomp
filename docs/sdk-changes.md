@@ -141,6 +141,12 @@ What this port changed:
 - `sdk/runtime/gpu/vk.cpp`: the picture reaches the window through `kBlitHlsl` when anything changes it (the game's gamma
   ramp, `[graphics] brightness`, sharpening, the colour look, SMAA), averaged down first above 100% render resolution, as `d3d12.cpp` does.
   With nothing to do it keeps the plain blit. It also takes `smooth_2d`, the HUD's sharpening, `console_textures` and texture packs from `d3d12.cpp`.
+- `sdk/runtime/gpu/vk.cpp`, `vk_reuse.h`: the Vulkan renderer reuses what the draw before set, as `d3d12.cpp`'s repeat path does: a draw with the same game state,
+  in the same command buffer with nothing recorded between, on the same targets and with the same vertex layout, 2D placement and settings, records only its
+  vertices and the draw call; a descriptor set holds the views and samplers alone (the draws' two constant buffers are dynamic uniform buffers, named when the
+  set is bound), and is shared by the draws of a frame that hold the same; a constant block with the bytes of the draw before's in the same ring is not uploaded
+  again (`XBE_VK_NO_CONST_REUSE=1` turns that part off); a pipeline or set already bound is not bound again. `XBE_VK_NO_REUSE=1` turns it all off. `tools/check_vk_reuse.sh` (from `tools/gates.sh`) checks the
+  decisions and that every function of `vk.cpp` that records a command says so.
 - `sdk/runtime/gpu/vertex.cpp`, `vertex.h`, `vk.cpp`: `LinesToQuads` draws pretransformed lines as the console pixels they cover, as a target's own lines
   leave gaps once it's upscaled. The menus' unselected text is made of them. `d3d12.cpp` doesn't call it yet.
 - `sdk/runtime/gpu/common.cpp`, `common.h`: the colour looks and SMAA's source moved here from `d3d12.cpp` for both renderers.
