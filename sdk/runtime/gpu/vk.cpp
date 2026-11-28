@@ -580,11 +580,27 @@ bool VkBackend::PickDevice() {
     if (n) vkEnumeratePhysicalDevices(instance_, &n, list.data());
     list.resize(n);
     if (list.empty()) return Fail("no Vulkan graphics card");
+    // XBE_VK_GPU picks the card: its number in the "vulkan: GPU n" lines, or a piece of its name in any case. For testing a PC
+    // with two graphics cards on the one the usual choice passes over; a card that can't run the game is still skipped.
+    auto lower = [](std::string s) {
+        for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const char* want_env = std::getenv("XBE_VK_GPU");
+    const std::string want = want_env ? lower(want_env) : std::string();
+    const bool want_number = !want.empty() && std::all_of(want.begin(), want.end(), [](char c) { return c >= '0' && c <= '9'; });
+    bool want_found = false;
     int best_score = -1;
     std::string skipped;
-    for (VkPhysicalDevice d : list) {
+    for (uint32_t index = 0; index < list.size(); index++) {
+        VkPhysicalDevice d = list[index];
         VkPhysicalDeviceProperties p{};
         vkGetPhysicalDeviceProperties(d, &p);
+        LOGR("vulkan: GPU %u: %s (%s)", index, p.deviceName,
+             p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? "dedicated"
+             : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
+             : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU            ? "CPU"
+                                                                      : "other");
         auto skip = [&](const char* why) {
             LOGR("vulkan: %s skipped: %s", p.deviceName, why);
             if (skipped.empty()) skipped = std::string(p.deviceName) + ": " + why;
@@ -620,6 +636,10 @@ bool VkBackend::PickDevice() {
                     : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2
                     : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU            ? 0
                                                                               : 1;
+        if (!want.empty() && (want_number ? want == std::to_string(index) : lower(p.deviceName).find(want) != std::string::npos)) {
+            score = 10;  // above every type, so the first card that matches wins
+            want_found = true;
+        }
         if (score > best_score) {
             best_score = score;
             gpu_ = d;
@@ -627,6 +647,9 @@ bool VkBackend::PickDevice() {
         }
     }
     if (!gpu_) return Fail(skipped.empty() ? std::string("no usable graphics card") : skipped);
+    if (!want.empty())
+        LOGR("vulkan: XBE_VK_GPU=%s %s", want_env,
+             want_found ? "chose the card" : "matched no card that can run the game, so the usual choice instead");
     VkPhysicalDeviceProperties p{};
     vkGetPhysicalDeviceProperties(gpu_, &p);
     LOGR("vulkan: %s, Vulkan %u.%u.%u, driver %08X", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
