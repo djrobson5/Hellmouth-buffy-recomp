@@ -44,6 +44,7 @@
 #include "gpu/texture_pack.h"
 #include "gpu/upscale.h"
 #include "gpu/vertex.h"
+#include "gpu/vk_reuse.h"
 #include "kernel/kernel.h"
 
 using Microsoft::WRL::ComPtr;
@@ -435,7 +436,9 @@ private:
         std::array<VertexElement, 16> elements{};
         uint32_t strides[16]{};
         bool feedback = false;  // the draw read its own target: its copy was made for that draw alone
+        vkreuse::Settings settings;  // what the draw read besides the game's state (gpu/vk_reuse.h, shared with Vulkan)
     } rep_;
+    vkreuse::Settings ReadSettings() const;
     bool SameLayout(const Assembled& a, bool quad) const {
         if (a.regs != rep_.regs || a.decode != rep_.decode || a.pretransformed != rep_.pretransformed ||
             a.strip != rep_.strip || a.topology != rep_.topology || a.buffer_count != rep_.buffer_count ||
@@ -3638,17 +3641,23 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     g_perf.d_pre += ms(tp, t0);
     // the repeat path: same state as the draw before, same vertex layout, nothing recorded between them, and the draw
     // before did not read its own target (its copy is made for each such draw: the barriers that bring the target back
-    // are done before rep_ stores res_gen_, so a repeat would find nothing moved and read the old copy)
+    // are done before rep_ stores res_gen_, so a repeat would find nothing moved and read the old copy). What the draw
+    // reads besides the game's state (the menu's texture settings, F-key toggles, the movie flag) is the same too: it can
+    // change between two draws with no call of the game's, and the repeat would go on with the old
     bool quad_now = count <= kQuadVertices && !s.rs[kRsZEnable];
-    // why a draw didn't go the repeat path (XBE_PERF): the first reason that stops it
+    const vkreuse::Settings settings = ReadSettings();
+    // why a draw didn't go the repeat path (XBE_PERF): the first reason that stops it. An upscaler's or a capture's draws
+    // record commands of their own: no repeat
+    bool repeat = false;
     if (!g_draw_same_state) g_perf.rep_state++;
     else if (!rep_.ok || rep_.frame != frame_) g_perf.rep_first++;
-    else if (rep_.dyn_gen != dyn_.gen || rep_.res_gen != res_gen_ || !dyn_.valid) g_perf.rep_recorded++;
+    else if (rep_.dyn_gen != dyn_.gen || rep_.res_gen != res_gen_ || !dyn_.valid || ext_ || cap_ || bound_mv_)
+        g_perf.rep_recorded++;
     else if (place_a_ != rep_.place_a || place_b_ != rep_.place_b || !SameLayout(a, quad_now)) g_perf.rep_layout++;
     else if (rep_.feedback) g_perf.rep_feedback++;
-    if (g_draw_same_state && rep_.ok && !ext_ && !cap_ && !bound_mv_ && dyn_.valid && rep_.frame == frame_ &&
-        rep_.dyn_gen == dyn_.gen && rep_.res_gen == res_gen_ && place_a_ == rep_.place_a && place_b_ == rep_.place_b &&
-        SameLayout(a, quad_now) && !rep_.feedback) {
+    else if (!(settings == rep_.settings)) g_perf.rep_settings++;
+    else repeat = true;
+    if (repeat) {
         g_perf.repeats++;
         if (!BindTargets(s)) return;
         if (res_gen_ == rep_.res_gen) {
@@ -3767,7 +3776,25 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     rep_.elements = a.elements;
     for (uint32_t i = 0; i < a.buffer_count && i < 16; i++) rep_.strides[i] = a.buffers[i].stride;
     rep_.feedback = read_own_target_;
+    rep_.settings = settings;
     draw_done_ = true;
+}
+
+// what a draw reads that the game's state does not hold and that can change between two draws (see vkreuse::Settings):
+// the menu's settings and the F-key toggles come from other threads, the movie flag from the movie thread's memory
+vkreuse::Settings D3D12Backend::ReadSettings() const {
+    const app::Settings& a = app::Get();
+    vkreuse::Settings r;
+    r.scale = scale_;
+    r.xmul = xmul_;
+    r.fog_scale = g_fog_scale.load();
+    r.widen = g_program_widen.load();
+    r.lod_bias = a.lod_bias;
+    r.aniso = a.aniso;
+    r.flags = uint32_t(a.sharpening != 0) | uint32_t(a.smooth_2d) << 1 | uint32_t(a.console_textures) << 2 |
+              uint32_t(g_movie.load()) << 3 | uint32_t(g_sharpen_off.load()) << 4 | uint32_t(g_pack_off.load()) << 5 |
+              uint32_t(a.texture_dump) << 6 | uint32_t(a.texture_replace) << 7;
+    return r;
 }
 
 // a guest rect scaled to the target and clamped to it
@@ -4586,9 +4613,9 @@ void LogPerf() {
         double dn = std::max(double(p.draws), 1.0);
         LOGR("perf: repeat path %.0f%% of draws; not taken: state changed %.0f%%, no draw before it this frame %.0f%%, "
              "something recorded between %.0f%%, other vertex layout or 2D placement %.0f%%, a stage read its own "
-             "target %.0f%%",
+             "target %.0f%%, other settings %.0f%%",
              100.0 * p.repeats / dn, 100.0 * p.rep_state / dn, 100.0 * p.rep_first / dn, 100.0 * p.rep_recorded / dn,
-             100.0 * p.rep_layout / dn, 100.0 * p.rep_feedback / dn);
+             100.0 * p.rep_layout / dn, 100.0 * p.rep_feedback / dn, 100.0 * p.rep_settings / dn);
         },
         [](const Perf& p, double n) {
         LogPerfCounts(p, n);
