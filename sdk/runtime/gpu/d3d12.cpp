@@ -419,6 +419,7 @@ private:
         }
     } dyn_;
     uint64_t res_gen_ = 0;  // counts resource state changes (barriers)
+    bool draw_done_ = true;  // the last Draw went to its end (as a repeat or the whole way); false: it stopped short
     // the last draw that went the whole way, for the repeat path: a draw with the same state (gpu::g_draw_same_state)
     // and the same vertex layout is drawn with what that one set (pipeline, root constants, views, samplers, viewport)
     struct Repeat {
@@ -3590,6 +3591,10 @@ bool D3D12Backend::AssembleDraw(const State& s, uint32_t prim, uint32_t start, u
 }
 
 void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    // g_draw_same_state is relative to the draw the game made before this one, which may have stopped short (a depth copy,
+    // nothing to assemble, no target): then rep_ holds the draw before that one, and this draw's state may be another's
+    if (!draw_done_) rep_.ok = false;
+    draw_done_ = false;
     auto perf_draw_t = DrawClock::now();
     struct DrawTotal { PerfClock::time_point t; ~DrawTotal() { g_perf.draw += PerfMs(t); } } perf_draw{perf_draw_t};
     PerfClock::time_point tp = DrawClock::now();
@@ -3640,6 +3645,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         if (res_gen_ == rep_.res_gen) {
             DrawGeometry(a);
             g_perf.d_geo += std::chrono::duration<double, std::milli>(DrawClock::now() - t0).count();
+            draw_done_ = true;
             return;
         }
         // the targets moved (a barrier): the whole way after all
@@ -3751,6 +3757,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     rep_.buffer_count = a.buffer_count;
     rep_.elements = a.elements;
     for (uint32_t i = 0; i < a.buffer_count && i < 16; i++) rep_.strides[i] = a.buffers[i].stride;
+    draw_done_ = true;
 }
 
 // a guest rect scaled to the target and clamped to it
