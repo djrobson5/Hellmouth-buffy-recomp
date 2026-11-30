@@ -207,6 +207,18 @@ void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
         std::error_code ec;
         fs::create_directories(v, ec);
     }
+    // A music track is copied from the disc to Z:\Sound\Music as <name>_, which is then renamed (CMultiThreadSoundBuffer::MultiThread_Commit). A
+    // copy cut short (the process ended, or a rename that failed) leaves that file behind, and the game's next copy of the track makes the
+    // file new (CopyFileA with bFailIfExists), so it fails for good, and the track never plays. A start that is not a handover from
+    // another instance (which may be copying a track now) removes them.
+    if (!app::Args().relaunched) {
+        std::error_code ec;
+        for (fs::directory_iterator it(MatchCase(d / "Z", {"Sound", "Music"}), ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string n = it->path().filename().string();
+            if (n.size() > 1 && n.back() == '_' && it->is_regular_file(ec) && fs::remove(it->path(), ec))
+                LOGI("files: removed %s, the end of a music copy that did not finish", n.c_str());
+        }
+    }
     g_links["\\??\\D:"] = "\\Device\\CdRom0";
     const Disc* disc = MountedDisc();
     LOGI("files: D: is %s, hard disk under %s", disc ? disc->Path().string().c_str() : game_dir.c_str(), data_dir.c_str());
@@ -676,10 +688,24 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             std::string target = ReadAnsiString(in + 8);
             std::string host = ResolvePath(target, root);
             if (host.empty()) return kObjectPathNotFound;
-            if (f->fp) std::fflush(f->fp);
+            // Windows will not rename a file this process holds open the way fopen does (no FILE_SHARE_DELETE), and XAPI's MoveFile
+            // renames through the handle it opened (a music track's copy from the disc to Z: ends this way): the host file is closed for
+            // the rename and opened again. The position is kept in f->pos and every read and write seeks, so nothing else changes.
+            std::lock_guard<std::mutex> lock(f->io);
+            const bool was_open = f->fp != nullptr;
+            if (was_open) {
+                std::fflush(f->fp);
+                std::fclose(f->fp);
+                f->fp = nullptr;
+            }
             fs::rename(f->host, host, ec);
+            if (ec) LOGW("NtSetInformationFile: cannot rename %s to %s: %s", f->host.string().c_str(), host.c_str(), ec.message().c_str());
+            else f->host = host;
+            if (was_open) {
+                f->fp = std::fopen(f->host.string().c_str(), "r+b");
+                if (!f->fp) f->fp = std::fopen(f->host.string().c_str(), "rb");
+            }
             if (ec) return kAccessDenied;
-            f->host = host;
             break;
         }
         case 4:  // basic, times and attributes are not kept
