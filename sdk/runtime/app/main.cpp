@@ -325,6 +325,8 @@ std::filesystem::path ShaderCacheDir() {
 }
 
 void Fail(int code, const std::wstring& message) {
+    // an orderly end: the next start tries Vulkan again (vulkan_check.cpp), unless Vulkan's device was lost before its first picture
+    if (code != kExitGpuLost) VulkanCheckDone();
     std::string narrow;
     int n = WideCharToMultiByte(CP_UTF8, 0, message.c_str(), int(message.size()), nullptr, 0, nullptr, nullptr);
     narrow.resize(size_t(std::max(n, 0)));

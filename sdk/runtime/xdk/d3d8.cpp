@@ -471,8 +471,15 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     }
     if (own || R32(pp + 0x40)) LOGI("d3d: title surfaces: %u color buffers, depth %08X", own, R32(pp + 0x40));
     if (!g_backend) {
+#ifdef _WIN32
+        // the last Vulkan start never showed a picture: Direct3D 12 is saved and made here (app/vulkan_check.cpp)
+        app::VulkanFailedLastStart();
+#endif
         g_backend = gpu::CreateBackend();
         bool ok = g_backend->Init(w, h);
+#ifdef _WIN32
+        if (ok && app::Get().renderer == 1) app::VulkanStarting();
+#endif
         if (!ok && app::Get().renderer == 1) {
             const char* why = g_backend->InitError();
             LOGR("vulkan: not used, the other renderer instead: %s", why ? why : "it could not start");

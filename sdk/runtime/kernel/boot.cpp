@@ -189,6 +189,7 @@ void Relaunch(const char* exe) {
     ach::Flush();  // before the new process reads the file
     logx::Flush();
 #ifdef _WIN32
+    app::VulkanExiting();  // the next process makes its own Vulkan start, or finds the last one showed nothing
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     std::wstring path = self;
@@ -309,6 +310,9 @@ void Relaunch(const char* exe) {
 }
 
 void Shutdown(int code) {
+#ifdef _WIN32
+    app::VulkanExiting();  // a black window closed: the next start uses Direct3D 12 (app/vulkan_check.cpp)
+#endif
     TidyHardDisk();
     ach::Flush();
     LOGR("Exit (%d)", code);

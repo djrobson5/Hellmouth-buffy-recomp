@@ -169,9 +169,24 @@ enum ExitCode : int {
     kExitStaleGameCode = 8, // the DLL is there but was built for another version of this executable or of the game
     kExitBuildFailed = 9,   // --prepare: the game's code could not be built (the reason is on stderr and in logs\compile.log)
     kExitBootFailed = 10,   // the game's boot failed after everything else was in place (the reason is in the log)
+    kExitNoPicture = 11,    // Windows: Vulkan never showed a picture; Direct3D 12 is saved for the next start (vulkan_check.cpp)
 };
 // logs the reason, shows it unless --no-dialogs, and ends the process with code
 [[noreturn]] void Fail(int code, const std::wstring& message);
+#ifdef _WIN32
+// Vulkan that starts but never shows a picture (vulkan_check.cpp). VulkanFailedLastStart: before the renderer is made; true when the
+// last Vulkan start never showed a picture, and Direct3D 12 is then saved and used. VulkanStarting: Vulkan's Init succeeded.
+// VulkanCheckDone: its first frame was presented, or a Fail for another reason. VulkanExiting: the game ends or restarts for a level;
+// before a first frame, after Vulkan's first 3 s, the marker stays (a black window closed). VulkanNoPicture: acquire or present has failed for 5 s with
+// no frame ever presented; saves Direct3D 12 and ends the game with a message. VulkanTestNoPicture: XBE_VK_TEST_NO_PICTURE=1
+// makes every acquire fail as a timeout would (=2 the same, never giving up, as a hang), to test the two nets.
+bool VulkanFailedLastStart();
+void VulkanStarting();
+void VulkanCheckDone();
+void VulkanExiting();
+[[noreturn]] void VulkanNoPicture(const char* why);
+bool VulkanTestNoPicture(bool& give_up);
+#endif
 std::filesystem::path TextureDir();  // --textures, or textures in the data folder: replace/ holds packs, dump/ dumps
 std::filesystem::path SavesDir();        // --saves, or hdd in the data folder (hddN for --instance N above 1)
 std::filesystem::path ShaderCacheDir();  // --shader-cache, or shadercache in the data folder

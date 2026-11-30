@@ -195,7 +195,8 @@
     "7": "The game's code is missing or wouldn't load. Set the game up again on its page to build it from your disc.",
     "8": "The game was built for an older version of Hellmouth. Set the game up again on its page to build it again.",
     "9": "Building the game from your disc failed. logs/compile.log in the game's recompdata folder says why.",
-    "10": "The game couldn't start. logs/buffy.log in the game's recompdata folder says why."
+    "10": "The game couldn't start. logs/buffy.log in the game's recompdata folder says why.",
+    "11": "The graphics couldn't show the game's picture. Start the game again."
   },
 
   "system": {

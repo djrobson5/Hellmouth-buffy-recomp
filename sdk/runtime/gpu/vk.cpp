@@ -433,6 +433,11 @@ private:
     Target* render_ds_ = nullptr;
     bool rendering_ = false;
     uint64_t presents_ = 0;
+    // the first frame presented without an error (logged, app/vulkan_check.cpp), and since when acquire or present has failed
+    // before it; started_ is Init's start
+    bool first_presented_ = false;
+    PerfClock::time_point started_{}, failing_since_{};
+    void PresentFailed(const char* why);
     // render scale ([display] render_percent of the window's height), wider by xmul_ for a game with wide targets
     float scale_ = 1.0f, xmul_ = 1.0f;
     uint32_t guest_w_ = 640, guest_h_ = 480;
@@ -502,6 +507,7 @@ uint64_t MemSig(uint32_t data, uint32_t total) {
 }
 
 bool VkBackend::Init(uint32_t width, uint32_t height) {
+    started_ = PerfClock::now();
     guest_w_ = width;
     guest_h_ = height;
     PickScale();
@@ -3699,6 +3705,28 @@ void VkBackend::LogFrame() {
     }
 }
 
+// acquire or present failed. Before the first frame was ever presented, 5 s of failures (2 s apart at most, as acquire's time
+// limit is 1 s) end the run with Direct3D 12 saved for the next start (Windows, app/vulkan_check.cpp); after it, the frame
+// is only dropped, as before
+void VkBackend::PresentFailed(const char* why) {
+    if (first_presented_) return;
+    static PerfClock::time_point last;
+    auto now = PerfClock::now();
+    // once, in a release log too (LOG_FIRST is info only): why a black window stayed black
+    if (failing_since_ == PerfClock::time_point{})
+        LOGR("vulkan: no frame presented yet: %s, %.1f s after Vulkan started", why,
+             std::chrono::duration<double>(now - started_).count());
+    if (failing_since_ == PerfClock::time_point{} || now - last > std::chrono::seconds(2)) failing_since_ = now;
+    last = now;
+#ifdef _WIN32
+    bool give_up = true;
+    app::VulkanTestNoPicture(give_up);
+    if (give_up && now - failing_since_ >= std::chrono::seconds(5)) app::VulkanNoPicture(why);
+#else
+    (void)why;
+#endif
+}
+
 // the frame's logging (gpu/perf.h, as d3d12.cpp's) once what was presented is timed: a frame that did not reach the
 // screen (a new swapchain, a minimised window, a target size change) is not one
 void VkBackend::Present(const Surface& front) {
@@ -3745,7 +3773,16 @@ bool VkBackend::PresentFrame(const Surface& front) {
     Frame& f = frames_[frame_];
     uint32_t index = 0;
     auto perf_acquire = PerfClock::now();
-    VkResult r = vkAcquireNextImageKHR(device_, swap_, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
+    // a time limit of 1 s, not forever: a driver that never hands out an image no longer leaves the game waiting in the dark
+    // (issue #6); the frame is dropped instead and PresentFailed counts it
+    VkResult r;
+#ifdef _WIN32
+    bool test_give_up = true;
+    if (app::VulkanTestNoPicture(test_give_up))
+        r = VK_TIMEOUT;  // XBE_VK_TEST_NO_PICTURE: as if no image ever came
+    else
+#endif
+        r = vkAcquireNextImageKHR(device_, swap_, 1'000'000'000ull, f.acquired, VK_NULL_HANDLE, &index);
     double acquired = PerfMs(perf_acquire);
     g_perf.acquire += acquired;
     g_perf.swap += acquired;
@@ -3758,6 +3795,7 @@ bool VkBackend::PresentFrame(const Surface& front) {
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         LOG_FIRST(4, "vulkan: vkAcquireNextImageKHR failed (%s)", ResultName(r));
         Submit(false);
+        PresentFailed(ResultName(r));
         return false;
     }
     presents_++;
@@ -3819,6 +3857,19 @@ bool VkBackend::PresentFrame(const Surface& front) {
         if (!CreateSwapchain()) LOG_FIRST(4, "vulkan: the swapchain could not be made again: %s", error_.c_str());
     } else if (r != VK_SUCCESS) {
         LOG_FIRST(4, "vulkan: vkQueuePresentKHR failed (%s)", ResultName(r));
+        PresentFailed(ResultName(r));
+        return true;
+    }
+    if (!first_presented_ && r != VK_ERROR_OUT_OF_DATE_KHR) {
+        // with a black screen in a player's log, this line tells "presents without an error and shows nothing" from a
+        // Vulkan that never got this far
+        first_presented_ = true;
+        LOGR("vulkan: first frame presented %.1f s after Vulkan started, %ux%u, swapchain format %d, v-sync %s",
+             std::chrono::duration<double>(PerfClock::now() - started_).count(), extent_.width, extent_.height,
+             int(swap_fmt_), vsync_ ? "on" : "off");
+#ifdef _WIN32
+        app::VulkanCheckDone();
+#endif
     }
     return true;
 }
