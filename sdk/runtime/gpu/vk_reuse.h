@@ -77,11 +77,15 @@ struct Shape {
 };
 
 // what a draw reads that is not in the game's state and can change between two draws without a call of the game's (the menu's
-// settings, F-key toggles, the movie thread, the render scale)
+// settings, F-key toggles, the movie thread, the render scale, the colours of a palette)
 struct Settings {
     float scale = 1, xmul = 1, fog_scale = 1, widen = 0, lod_bias = 0;
     uint32_t aniso = 0;
     uint32_t flags = 0;  // one bit each: sharpening, smooth 2D, console textures, movie, sharpening off, packs off, dump, replace
+    // the colours of a P8 texture's palette are read from the guest's memory, which the game writes with no call: the stages that
+    // have a palette (one bit each) and what those palettes held, where they were and a hash of the colours (0 without any)
+    uint32_t palette_stages = 0;
+    uint64_t palettes = 0;
     bool operator==(const Settings&) const = default;
 };
 

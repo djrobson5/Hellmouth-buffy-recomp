@@ -439,6 +439,11 @@ private:
         vkreuse::Settings settings;  // what the draw read besides the game's state (gpu/vk_reuse.h, shared with Vulkan)
     } rep_;
     vkreuse::Settings ReadSettings() const;
+    // the draw's palettes (a P8 stage's colours, read from the guest's memory at each bind): a value for each stage that has
+    // one, and which stages
+    uint64_t stage_pal_[4] = {};
+    uint32_t pal_stages_ = 0;
+    bool SameSettings(const State& s, vkreuse::Settings now) const;
     bool SameLayout(const Assembled& a, bool quad) const {
         if (a.regs != rep_.regs || a.decode != rep_.decode || a.pretransformed != rep_.pretransformed ||
             a.strip != rep_.strip || a.topology != rep_.topology || a.buffer_count != rep_.buffer_count ||
@@ -2845,13 +2850,12 @@ struct StagePalette {
     uint64_t hash = 0;
 };
 
-// a P8 texture is decoded with the stage's palette: 256 colours, fewer by the size code in the top two bits
-void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePalette& palette) {
-    constexpr uint32_t kFmtP8 = 0x0B;          // D3DFMT_P8
+// the colours of the stage's palette: 256, fewer by the size code in the top two bits
+void ReadPalette(const State& s, int stage, StagePalette& palette) {
     constexpr uint32_t kPaletteCommon = 0;     // D3DPalette: Common, its top two bits the size code
     constexpr uint32_t kPaletteData = 4;       // D3DPalette: Data, physical address of the colours
     constexpr uint32_t kPaletteSizeShift = 30;
-    if (d.format != kFmtP8 || !s.palettes[size_t(stage)]) return;
+    if (!s.palettes[size_t(stage)]) return;
     uint32_t header = s.palettes[size_t(stage)];
     palette.va = mem::VirtualFromPhysical(kernel::R32(header + kPaletteData));
     uint32_t size_code = kernel::R32(header + kPaletteCommon) >> kPaletteSizeShift;
@@ -2860,12 +2864,33 @@ void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePale
     palette.hash = Hash(palette.colours, sizeof(palette.colours));
 }
 
+// a P8 texture is decoded with the stage's palette
+void ReadStagePalette(const State& s, int stage, const TextureDesc& d, StagePalette& palette) {
+    constexpr uint32_t kFmtP8 = 0x0B;  // D3DFMT_P8
+    if (d.format == kFmtP8) ReadPalette(s, stage, palette);
+}
+
+// a stage's palette as one value: where it is and what it holds
+uint64_t PaletteValue(const StagePalette& p) { return Hash(&p.va, sizeof(p.va), p.hash); }
+
+// the values of the stages in the mask, as one
+uint64_t PaletteValues(const uint64_t (&value)[4], uint32_t stages) {
+    uint64_t sig = 0;
+    for (uint32_t i = 0; i < 4; i++)
+        if ((stages >> i) & 1) sig = Hash(&value[i], sizeof(value[i]), sig + i + 1);
+    return sig;
+}
+
 // a texture in guest memory: made again when its layout changed, uploaded again when its bytes did
 ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi,
                                                DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
     StagePalette palette;
     ReadStagePalette(s, stage, d, palette);
+    if (palette.va) {
+        pal_stages_ |= 1u << stage;
+        stage_pal_[stage] = PaletteValue(palette);
+    }
     const uint64_t key = uint64_t(palette.va) << 32 | d.data;
     Tex& tx = textures_[key];
     uint32_t total = TotalSize(d);
@@ -3070,6 +3095,7 @@ bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& sta
     draw_rt_ = bound_rt_;
     draw_ds_ = bound_ds_;
     read_own_target_ = false;
+    pal_stages_ = 0;
     for (int i = 0; i < 4; i++) stages.res[i] = BindTexture(s, i, stages);
     // HUD sharpening, as ROTK Fix: with [graphics] sharpening on, the pictures of 2D draws are sharpened at their own
     // texel size, more the larger they are drawn (40% per 480 lines past the first 480, up to 90%)
@@ -3642,8 +3668,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // the repeat path: same state as the draw before, same vertex layout, nothing recorded between them, and the draw
     // before did not read its own target (its copy is made for each such draw: the barriers that bring the target back
     // are done before rep_ stores res_gen_, so a repeat would find nothing moved and read the old copy). What the draw
-    // reads besides the game's state (the menu's texture settings, F-key toggles, the movie flag) is the same too: it can
-    // change between two draws with no call of the game's, and the repeat would go on with the old
+    // reads besides the game's state (the menu's texture settings, F-key toggles, the movie flag, the colours of a
+    // palette) is the same too: it can change between two draws with no call of the game's, and the repeat would go on
+    // with the old
     bool quad_now = count <= kQuadVertices && !s.rs[kRsZEnable];
     const vkreuse::Settings settings = ReadSettings();
     // why a draw didn't go the repeat path (XBE_PERF): the first reason that stops it. An upscaler's or a capture's draws
@@ -3655,7 +3682,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
         g_perf.rep_recorded++;
     else if (place_a_ != rep_.place_a || place_b_ != rep_.place_b || !SameLayout(a, quad_now)) g_perf.rep_layout++;
     else if (rep_.feedback) g_perf.rep_feedback++;
-    else if (!(settings == rep_.settings)) g_perf.rep_settings++;
+    else if (!SameSettings(s, settings)) g_perf.rep_settings++;
     else repeat = true;
     if (repeat) {
         g_perf.repeats++;
@@ -3777,6 +3804,8 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     for (uint32_t i = 0; i < a.buffer_count && i < 16; i++) rep_.strides[i] = a.buffers[i].stride;
     rep_.feedback = read_own_target_;
     rep_.settings = settings;
+    rep_.settings.palette_stages = pal_stages_;
+    rep_.settings.palettes = PaletteValues(stage_pal_, pal_stages_);
     draw_done_ = true;
 }
 
@@ -3795,6 +3824,23 @@ vkreuse::Settings D3D12Backend::ReadSettings() const {
               uint32_t(g_movie.load()) << 3 | uint32_t(g_sharpen_off.load()) << 4 | uint32_t(g_pack_off.load()) << 5 |
               uint32_t(a.texture_dump) << 6 | uint32_t(a.texture_replace) << 7;
     return r;
+}
+
+// whether the draw reads what the draw before did: the settings, and the colours of the palettes the draw before had (read
+// again from the guest's memory, only for the stages that had one; a palette is written with no call of the game's)
+bool D3D12Backend::SameSettings(const State& s, vkreuse::Settings now) const {
+    now.palette_stages = rep_.settings.palette_stages;
+    if (now.palette_stages) {
+        uint64_t value[4] = {};
+        for (int i = 0; i < 4; i++) {
+            if (!((now.palette_stages >> i) & 1)) continue;
+            StagePalette palette;
+            ReadPalette(s, i, palette);
+            value[i] = PaletteValue(palette);
+        }
+        now.palettes = PaletteValues(value, now.palette_stages);
+    }
+    return now == rep_.settings;
 }
 
 // a guest rect scaled to the target and clamped to it
