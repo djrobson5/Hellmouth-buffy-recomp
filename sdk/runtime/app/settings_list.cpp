@@ -257,8 +257,10 @@ std::vector<cfg::Desc> SettingsList() {
     l.push_back({"keyboard", "mouse_sensitivity", Type::Int, "Mouse sensitivity",
                  "How far a mouse movement turns the aim, in % (100 is the default).", nullptr, &s.mouse_sensitivity,
                  nullptr, 10, 400});
-    l.push_back({"keyboard", "mouse_invert_y", Type::Bool, "Invert mouse up/down",
-                 "Reverses up and down for mouse aiming: moving the mouse forward aims down.", &s.mouse_invert_y});
+    l.push_back({"keyboard", "mouse_invert_y", Type::Bool, "Invert mouse aiming",
+                 "Reverses up and down for aiming with the mouse while the ranged attack is held: moving the mouse forward "
+                 "aims down. The controller and the camera have their own invert settings in the game's Options > Camera.",
+                 &s.mouse_invert_y});
     l.push_back({"keyboard", "mouse_menus", Type::Bool, "Mouse in the menus",
                  "In the game's menus the mouse wheel moves up and down, a left click chooses and a right click goes "
                  "back.",
