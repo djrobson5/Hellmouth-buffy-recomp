@@ -420,6 +420,7 @@ private:
     } dyn_;
     uint64_t res_gen_ = 0;  // counts resource state changes (barriers)
     bool draw_done_ = true;  // the last Draw went to its end (as a repeat or the whole way); false: it stopped short
+    bool read_own_target_ = false;  // a stage of the draw reads the target it draws into (Feedback copied it for the draw)
     // the last draw that went the whole way, for the repeat path: a draw with the same state (gpu::g_draw_same_state)
     // and the same vertex layout is drawn with what that one set (pipeline, root constants, views, samplers, viewport)
     struct Repeat {
@@ -433,6 +434,7 @@ private:
         uint32_t buffer_count = 0;
         std::array<VertexElement, 16> elements{};
         uint32_t strides[16]{};
+        bool feedback = false;  // the draw read its own target: its copy was made for that draw alone
     } rep_;
     bool SameLayout(const Assembled& a, bool quad) const {
         if (a.regs != rep_.regs || a.decode != rep_.decode || a.pretransformed != rep_.pretransformed ||
@@ -2575,7 +2577,10 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     if (ext_) ext_->Sampled(d, &t, 0, info);
     sv.Format = t.depth ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS : t.fmt;
     // the console reads the pixels it is about to overwrite: give the draw a copy
-    if (feedback) return Feedback(t);
+    if (feedback) {
+        read_own_target_ = true;
+        return Feedback(t);
+    }
     ReadyRes(t);
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (t.depth) info.shadow = ShadowDepthKind(d.format);
@@ -3061,6 +3066,7 @@ bool D3D12Backend::BindStageTexturesAndTargets(const State& s, DrawTextures& sta
     auto perf_t = DrawClock::now();
     draw_rt_ = bound_rt_;
     draw_ds_ = bound_ds_;
+    read_own_target_ = false;
     for (int i = 0; i < 4; i++) stages.res[i] = BindTexture(s, i, stages);
     // HUD sharpening, as ROTK Fix: with [graphics] sharpening on, the pictures of 2D draws are sharpened at their own
     // texel size, more the larger they are drawn (40% per 480 lines past the first 480, up to 90%)
@@ -3630,16 +3636,19 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (ext_) dyn_.Invalidate();
     PerfClock::time_point t0 = DrawClock::now();
     g_perf.d_pre += ms(tp, t0);
-    // the repeat path: same state as the draw before, same vertex layout, nothing recorded between them
+    // the repeat path: same state as the draw before, same vertex layout, nothing recorded between them, and the draw
+    // before did not read its own target (its copy is made for each such draw: the barriers that bring the target back
+    // are done before rep_ stores res_gen_, so a repeat would find nothing moved and read the old copy)
     bool quad_now = count <= kQuadVertices && !s.rs[kRsZEnable];
     // why a draw didn't go the repeat path (XBE_PERF): the first reason that stops it
     if (!g_draw_same_state) g_perf.rep_state++;
     else if (!rep_.ok || rep_.frame != frame_) g_perf.rep_first++;
     else if (rep_.dyn_gen != dyn_.gen || rep_.res_gen != res_gen_ || !dyn_.valid) g_perf.rep_recorded++;
     else if (place_a_ != rep_.place_a || place_b_ != rep_.place_b || !SameLayout(a, quad_now)) g_perf.rep_layout++;
+    else if (rep_.feedback) g_perf.rep_feedback++;
     if (g_draw_same_state && rep_.ok && !ext_ && !cap_ && !bound_mv_ && dyn_.valid && rep_.frame == frame_ &&
         rep_.dyn_gen == dyn_.gen && rep_.res_gen == res_gen_ && place_a_ == rep_.place_a && place_b_ == rep_.place_b &&
-        SameLayout(a, quad_now)) {
+        SameLayout(a, quad_now) && !rep_.feedback) {
         g_perf.repeats++;
         if (!BindTargets(s)) return;
         if (res_gen_ == rep_.res_gen) {
@@ -3757,6 +3766,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     rep_.buffer_count = a.buffer_count;
     rep_.elements = a.elements;
     for (uint32_t i = 0; i < a.buffer_count && i < 16; i++) rep_.strides[i] = a.buffers[i].stride;
+    rep_.feedback = read_own_target_;
     draw_done_ = true;
 }
 
@@ -4575,9 +4585,10 @@ void LogPerf() {
              p.d_obs / n, p.d_early / n, p.d_ortho / n);
         double dn = std::max(double(p.draws), 1.0);
         LOGR("perf: repeat path %.0f%% of draws; not taken: state changed %.0f%%, no draw before it this frame %.0f%%, "
-             "something recorded between %.0f%%, other vertex layout or 2D placement %.0f%%",
+             "something recorded between %.0f%%, other vertex layout or 2D placement %.0f%%, a stage read its own "
+             "target %.0f%%",
              100.0 * p.repeats / dn, 100.0 * p.rep_state / dn, 100.0 * p.rep_first / dn, 100.0 * p.rep_recorded / dn,
-             100.0 * p.rep_layout / dn);
+             100.0 * p.rep_layout / dn, 100.0 * p.rep_feedback / dn);
         },
         [](const Perf& p, double n) {
         LogPerfCounts(p, n);

@@ -50,7 +50,8 @@ struct Perf {
     double d_obs = 0, d_early = 0, d_ortho = 0;  // inside d_pre: the observer, capture/depth copy, 2D placement
     double d_pre = 0, d_vs = 0, d_tex = 0, d_ps = 0, d_pipe = 0;  // before the targets; the shaders' parts
     uint64_t repeats = 0;  // draws that went the repeat path
-    uint64_t rep_state = 0, rep_first = 0, rep_recorded = 0, rep_layout = 0;  // and why the others didn't
+    // and why the others didn't
+    uint64_t rep_state = 0, rep_first = 0, rep_recorded = 0, rep_layout = 0, rep_feedback = 0;
     uint64_t same_pso = 0, same_views = 0, same_vsc = 0, same_dc = 0, pretransformed = 0, programs = 0;
     uint64_t flushes = 0;
     // counts and bytes
