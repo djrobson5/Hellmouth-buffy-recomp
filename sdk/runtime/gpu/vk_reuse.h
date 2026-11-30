@@ -126,6 +126,8 @@ public:
     bool ok() const { return ok_; }
     // whether the draw before has a 2D placement: the next one's is worked out to compare with it only then
     bool fixed_transform() const { return ok_ && last_.fixed_transform; }
+    // the stages of the draw before that had a palette: the next one's colours are read from memory to compare with them only then
+    uint32_t palette_stages() const { return ok_ ? last_.settings.palette_stages : 0; }
 
 private:
     bool ok_ = false;

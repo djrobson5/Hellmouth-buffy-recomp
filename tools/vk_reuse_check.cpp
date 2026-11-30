@@ -123,6 +123,9 @@ void CheckRepeatRules() {
         x = d;
         x.settings.lod_bias = -1;
         Check(r.Check(true, true, x) == Why::Settings, "the menu's texture setting changed: not");
+        x = d;
+        x.settings.palettes = 1;
+        Check(r.Check(true, true, x) == Why::Settings, "a palette written behind the game's back: not");
     }
     r.Forget();
     Check(r.Check(true, true, d) == Why::First, "forgotten (a draw that stopped half way): not");
@@ -135,6 +138,13 @@ void CheckRepeatRules() {
     np.fixed_transform = false;
     r.Remember(np);
     Check(!r.fixed_transform(), "and not when it had none");
+    Check(r.palette_stages() == 0, "no palette to read again for the next draw when the draw before had none");
+    vkreuse::Draw pal = d;
+    pal.settings.palette_stages = 5;
+    r.Remember(pal);
+    Check(r.palette_stages() == 5, "the draw before's stages with a palette are read again for the next draw");
+    r.Forget();
+    Check(r.palette_stages() == 0, "and none once it is forgotten");
 }
 
 // ---- the bound state

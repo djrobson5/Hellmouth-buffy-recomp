@@ -379,6 +379,10 @@ private:
     vkreuse::Bound bound_;
     vkreuse::Constants vsc_cache_, dc_cache_;
     bool read_own_target_ = false;  // a stage of the draw read the target it draws into (a copy of it is recorded for the draw)
+    // the draw's palettes (a P8 stage's colours, read from the guest's memory at each bind): a value for each stage that has one, and
+    // which stages
+    uint64_t stage_pal_[4] = {};
+    uint32_t pal_stages_ = 0;
     bool last_prog_ = false;        // the draw before had a vertex program (the perf line counts the repeats' too)
     vkreuse::Settings ReadSettings() const;
     bool RepeatDraw(const Assembled& a);
@@ -1881,6 +1885,38 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
     // no view: the stage reads the empty texture of its kind (Draw)
 }
 
+// a stage's palette (D3DPalette): where its colours are, the colours (256, fewer by the size code in the top two bits) and their hash
+uint64_t ReadPalette(const State& s, int stage, uint32_t (&colours)[256], uint32_t& va) {
+    uint32_t header = s.palettes[size_t(stage)];
+    va = mem::VirtualFromPhysical(kernel::R32(header + 4));
+    size_t bytes = (256u >> (kernel::R32(header) >> 30)) * sizeof(uint32_t);
+    std::memcpy(colours, kernel::HostPtr(va), bytes);
+    return Hash(colours, sizeof(uint32_t) * 256);
+}
+
+// a stage's palette as one value: where it is and what it holds
+uint64_t PaletteValue(uint32_t va, uint64_t hash) { return Hash(&va, sizeof(va), hash); }
+
+// the values of the stages in the mask, as one
+uint64_t PaletteValues(const uint64_t (&value)[4], uint32_t stages) {
+    uint64_t sig = 0;
+    for (uint32_t i = 0; i < 4; i++)
+        if ((stages >> i) & 1) sig = Hash(&value[i], sizeof(value[i]), sig + i + 1);
+    return sig;
+}
+
+// the palettes of the stages in the mask as they are in memory now: the draw before's, which the next draw is compared with
+uint64_t PalettesNow(const State& s, uint32_t stages) {
+    uint64_t value[4] = {};
+    for (int i = 0; i < 4; i++) {
+        if (!((stages >> i) & 1) || !s.palettes[size_t(i)]) continue;
+        uint32_t colours[256] = {}, va = 0;
+        const uint64_t hash = ReadPalette(s, i, colours, va);
+        value[i] = PaletteValue(va, hash);
+    }
+    return PaletteValues(value, stages);
+}
+
 // a texture in guest memory: made again when its layout changed, uploaded again when its bytes did
 VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi, StageBind& sb) {
     // a P8 texture's colours
@@ -1888,11 +1924,9 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
     uint32_t pal_va = 0;
     uint64_t pal_hash = 0;
     if (d.format == 0x0B && s.palettes[size_t(stage)]) {
-        uint32_t header = s.palettes[size_t(stage)];
-        pal_va = mem::VirtualFromPhysical(kernel::R32(header + 4));
-        size_t bytes = (256u >> (kernel::R32(header) >> 30)) * sizeof(uint32_t);
-        std::memcpy(colours, kernel::HostPtr(pal_va), bytes);
-        pal_hash = Hash(colours, sizeof(colours));
+        pal_hash = ReadPalette(s, stage, colours, pal_va);
+        pal_stages_ |= 1u << stage;
+        stage_pal_[stage] = PaletteValue(pal_va, pal_hash);
     }
     uint64_t key = uint64_t(pal_va) << 32 | d.data;
     Tex& tx = textures_[key];
@@ -2353,6 +2387,11 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     now.ds = ds;
     now.shape = vkreuse::Shape::Of(a, quad, line_quads, points, place_a, place_b);
     now.settings = ReadSettings();
+    // the colours of the palettes the draw before had, as they are now (a palette is written with no call of the game's)
+    if (const uint32_t stages = rep_.palette_stages()) {
+        now.settings.palette_stages = stages;
+        now.settings.palettes = PalettesNow(s, stages);
+    }
     {
         now.rec = rec_;
         now.gen = gen_;
@@ -2367,6 +2406,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     }
     rep_.Forget();  // set again when this draw has gone to its end
     read_own_target_ = false;
+    pal_stages_ = 0;
 
     // vertex shader
     ShaderChoice sh = ClassifyShaders(s, a, count);
@@ -2768,6 +2808,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     now.rendering = rendering_ && render_rt_ == rt && render_ds_ == ds;
     now.feedback = read_own_target_;
     now.fixed_transform = sh.fixed_transform;
+    now.settings.palette_stages = pal_stages_;
+    now.settings.palettes = PaletteValues(stage_pal_, pal_stages_);
     rep_.Remember(now);
     draw_done_ = true;
     last_prog_ = sh.prog;
