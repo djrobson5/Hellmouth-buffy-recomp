@@ -3685,15 +3685,16 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     else if (!SameSettings(s, settings)) g_perf.rep_settings++;
     else repeat = true;
     if (repeat) {
-        g_perf.repeats++;
         if (!BindTargets(s)) return;
         if (res_gen_ == rep_.res_gen) {
             DrawGeometry(a);
             g_perf.d_geo += std::chrono::duration<double, std::milli>(DrawClock::now() - t0).count();
+            g_perf.repeats++;  // counted once repeated, so the perf line's reasons and repeats add up to the draws
             draw_done_ = true;
             return;
         }
-        // the targets moved (a barrier): the whole way after all
+        // the targets moved (a barrier): the whole way after all, counted as something recorded between
+        g_perf.rep_recorded++;
     }
     rep_.ok = false;
     if (!BindTargets(s)) return;

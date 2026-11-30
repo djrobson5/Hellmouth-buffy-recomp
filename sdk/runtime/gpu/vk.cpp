@@ -2388,7 +2388,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     now.shape = vkreuse::Shape::Of(a, quad, line_quads, points, place_a, place_b);
     now.settings = ReadSettings();
     // the colours of the palettes the draw before had, as they are now (a palette is written with no call of the game's)
-    if (const uint32_t stages = rep_.palette_stages()) {
+    // (only when a repeat could follow: the read is up to 1 KB a stage)
+    if (const uint32_t stages = reuse_ && g_draw_same_state ? rep_.palette_stages() : 0) {
         now.settings.palette_stages = stages;
         now.settings.palettes = PalettesNow(s, stages);
     }
