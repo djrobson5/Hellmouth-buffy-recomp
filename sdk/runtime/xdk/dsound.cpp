@@ -364,8 +364,9 @@ void Levels(Voice& v, float g[2][2], Spot* spot = nullptr) {
 // Levels for the 5.1 mix: gain of voice channel c on each of the six speakers. A 3D voice has the stereo law's left and right gains,
 // each shared between its front and back speaker by where the voice is (audio::FrontRearGains). Any other voice keeps to its mix
 // bins, each bin on its own speaker: 0 and 1 the front pair, 2 the centre, 3 the LFE, 4 and 5 the back pair, and the crosstalk bins
-// 6 to 9 on the front left (even) and front right (odd), as the stereo mix has them; a voice with none of them (only sends) plays on
-// the front pair, as there. The stereo mix's downmix of the centre (0.707) and its leaving out of the LFE do not apply.
+// where the console's crosstalk effect sends them (dsstdfx.bin, sdk/tools/dsp_fximage.py): 6 and 7 on the front pair, 8 and 9 on the
+// back pair; a voice with none of them (only sends) plays on the front pair, as in the stereo mix. The stereo mix's downmix of the
+// centre (0.707) and its leaving out of the LFE do not apply.
 void Levels51(Voice& v, float g[2][6]) {
     float s[2][2];
     Spot spot;
@@ -389,7 +390,7 @@ void Levels51(Voice& v, float g[2][6]) {
             float x = Db(v.bin_mb[b]) * v.volume * v.headroom;
             if (!speakers) g[c][0] = std::max(g[c][0], x), g[c][1] = std::max(g[c][1], x);
             else {
-                uint32_t k = b < 6 ? b : b & 1;
+                uint32_t k = b < 6 ? b : (b < 8 ? 0 : 4) + (b & 1);
                 g[c][k] = std::max(g[c][k], x);
             }
         }
