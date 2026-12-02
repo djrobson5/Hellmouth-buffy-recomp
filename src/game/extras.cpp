@@ -37,6 +37,9 @@ constexpr uint32_t kIdArena1 = 0x101;              // IDC_CREDITS_ARENA_1 .. 4
 constexpr uint32_t kIdHard1 = 0x105;               // the new Arena (Hard) buttons, 0x105 .. 0x108
 constexpr uint32_t kIdLevelSelect = 0x82;          // the new Level Select button
 constexpr uint32_t kRunOptionsCheats = 0x34;       // TScriptRunOptions: the cheats console variable, a bit mask
+constexpr uint32_t kCheatTable = 0x76F4F8;         // s_cheat: the cheat codes of the Extras menu, 0x48 bytes to an entry (docs/xdk-4432.md)
+constexpr uint32_t kCheatEntry = 0x48;             // the progress through the code (a count of keys matched) at +0, the code from +4, a string
+constexpr uint32_t kCheatEntries = 16;             // more than the nine there are; the table ends with a progress of -1
 constexpr uint32_t kCheatHard = 0x08;              // cheat 3: arenas load their "d" versions
 
 // virtual slots (guest vtables, 4 bytes each)
@@ -81,6 +84,26 @@ uint32_t ScratchString(X86Context& ctx, const std::string& text) {
 uint8_t R8(uint32_t va) { return *static_cast<uint8_t*>(kernel::HostPtr(va)); }
 
 uint32_t RunOptions() { return kernel::R32(kernel::R32(kGame) + 0x24); }
+
+// HELLMOUTH_ALL_LEVELS=1 in the environment (a switch for testing, below): read once
+bool AllLevels() {
+    static const bool all_levels = [] {
+        const char* e = std::getenv("HELLMOUTH_ALL_LEVELS");
+        return e && *e && std::strcmp(e, "0") != 0;
+    }();
+    return all_levels;
+}
+
+// the progress of each cheat code, as many entries as the table has
+size_t CheatProgress(uint32_t (&progress)[kCheatEntries]) {
+    size_t n = 0;
+    while (n < kCheatEntries) {
+        const uint32_t p = kernel::R32(kCheatTable + uint32_t(n) * kCheatEntry);
+        if (p == 0xFFFFFFFF) break;
+        progress[n++] = p;
+    }
+    return n;
+}
 
 // ---- the menu file's record of a TTextButton: its class name, the flag and the long that PersistRead skips, the name, the
 // id, the tab order and the number of properties, then each property as its name, a type word and its value. Offset and
@@ -402,11 +425,8 @@ void ShowLevelSelect(X86Context& ctx, uint32_t menu) {
         return;
     }
     SeedFromSaves();
-    static const bool all_levels = [] {
-        const char* e = std::getenv("HELLMOUTH_ALL_LEVELS");
-        return e && *e && std::strcmp(e, "0") != 0;
-    }();
-    g_ls.list = levels::Reachable(table, [](const std::string& map) { return all_levels || ach::Count(ReachedKey(map).c_str()) > 0; });
+    const bool all_levels = AllLevels();
+    g_ls.list = levels::Reachable(table, [all_levels](const std::string& map) { return all_levels || ach::Count(ReachedKey(map).c_str()) > 0; });
     if (all_levels) LOGR("extras: Level Select lists every level (HELLMOUTH_ALL_LEVELS), %zu of them", g_ls.list.size());
     const uint32_t list = find(kCheckpointList);
     Virt(ctx, list, kListReset, {});
@@ -547,10 +567,47 @@ X86_FUNC(sub_00221380) {
         ctx.esp += 8;  // the return address and the command
         return;
     }
+    // The one place OnCommand starts the menu's launching flag (+0x4E, 0x221964) is a checkpoint chosen on a saved game that Load Game has
+    // opened (the session is flagged loaded, +0x202C7, just before): that is a saved game loaded. A new game, Level Select (which never gets here
+    // for its own picks) and the rewind's restore are not.
+    const bool launching = R8(menu + 0x4E) != 0, level_select = g_ls.active;
     __imp__sub_00221380(ctx, base);
+    if (!launching && !level_select && R8(menu + 0x4E)) {
+        LOGI("extras: a saved game is loaded (checkpoint chosen)");
+        ach::SaveLoaded();
+    }
+}
+
+// TMenuCredits::OnUpdate(float): the cheat codes of the Extras menu are matched here, inline (0x21DD22 to 0x21DD57): a key that is the next of
+// a code adds one to that entry's progress, and the last key of the code sets bit n of the cheats mask (and the arenas) and puts the progress
+// back to 0. No function of its own applies a code, so it is seen from outside: an entry that was one key short of its code and is back at 0
+// with its bit set has just been entered (a code entered again, with its bit already set, shows no change in the mask, but shows this).
+// Hellmouth's own Arena (Hard) buttons and the Level Select and arena unlocks never come through here: they are not cheat codes.
+X86_EXTERN_FUNC(__imp__sub_0021DBF0);
+X86_FUNC(sub_0021DBF0) {
+    uint32_t before[kCheatEntries];
+    const size_t n = CheatProgress(before);
+    __imp__sub_0021DBF0(ctx, base);
+    const uint32_t game = kernel::R32(kGame), run_options = game ? kernel::R32(game + 0x24) : 0;
+    if (!n || !run_options) return;
+    const uint32_t cheats = kernel::R32(run_options + kRunOptionsCheats);
+    for (size_t i = 0; i < n; i++) {
+        const uint32_t entry = kCheatTable + uint32_t(i) * kCheatEntry;
+        const size_t length = kernel::ReadCString(entry + 4, 0x40).size();
+        if (length && before[i] + 1 == length && kernel::R32(entry) == 0 && (cheats >> i & 1)) {
+            LOGR("extras: cheat code %zu entered, unlocks are Casual", i);
+            ach::Casual("cheats");
+        }
+    }
 }
 
 // ---- the interface the rest of the port uses (extras.h)
+void extras::Init() {
+    // HELLMOUTH_ALL_LEVELS lists levels that were not reached, so an unlock made through it is not play (Recomp Achievements: Casual).
+    // Hellmouth's own Level Select and arena buttons, which only reach levels the player has been to, are not.
+    if (AllLevels()) ach::Casual("debug");
+}
+
 std::string extras::CurrentMap() {
     const uint32_t game = kernel::R32(kGame);
     if (!game) return {};

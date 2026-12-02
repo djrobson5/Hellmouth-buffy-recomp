@@ -1,5 +1,6 @@
 #include "app/app.h"
 
+#include "game/extras.h"
 #include "game/rewind.h"
 
 void WidescreenInit();  // game/widescreen.cpp
@@ -7,6 +8,7 @@ void WidescreenInit();  // game/widescreen.cpp
 namespace {
 void GameInit() {
     WidescreenInit();
+    extras::Init();
     snapback::Init();  // after the settings are read: whether the rewind bookkeeping runs at all
 }
 }  // namespace

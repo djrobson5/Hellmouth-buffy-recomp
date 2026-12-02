@@ -7,6 +7,9 @@ struct X86Context;
 
 namespace extras {
 
+// At start, after the settings are read: a testing switch that makes unlocks Casual for RecompLauncher (HELLMOUTH_ALL_LEVELS)
+void Init();
+
 // TGameManagerImplementation::MapSet has run: a level has begun. It's recorded as reached.
 void LevelStarted(X86Context& ctx);
 
