@@ -31,33 +31,55 @@ def string_end(text, at):
     return at + 1
 
 
+def unescape(literal):
+    """the text of a C string literal's inside (only the escapes game_info.cpp uses)"""
+    return re.sub(r'\\(.)', lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), literal)
+
+
 def game_info(path):
-    """(the ids in `.achievements`, in order, and `.recomp_achievements_id`) of src/common/game_info.cpp"""
+    """(the entries of `.achievements` in order, each its strings [id, title, description] with adjacent literals joined,
+    `.recomp_achievements_id` and the version after the last space of `.version`) of src/common/game_info.cpp"""
     with open(path, encoding="utf-8") as f:
         text = f.read()
     start = text.index(".achievements = {") + len(".achievements = ")
-    ids, depth, at = [], 0, start
+    entries, depth, at, last_string_end = [], 0, start, None
     while True:
         c = text[at]
         if c == '"':
             end = string_end(text, at)
-            if depth == 2 and text[at - 1] == "{":  # the first string of an entry is its id
-                ids.append(text[at + 1:end - 1])
+            if depth == 2:
+                s = unescape(text[at + 1:end - 1])
+                if last_string_end is not None and text[last_string_end:at].strip() == "":
+                    entries[-1][-1] += s  # "a" "b" is one string
+                else:
+                    entries[-1].append(s)
+                last_string_end = end
             at = end
             continue
         if c == "/" and text.startswith("//", at):  # a comment (it may hold braces and quotes)
             at = text.index("\n", at)
             continue
-        depth += c == "{"
+        if not c.isspace():
+            last_string_end = None
+        if c == "{":
+            depth += 1
+            if depth == 2:
+                entries.append([])
         depth -= c == "}"
         at += 1
         if depth == 0:
             break
     match = re.search(r'\.recomp_achievements_id\s*=\s*"([^"]*)"', text)
-    return ids, match.group(1) if match else None
+    version = re.search(r'\.version\s*=\s*"([^"]*)"', text)
+    return entries, match.group(1) if match else None, version.group(1).split(" ")[-1] if version else None
 
 
-ids, game = game_info(os.path.join(ROOT, "src", "common", "game_info.cpp"))
+def version_tuple(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+entries, game, version = game_info(os.path.join(ROOT, "src", "common", "game_info.cpp"))
+ids = [e[0] for e in entries]
 with open(os.path.join(ROOT, "tools", "recomp-achievements.json"), encoding="utf-8") as f:
     data = json.load(f)
 achievements = data["achievements"]
@@ -81,5 +103,16 @@ bad = [a.get("id") for a in achievements if a.get("type") is not None and a.get(
 check(not bad, "every type is progression, win, missable or left out", "ids %s" % bad)
 bad = [a.get("id") for a in achievements if not a.get("title") or not a.get("description")]
 check(not bad, "every achievement has a title and a description", "ids %s" % bad)
+
+by_id = {e[0]: e for e in entries}
+bad = [a.get("id") for a in achievements if a.get("event") in by_id and len(by_id[a["event"]]) >= 3
+       and (by_id[a["event"]][1], by_id[a["event"]][2]) != (a.get("title"), a.get("description"))]
+bad += [a.get("id") for a in achievements if a.get("event") in by_id and len(by_id[a["event"]]) < 3]
+check(not bad, "every title and description is the game's own (game_info.cpp)", "ids %s" % bad)
+versions = data.get("versions", "")
+m = re.fullmatch(r">=\s*(\d+(?:\.\d+)*)", versions or "")
+check(version is not None and m is not None and version_tuple(m.group(1)) <= version_tuple(version),
+      "the list's versions (%s) take the game's version (%s)" % (versions, version),
+      "it must be \">=X.Y.Z\" with X.Y.Z no later than the game's version")
 
 sys.exit(1 if failed else 0)

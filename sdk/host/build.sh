@@ -93,7 +93,7 @@ fi
 RLA=$REPO/third_party/rl-achievements/sdk
 if [ -f "$RLA/src/rl_achievements.c" ]; then
     RLA_OUT=$OUT/rl_achievements; mkdir -p "$RLA_OUT"
-    RLA_CFLAGS="-O2 -DRC_DISABLE_LUA -DCJSON_HIDE_SYMBOLS -I$RLA/include -I$RLA/third_party/rcheevos/include -I$RLA/third_party/rcheevos/src -I$RLA/third_party/cjson"
+    RLA_CFLAGS="-O2 -fvisibility=hidden -DRC_DISABLE_LUA -DCJSON_HIDE_SYMBOLS -I$RLA/include -I$RLA/third_party/rcheevos/include -I$RLA/third_party/rcheevos/src -I$RLA/third_party/cjson"
     if [ -n "$MAC_DEPS" ]; then RLA_CFLAGS="$RLA_CFLAGS -mmacosx-version-min=13.0 -ffile-prefix-map=$(realpath "$REPO")=."; fi
     rla_stamp=$(echo "$RLA_CFLAGS" | cksum | cut -d' ' -f1)
     rla_objs=(); rla_stale=()
