@@ -40,7 +40,8 @@ for f in "$B/Buffy" "$B/Frameworks/libSDL3.0.dylib" "$B/Frameworks/libMoltenVK.d
          "$B/compiler/clang" "$B/compiler/ld64.lld" "$B/compiler/xbe_recomp" "$B/compiler/buffy_config" "$B/compiler/sdk_names.txt" \
          "$B/compiler/overrides.txt" "$B/compiler/include/cpu/x86_ops.h" "$B/compiler/include/cpu/x86_context.h" \
          "$B/compiler/xdk/4432/layout.toml" "$REPO/assets/Default.xbe" LICENSE sdk/LICENSE sdk/ATHELAS-LICENSE sdk/THIRD_PARTY.txt \
-         sdk/licenses/LiberationSans-OFL.txt sdk/runtime/third_party/smaa/LICENSE.txt; do need "$f"; done
+         sdk/licenses/LiberationSans-OFL.txt sdk/runtime/third_party/smaa/LICENSE.txt \
+         third_party/rl-achievements/LICENSE third_party/rl-achievements/sdk/third_party/rcheevos/LICENSE third_party/rl-achievements/sdk/third_party/cjson/LICENSE; do need "$f"; done
 # only the program and the libraries a release holds are built against the source-built libraries; one from Homebrew would not run elsewhere
 "$REPO/tools/mac/check_mac_deps.sh" "$B" > /dev/null || { echo "tools/mac/check_mac_deps.sh fails on $B: build it with MAC_DEPS set"; exit 1; }
 [ "$("$B/Buffy" --version --no-dialogs)" = "buffy-port $VERSION" ] || { echo "$B/Buffy is not version $VERSION: rebuild it"; exit 1; }
@@ -124,6 +125,11 @@ cp sdk/LICENSE "$L/XboxXBERecomp-LICENSE.txt"
 cp sdk/ATHELAS-LICENSE "$L/Athelas-LICENSE.txt"
 cp sdk/licenses/LiberationSans-OFL.txt "$L/LiberationSans-OFL.txt"
 cp sdk/runtime/third_party/smaa/LICENSE.txt "$L/SMAA-LICENSE.txt"
+# Recomp Achievements (third_party/rl-achievements) is linked into Contents/MacOS/Buffy: its licence and the two it carries
+RLA=third_party/rl-achievements
+cp "$RLA/LICENSE" "$L/RecompAchievements-LICENSE.txt"
+cp "$RLA/sdk/third_party/rcheevos/LICENSE" "$L/rcheevos-LICENSE.txt"
+cp "$RLA/sdk/third_party/cjson/LICENSE" "$L/cJSON-LICENSE.txt"
 {
     # the SDK's list up to the parts that are for Windows only (the FSR and DLSS headers, the Windows release's programs)
     sed '/^AMD FidelityFX \/ FSR SDK/,$d' sdk/THIRD_PARTY.txt
@@ -137,7 +143,7 @@ cp sdk/runtime/third_party/smaa/LICENSE.txt "$L/SMAA-LICENSE.txt"
     echo "their licences are in licenses/moltenvk/. glslang and SPIRV-Tools are linked into Contents/MacOS/Buffy, and the Vulkan and SPIR-V headers are what"
     echo "it is compiled against. LLVM (clang, lld) is Contents/Resources/compiler/clang and ld64.lld, built from source with AArch64 only and no library of"
     echo "its own. Zydis and Zycore are linked into compiler/xbe_recomp. Apache License v2.0 with LLVM Exceptions applies to LLVM."
-    echo "Dear ImGui, toml++, stb, Liberation Sans and SMAA are above."
+    echo "Dear ImGui, toml++, stb, Liberation Sans, SMAA and Recomp Achievements (with rcheevos and cJSON, linked into Contents/MacOS/Buffy) are above."
     echo "The Xbox SDK this project is based on (XboxXBERecomp by TGP482, and Athelas by Shagg), MIT: XboxXBERecomp-LICENSE.txt, Athelas-LICENSE.txt."
 } > "$L/THIRD_PARTY.txt"
 # the player's README, and RecompLauncher's file: how it sets the game up from the player's disc, builds it (--prepare), starts it and shows its

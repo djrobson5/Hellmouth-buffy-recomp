@@ -87,6 +87,29 @@ else
     export HOST_OPT=-O2 HOST_FLAGS="$(pkg-config --cflags sdl3) -I$HERE -I$BREW/include -I$BREW/include/glslang -I$IMGUI -DXBE_HOST_VULKAN -DIMGUI_IMPL_VULKAN_NO_PROTOTYPES$HOST_EXTRA"
     export LINK_FLAGS="$(pkg-config --libs sdl3) -L$BREW/lib -Wl,-rpath,$BREW/lib -Wl,-headerpad_max_install_names -framework AppKit -framework QuartzCore -framework CoreGraphics -framework Foundation -framework AudioToolbox -framework CoreAudio -framework CoreFoundation -lglslang -lSPIRV -lglslang-default-resource-limits$LINK_EXTRA"
 fi
+# Recomp Achievements (RecompLauncher's achievements), when the game has it: third_party/rl-achievements. It is C, which the C++ build of
+# the harness cannot compile (it takes every file as C++), so it is built here as a static library, linked into the executable (not
+# into the game's code), and runtime/app/achievements.cpp is told it is there (XBE_RL_ACHIEVEMENTS). Without it that code does nothing.
+RLA=$REPO/third_party/rl-achievements/sdk
+if [ -f "$RLA/src/rl_achievements.c" ]; then
+    RLA_OUT=$OUT/rl_achievements; mkdir -p "$RLA_OUT"
+    RLA_CFLAGS="-O2 -DRC_DISABLE_LUA -DCJSON_HIDE_SYMBOLS -I$RLA/include -I$RLA/third_party/rcheevos/include -I$RLA/third_party/rcheevos/src -I$RLA/third_party/cjson"
+    if [ -n "$MAC_DEPS" ]; then RLA_CFLAGS="$RLA_CFLAGS -mmacosx-version-min=13.0 -ffile-prefix-map=$(realpath "$REPO")=."; fi
+    rla_stamp=$(echo "$RLA_CFLAGS" | cksum | cut -d' ' -f1)
+    rla_objs=(); rla_stale=()
+    for f in "$RLA/src/rl_achievements.c" "$RLA/third_party/cjson/cJSON.c" "$RLA"/third_party/rcheevos/src/runtime/*.c "$RLA"/third_party/rcheevos/src/util/*.c; do
+        o=$RLA_OUT/$(basename "$f" .c).$rla_stamp.o; rla_objs+=("$o")
+        [ "$o" -nt "$f" ] && [ "$o" -nt "$RLA/include/rl_achievements.h" ] || { rm -f "$o"; rla_stale+=("$f $o"); }
+    done
+    if [ ${#rla_stale[@]} -gt 0 ]; then
+        printf '%s\n' "${rla_stale[@]}" | RLA_CFLAGS="$RLA_CFLAGS" xargs -P "$(sysctl -n hw.ncpu)" -L1 sh -c 'echo "compile $0"; ${CC:-clang} $RLA_CFLAGS -c "$0" -o "$1"'
+    fi
+    # the archive is made again from exactly these objects (one an older flag set left is not in it)
+    rm -f "$RLA_OUT/librl_achievements.a"
+    ar rcs "$RLA_OUT/librl_achievements.a" "${rla_objs[@]}"
+    export HOST_FLAGS="$HOST_FLAGS -DXBE_RL_ACHIEVEMENTS -I$RLA/include"
+    export LINK_FLAGS="$LINK_FLAGS $RLA_OUT/librl_achievements.a"
+fi
 ARGS=(-r "$REPO" -g "$GEN" -o "$OUT" -n "$NAME" ${GEN_OBJ:+-G "$GEN_OBJ"}
     -x '/harness/(app_headless|main_test|pad_script|null_audio)\.cpp'
     -e "$HERE/main.cpp" -e "$HERE/preview.cpp" -e "$HERE/script_pad.cpp" -e "$HERE/audio_sdl.cpp" -e "$HERE/spatial_mac.cpp" -e "$HERE/fps_overlay.mm" -e "$HERE/window_mac.mm" -e "$HERE/ui_events.cpp"

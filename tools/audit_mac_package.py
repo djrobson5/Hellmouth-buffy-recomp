@@ -58,6 +58,7 @@ REQUIRED = [
     R + "Frameworks/libSDL3.0.dylib", R + "Frameworks/libMoltenVK.dylib", R + "Resources/AppIcon.icns", R + "Resources/settings.json",
     R + "Resources/licenses/THIRD_PARTY.txt", R + "Resources/licenses/Hellmouth-LICENSE.txt",
     R + "Resources/licenses/LiberationSans-OFL.txt", R + "Resources/licenses/SMAA-LICENSE.txt",
+    R + "Resources/licenses/RecompAchievements-LICENSE.txt", R + "Resources/licenses/rcheevos-LICENSE.txt", R + "Resources/licenses/cJSON-LICENSE.txt",
     R + "Resources/compiler/clang", R + "Resources/compiler/ld64.lld", R + "Resources/compiler/xbe_recomp",
     R + "Resources/compiler/buffy_config", R + "Resources/compiler/sdk_names.txt", R + "Resources/compiler/overrides.txt",
     R + "Resources/compiler/include/cpu/x86_ops.h", R + "Resources/compiler/include/cpu/x86_context.h",

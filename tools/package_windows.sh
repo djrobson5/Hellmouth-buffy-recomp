@@ -66,6 +66,11 @@ Z=$T/_deps/zydis-src
 cp "$Z/LICENSE" "$P/licenses/Zydis-LICENSE.txt"
 cp "$Z/dependencies/zycore/LICENSE" "$P/licenses/Zycore-LICENSE.txt"
 cp sdk/licenses/* "$P/licenses/"
+# Recomp Achievements (third_party/rl-achievements) is linked into Buffy.exe: its licence and the two it carries
+RLA=third_party/rl-achievements
+cp "$RLA/LICENSE" "$P/licenses/RecompAchievements-LICENSE.txt"
+cp "$RLA/sdk/third_party/rcheevos/LICENSE" "$P/licenses/rcheevos-LICENSE.txt"
+cp "$RLA/sdk/third_party/cjson/LICENSE" "$P/licenses/cJSON-LICENSE.txt"
 cp sdk/THIRD_PARTY.txt "$P/THIRD_PARTY.txt"
 cp LICENSE "$P/LICENSE"
 sed "s/@VERSION@/$VERSION/" tools/windows_player_readme.txt | sed 's/$/\r/' > "$P/README.txt"   # CRLF: it is opened in Notepad

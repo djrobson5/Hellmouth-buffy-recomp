@@ -103,6 +103,14 @@ Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Nava
 runtime/third_party/smaa/LICENSE.txt.
 
 
+Recomp Achievements (https://github.com/elripalda/RecompAchievements, commit ba51afd), the library that reports achievements to
+RecompLauncher (third_party/rl-achievements)
+
+Copyright (c) 2026 Ripalda. Recomp Achievements License 1.0, in licenses/RecompAchievements-LICENSE.txt. It carries two more
+libraries, each under its own MIT licence: rcheevos, Copyright (c) 2018 RetroAchievements.org (licenses/rcheevos-LICENSE.txt), and cJSON,
+Copyright (c) 2009-2017 Dave Gamble and cJSON contributors (licenses/cJSON-LICENSE.txt).
+
+
 AMD FidelityFX / FSR SDK 2.3 API headers (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), the FSR
 upscaler's interface (third_party/ffx)
 

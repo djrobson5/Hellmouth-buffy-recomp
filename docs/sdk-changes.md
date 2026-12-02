@@ -257,3 +257,15 @@ What this port changed:
   file, each with this machine's path) and a second search path, `@executable_path/../Frameworks`, so that the one built executable finds its
   libraries beside it (`<out>/Frameworks`) and in an app (`Contents/Frameworks`) (`sdk/host/build.sh`); the tools `game_code_dylib.sh` builds
   get the same prefix map. `tools/mac/check_mac_deps.sh` reads an app's `Contents/Resources/compiler` and `licenses`.
+- Recomp Achievements (RecompLauncher's achievements; the library is `third_party/rl-achievements`, see its README): `sdk/host/build.sh` compiles its C sources
+  (the harness build takes every file as C++) into `<out>/rl_achievements/librl_achievements.a` when `third_party/rl-achievements` is there, links it into the
+  executable (not the game code) and defines `XBE_RL_ACHIEVEMENTS`; the Windows build adds it from the game's `CMakeLists.txt`. Without that definition
+  `sdk/runtime/app/achievements.cpp` does nothing with it. The code, all of it inert unless RecompLauncher started the game (`RL_SESSION` in the
+  environment): `ach::Connect` (`main.cpp` and `host/main.cpp`, just before `kernel::Boot`: only the game's own process gets there, not the keeper, the
+  supervisor, `--prepare` or the first start's build) sends the hello (`GameInfo::recomp_achievements_id`, the version after the last space of
+  `GameInfo::version`); `ach::Unlock` sends the first call for an id in a process as an event named by the id, earned before or not; `ach::Frame`
+  (`DrawOverlay`, once per presented frame in both renderers) reads the launcher's "quiet", which hides the game's own note (at `Unlock`, at the draw and
+  when notes are carried to the next process); `ach::Casual(reason)` and `ach::SaveLoaded()` are for the game. A Casual reason is kept until a
+  connection exists (Windows runs `GameInfo::init` before `ach::Start`) and goes to the next process in `XBE_ACHIEVEMENT_CASUAL`, as the notes go in
+  `XBE_ACHIEVEMENT_NOTES`, because every level is a new process that connects anew; `XBE_TEST_ACHIEVEMENT` makes it Casual ("debug") first. The
+  harness has stand-ins for the new calls.

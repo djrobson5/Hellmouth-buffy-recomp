@@ -36,3 +36,11 @@ add_xbe_image(Buffy Default.xbe game.toml ${GAME_PARTITIONS} game)
 # the settings the game has only ever run with (the macOS build's): the renderer on the game's thread, and the
 # vertex data decoded rather than read raw
 target_compile_definitions(Buffy PRIVATE XBE_RENDER_THREAD=0 XBE_RAW_VERTICES=0)
+
+# Recomp Achievements (RecompLauncher's achievements, third_party/rl-achievements): the library is linked into the executable, not into the
+# game code DLL, and does nothing unless RecompLauncher started the game. sdk/runtime/app/achievements.cpp uses it when XBE_RL_ACHIEVEMENTS is set.
+add_subdirectory(third_party/rl-achievements/sdk EXCLUDE_FROM_ALL ${CMAKE_BINARY_DIR}/rl_achievements)
+# cJSON marks its API dllexport on Windows unless told not to; the executable exports only what the game code DLL imports (check_game_code_dll.sh)
+target_compile_definitions(rl_achievements PRIVATE CJSON_HIDE_SYMBOLS)
+target_link_libraries(Buffy PRIVATE rl_achievements)
+target_compile_definitions(Buffy PRIVATE XBE_RL_ACHIEVEMENTS)
