@@ -1,0 +1,218 @@
+{
+  "format": 1,
+  "game": "hellmouth-buffy-recomp",
+  "source": "events",
+  "console": "xbox",
+  "versions": ">=0.4.1",
+  "achievements": [
+    {
+      "id": 1,
+      "title": "Welcome to the Hellmouth",
+      "description": "Finish the Spanish Mission.",
+      "points": 5,
+      "type": "progression",
+      "event": "ch_training"
+    },
+    {
+      "id": 2,
+      "title": "The Harvest",
+      "description": "Beat the High School's boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_malik"
+    },
+    {
+      "id": 3,
+      "title": "School Hard",
+      "description": "Beat The Bronze's boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_spike"
+    },
+    {
+      "id": 4,
+      "title": "Bad Girls",
+      "description": "Beat the Cemetery's boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_scylla"
+    },
+    {
+      "id": 5,
+      "title": "Dead Man's Party",
+      "description": "Beat the Sunken Church's boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_matereani"
+    },
+    {
+      "id": 6,
+      "title": "Reptile Boy",
+      "description": "Beat the Mansion's boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_scylla_snake"
+    },
+    {
+      "id": 7,
+      "title": "Go Fish",
+      "description": "Beat the Docks' boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_urd"
+    },
+    {
+      "id": 8,
+      "title": "Homecoming",
+      "description": "Beat the boss of the High School's return.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_malik_tiger"
+    },
+    {
+      "id": 9,
+      "title": "Becoming",
+      "description": "Beat the Foundry's boss.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_angel"
+    },
+    {
+      "id": 10,
+      "title": "Doppelgangland",
+      "description": "Beat the first boss of the Dreamers' Realm.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_dark_buffy"
+    },
+    {
+      "id": 11,
+      "title": "Restless",
+      "description": "Beat the last boss of the Dreamers' Realm.",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_dreamers"
+    },
+    {
+      "id": 12,
+      "title": "Prophecy Girl",
+      "description": "Beat the final boss.",
+      "points": 25,
+      "type": "progression",
+      "event": "boss_master"
+    },
+    {
+      "id": 13,
+      "title": "She Saved the World. A Lot.",
+      "description": "Finish the game, played from its start.",
+      "points": 50,
+      "type": "win",
+      "event": "game_finished"
+    },
+    {
+      "id": 14,
+      "title": "Five by Five",
+      "description": "Finish the game on Hard, played from its start.",
+      "points": 50,
+      "event": "game_hard"
+    },
+    {
+      "id": 15,
+      "title": "Into Every Generation",
+      "description": "Kill your first enemy.",
+      "points": 5,
+      "event": "kills_1"
+    },
+    {
+      "id": 16,
+      "title": "Mr. Pointy",
+      "description": "Kill 100 enemies.",
+      "points": 10,
+      "event": "kills_100"
+    },
+    {
+      "id": 17,
+      "title": "Bored Now",
+      "description": "Kill 250 enemies.",
+      "points": 10,
+      "event": "kills_250"
+    },
+    {
+      "id": 18,
+      "title": "The Slayer",
+      "description": "Kill 500 enemies.",
+      "points": 25,
+      "event": "kills_500"
+    },
+    {
+      "id": 19,
+      "title": "Smashed",
+      "description": "Kill 20 enemies with pole weapons: shovels, bats, axes and the like.",
+      "points": 10,
+      "event": "kills_pole_20"
+    },
+    {
+      "id": 20,
+      "title": "Something Blue",
+      "description": "Kill an enemy with the Super Soaker.",
+      "points": 10,
+      "event": "kill_soaker"
+    },
+    {
+      "id": 21,
+      "title": "Choices",
+      "description": "Kill 5 enemies with the crossbow.",
+      "points": 5,
+      "event": "kills_crossbow_5"
+    },
+    {
+      "id": 22,
+      "title": "Research Party",
+      "description": "Find a secret.",
+      "points": 5,
+      "event": "secret_1"
+    },
+    {
+      "id": 23,
+      "title": "What's My Line?",
+      "description": "Find every secret in a level with at least 3.",
+      "points": 10,
+      "event": "secret_level"
+    },
+    {
+      "id": 24,
+      "title": "The Watcher's Diary",
+      "description": "Find 30 secrets.",
+      "points": 25,
+      "event": "secret_30"
+    },
+    {
+      "id": 25,
+      "title": "Giles Would Be Proud",
+      "description": "Find all 77 secrets.",
+      "points": 50,
+      "event": "secret_all"
+    },
+    {
+      "id": 26,
+      "title": "Killed by Death",
+      "description": "Die for the first time.",
+      "points": 5,
+      "event": "die_once"
+    },
+    {
+      "id": 27,
+      "title": "Not Today",
+      "description": "Go from a new game or a gang meeting in the Library to the next meeting (or the end) without dying, in a game played from its start.",
+      "points": 25,
+      "event": "chapter_deathless"
+    },
+    {
+      "id": 28,
+      "title": "Teacher's Pet",
+      "description": "Finish Buffy History 101 in Extras.",
+      "points": 5,
+      "event": "history"
+    }
+  ]
+}

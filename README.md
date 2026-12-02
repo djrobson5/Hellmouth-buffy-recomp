@@ -409,6 +409,7 @@ Hard, and a few jokes. They are part of the game and need nothing else installed
   time you earned each one.
 - **Your progress** is a plain text file, `~/Library/Application Support/Buffy/logs/achievements.txt` for the app, or
   `achievements.txt` beside the executable when it's run on its own.
+- **In RecompLauncher** the game supports Recomp Achievements: what you earn here is sent to the launcher too (`tools/recomp-achievements.json` is its list).
 - **The rules:** cheats don't disqualify you, existing saves earn nothing, and only kills credited to Buffy count. Games begun at a
   later level with Level Select have a rule of their own: see Extras.
 
