@@ -544,6 +544,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         kernel::SetGuestAffinity(m);
         LOGR("system: the game's threads on one core (mask %llX)", (unsigned long long)m);
     }
+    ach::Connect();  // the game process only: not the supervisor, --prepare, --describe-settings or the first start's build, which return before here
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), app::SavesDir().string())) {
         // as app::Fail: the log and an exit code, and the box only without --no-dialogs (still over the game window)
         LOGE("Exit (%d): the game failed to start", app::kExitBootFailed);

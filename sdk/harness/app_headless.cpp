@@ -93,6 +93,11 @@ uint64_t Add(const char* n, uint64_t v) {
 }
 void Flush() {}
 void Start() {}
+// no launcher here
+void Connect() {}
+void Frame() {}
+void Casual(const char* reason) { LOGR("achievements: casual %s (harness)", reason); }
+void SaveLoaded() { LOGR("achievements: a saved game was loaded (harness)"); }
 }  // namespace ach
 namespace app {
 // no in-game menu or window focus here

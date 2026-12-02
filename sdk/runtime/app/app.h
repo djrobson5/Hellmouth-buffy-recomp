@@ -23,7 +23,13 @@ struct Def {
     const char* desc;
 };
 void Start();                                 // at start: what's earned so far, and the list for the launcher
-void Unlock(const char* id);                  // any thread; once
+// Recomp Achievements (RecompLauncher's, third_party/rl-achievements; built in with XBE_RL_ACHIEVEMENTS, else these do nothing). Only
+// when RecompLauncher started the game (RL_SESSION in the environment): in every other start none of this runs.
+void Connect();                               // once, in the game's own process just before it boots (not the keeper, the supervisor or a tool mode)
+void Frame();                                 // once per presented frame (the renderer's ImGui frame): reads what the launcher says
+void Casual(const char* reason);              // unlocks from now are Casual for this session ("cheats", "debug"); any thread, once a reason
+void SaveLoaded();                            // the player loaded a saved game
+void Unlock(const char* id);                  // any thread; once. The first call for an id in a process also sends it to the launcher as an event
 bool Has(const char* id);
 uint64_t Count(const char* name);             // a running total the game keeps (saved with the achievements)
 uint64_t Add(const char* name, uint64_t n);   // adds and returns the new total
@@ -351,6 +357,8 @@ struct GameInfo {
     bool (*start_with_a_now)() = nullptr;
     // achievements: every one the game has, in the order the lists show them (empty: none)
     std::vector<ach::Def> achievements;
+    // the game's id in RecompLauncher's catalogue, for Recomp Achievements (null: not connected); the version is `version` after its last space
+    const char* recomp_achievements_id = nullptr;
     // Discord status: the game's Discord application id (its name is what Discord shows as the game), and what the
     // game is doing for the status's two lines, asked every few seconds from another thread (empty: "In the menus")
     const char* discord_app_id = nullptr;

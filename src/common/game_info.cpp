@@ -65,4 +65,6 @@ const app::GameInfo app::kGame = {
          "Go from a new game or a gang meeting in the Library to the next meeting (or the end) without dying, in a game played from its start."},
         {"history", "Teacher's Pet", "Finish Buffy History 101 in Extras."},
     },
+    // RecompLauncher's id for this game: Recomp Achievements events are the ids above (tools/recomp-achievements.json is its list)
+    .recomp_achievements_id = "hellmouth-buffy-recomp",
 };

@@ -1032,6 +1032,7 @@ int main() {
     input::Init();
     host::ScriptStart();
     if (kGame.window) kGame.window(g_window);
+    ach::Connect();  // the game process only: not the keeper, --prepare or the first start's build, which return before here
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), SavesDir().string()))
         Fail(1, L"The game failed to start, see the log in the logs folder.");
 

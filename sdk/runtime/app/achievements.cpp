@@ -2,7 +2,14 @@
 // keeps them in achievements.txt beside the log (the launcher shows the list from it), shows a note in the corner
 // when one is earned ([achievements] notify), and lists them on the in-game menu's Achievements page.
 //
-// A launcher watching the game (LauncherShowsNotes) shows the note instead.
+// A launcher watching the game (LauncherShowsNotes) shows the note instead. So does RecompLauncher when it has asked for it (Recomp
+// Achievements, below).
+//
+// Recomp Achievements: when RecompLauncher starts the game it sets RL_SESSION, and each game process connects (Connect) and sends it
+// every achievement the game earns as an event named by its id, once for each id in a process, even one earned before (so what was earned
+// before the launcher knew the game reaches it the next time it is earned in play). Every level is a new process, which connects anew.
+// Casual says unlocks can no longer count as Ranked (a cheat code, a testing switch); it is carried to the next process in the
+// environment, as the notes are, and sent again when that one connects.
 //
 // achievements.txt, rewritten whenever something changes:
 //   [unlocked]  id = 2026-10-16 01:23    (local time it was earned)
@@ -17,6 +24,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cerrno>
 #include <cstdio>
@@ -26,8 +34,10 @@
 #include <map>
 #include <mutex>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -39,6 +49,10 @@
 
 #include "app/app.h"
 #include "core/log.h"
+
+#ifdef XBE_RL_ACHIEVEMENTS
+#include "rl_achievements.h"
+#endif
 
 namespace ach {
 
@@ -54,16 +68,57 @@ struct Toast {
 };
 std::deque<Toast> g_toasts;
 
+// Recomp Achievements
+std::atomic<bool> g_connected{false};   // connected to RecompLauncher in this process
+std::set<std::string> g_sent;           // the ids whose event has gone in this process (once each: Unlock is called on every kill)
+std::vector<std::string> g_casual;      // the reasons unlocks are Casual, in the order they came
+size_t g_casual_sent = 0;               // how many of them the launcher has
+
 // Notes still up when the game restarts itself for a level go to the next process in the environment, or one earned by
 // finishing a level would never be seen.
 constexpr const char* kCarriedNotes = "XBE_ACHIEVEMENT_NOTES";
 
-void SetCarriedNotes(const char* ids) {
+// The same for the reasons unlocks are Casual in (Recomp Achievements), comma separated: set only by a call to Casual in a game that
+// RecompLauncher started
+constexpr const char* kCarriedCasual = "XBE_ACHIEVEMENT_CASUAL";
+
+void SetEnv(const char* name, const char* value) {
 #ifdef _WIN32
-    SetEnvironmentVariableA(kCarriedNotes, ids);
+    SetEnvironmentVariableA(name, value);
 #else
-    if (ids) setenv(kCarriedNotes, ids, 1);
-    else unsetenv(kCarriedNotes);
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+void SetCarriedNotes(const char* ids) { SetEnv(kCarriedNotes, ids); }
+
+// started by RecompLauncher (it names the channel in RL_SESSION): the only start in which any of the Recomp Achievements code runs
+bool Launched() {
+    static const bool launched = [] {
+        const char* session = std::getenv("RL_SESSION");
+        return session && *session;
+    }();
+    return launched;
+}
+
+// RecompLauncher asked the game to hide its own note, because the launcher shows one (known a frame or so after the connection)
+bool QuietNotes() {
+#ifdef XBE_RL_ACHIEVEMENTS
+    return g_connected && rl_ach_quiet_toasts() != 0;
+#else
+    return false;
+#endif
+}
+
+// lock held: the reasons the launcher doesn't have yet
+void SendCasual() {
+#ifdef XBE_RL_ACHIEVEMENTS
+    if (!g_connected) return;
+    for (; g_casual_sent < g_casual.size(); g_casual_sent++) {
+        rl_ach_casual(g_casual[g_casual_sent].c_str());
+        LOGR("achievements: RecompLauncher told unlocks are Casual (%s)", g_casual[g_casual_sent].c_str());
+    }
 #endif
 }
 
@@ -168,6 +223,7 @@ void Load() {
         std::string id = t;
         std::thread([id] {
             std::this_thread::sleep_for(std::chrono::seconds(20));
+            Casual("debug");  // a test unlock is not play
             Unlock(id.c_str());
         }).detach();
     }
@@ -183,19 +239,80 @@ void Start() {
 }
 
 void Unlock(const char* id) {
+    bool event = false;
+    {
+        std::lock_guard lock(g_lock);
+        Load();
+        const Def* d = Find(id);
+        if (!d) return;
+        // RecompLauncher hears of an id the first time it comes here in a process, whether or not it was earned before
+        event = g_connected && g_sent.insert(d->id).second;
+        if (!g_unlocked.count(id)) {
+            std::time_t t = std::time(nullptr);
+            char when[32];
+            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", std::localtime(&t));
+            g_unlocked[id] = when;
+            Save();
+            const bool launcher = LauncherShowsNotes() || QuietNotes();
+            LOGR("achievements: earned \"%s\" (%s)%s", d->title, id, launcher ? ", shown by the launcher" : "");
+            if (app::Get().achievement_notes && !launcher) g_toasts.push_back({d->id, d->title, d->desc});
+        }
+    }
+#ifdef XBE_RL_ACHIEVEMENTS
+    if (event) {
+        rl_ach_event(id);  // written to the channel before it returns: a level restart straight after loses nothing
+        LOGI("achievements: %s sent to RecompLauncher", id);
+    }
+#else
+    (void)event;
+#endif
+}
+
+void Connect() {
+#ifdef XBE_RL_ACHIEVEMENTS
     std::lock_guard lock(g_lock);
-    Load();
-    if (g_unlocked.count(id)) return;
-    const Def* d = Find(id);
-    if (!d) return;
-    std::time_t t = std::time(nullptr);
-    char when[32];
-    std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", std::localtime(&t));
-    g_unlocked[id] = when;
-    Save();
-    const bool launcher = LauncherShowsNotes();
-    LOGR("achievements: earned \"%s\" (%s)%s", d->title, id, launcher ? ", shown by the launcher" : "");
-    if (app::Get().achievement_notes && !launcher) g_toasts.push_back({d->id, d->title, d->desc});
+    if (g_connected || !Launched() || !app::kGame.recomp_achievements_id) return;
+    // "buffy-port 0.4.0" is the version after the last space
+    const std::string full = app::kGame.version;
+    const std::string version = full.substr(full.find_last_of(' ') == std::string::npos ? 0 : full.find_last_of(' ') + 1);
+    rl_ach_set_info(app::kGame.recomp_achievements_id, version.c_str());
+    g_connected = rl_ach_init("xbox", nullptr, nullptr) != 0;
+    LOGR("achievements: %s RecompLauncher as %s %s", g_connected ? "connected to" : "could not connect to", app::kGame.recomp_achievements_id,
+         version.c_str());
+    if (!g_connected) return;
+    // Casual from an earlier process of this game, and from this one before it was connected
+    if (const char* carried = std::getenv(kCarriedCasual)) {
+        const std::string reasons = carried;
+        for (size_t at = 0; at < reasons.size();) {
+            const size_t end = std::min(reasons.find(',', at), reasons.size());
+            const std::string reason = reasons.substr(at, end - at);
+            if (!reason.empty() && std::find(g_casual.begin(), g_casual.end(), reason) == g_casual.end()) g_casual.push_back(reason);
+            at = end + 1;
+        }
+    }
+    SendCasual();
+#endif
+}
+
+void Frame() {
+#ifdef XBE_RL_ACHIEVEMENTS
+    if (g_connected) rl_ach_frame();
+#endif
+}
+
+void Casual(const char* reason) {
+    if (!reason || !*reason || !Launched()) return;
+    std::lock_guard lock(g_lock);
+    if (std::find(g_casual.begin(), g_casual.end(), reason) == g_casual.end()) g_casual.push_back(reason);
+    SendCasual();  // not yet connected: Connect sends it
+}
+
+void SaveLoaded() {
+#ifdef XBE_RL_ACHIEVEMENTS
+    if (!g_connected) return;
+    rl_ach_save_loaded();
+    LOGR("achievements: RecompLauncher told a saved game was loaded");
+#endif
 }
 
 bool Has(const char* id) {
@@ -252,8 +369,13 @@ void Flush() {
     // a game with nothing to keep gets no file
     if (g_loaded && (!app::kGame.achievements.empty() || !g_counters.empty())) Save();
     std::string ids;
-    for (const Toast& t : g_toasts) ids += (ids.empty() ? "" : ",") + t.id;
+    // a launcher that shows the notes (and asked for ours to be hidden) has shown these, if only as ours were not up
+    if (!QuietNotes())
+        for (const Toast& t : g_toasts) ids += (ids.empty() ? "" : ",") + t.id;
     SetCarriedNotes(ids.empty() ? nullptr : ids.c_str());
+    std::string reasons;
+    for (const std::string& r : g_casual) reasons += (reasons.empty() ? "" : ",") + r;
+    if (!reasons.empty()) SetEnv(kCarriedCasual, reasons.c_str());
 }
 
 // <id>.png: in the data folder (where the Windows first start makes them from the player's disc), beside the executable, or in the app's
@@ -273,6 +395,10 @@ void* Icon(const std::string& id) {
 void DrawNotes(float scale) {
     std::lock_guard lock(g_lock);
     if (g_toasts.empty()) return;
+    if (QuietNotes()) {  // RecompLauncher shows the note
+        g_toasts.clear();
+        return;
+    }
     double now = ImGui::GetTime();
     Toast& t = g_toasts.front();
     if (t.shown < 0) t.shown = now;

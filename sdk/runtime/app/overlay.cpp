@@ -487,6 +487,7 @@ void DrawOverlay(double) {
     if (g_open) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     static bool shown = false;  // drawn last frame: a new opening takes the keyboard and controller focus
+    ach::Frame();               // once per presented frame, whatever is up: RecompLauncher's messages (that it shows the notes) are read here
     ach::DrawNotes(UiScale());
     if (gpu::g_pack_off) {  // F8: a reminder in the corner (screenshots are taken before it is drawn)
         const ImGuiViewport* v = ImGui::GetMainViewport();
