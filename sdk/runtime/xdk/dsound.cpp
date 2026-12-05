@@ -212,6 +212,18 @@ float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
 constexpr uint32_t kI3dl2Bin = 10;
 audio::Reverb g_reverb(audio::kRate);
 bool g_reverb_set = false;  // no room until the title sets its listener
+audio::I3dl2 g_reverb_logged;  // the room the log last named
+
+// a room the log would name differently: games glide between rooms with a few millibels of rounding each step
+// (Buffy sends -500, -499, -500 ... every 50 ms), which is the same room to the ear and to the log
+bool RoomChanged(const audio::I3dl2& a, const audio::I3dl2& b) {
+    auto mb = [](int32_t x, int32_t y) { return (x > y ? x - y : y - x) > 2; };
+    auto fl = [](float x, float y) { return std::fabs(x - y) > 0.001f + 0.01f * std::max(std::fabs(x), std::fabs(y)); };
+    return mb(a.room, b.room) || mb(a.room_hf, b.room_hf) || fl(a.room_rolloff, b.room_rolloff) || fl(a.decay_time, b.decay_time) ||
+           fl(a.decay_hf_ratio, b.decay_hf_ratio) || mb(a.reflections, b.reflections) || fl(a.reflections_delay, b.reflections_delay) ||
+           mb(a.reverb, b.reverb) || fl(a.reverb_delay, b.reverb_delay) || fl(a.diffusion, b.diffusion) || fl(a.density, b.density) ||
+           fl(a.hf_reference, b.hf_reference);
+}
 std::vector<float> g_send;
 bool ReverbOn() {
     static const bool on = [] { const char* e = std::getenv("DSOUND_REVERB"); return !e || e[0] != '0'; }();
@@ -827,12 +839,13 @@ HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
     p.density = F32(R32(q + 0x28));
     p.hf_reference = F32(R32(q + 0x2C));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    const audio::I3dl2& o = g_reverb.Params();
-    if (!g_reverb_set || std::memcmp(&o, &p, sizeof(p)))
+    if (!g_reverb_set || RoomChanged(g_reverb_logged, p)) {
+        g_reverb_logged = p;
         LOGR("dsound: room %d hf %d, decay %.2f s hf %.2f, reflections %d at %.3f s, reverb %d at %.3f s, diffusion "
              "%.0f density %.0f, %.0f Hz%s", p.room, p.room_hf, p.decay_time, p.decay_hf_ratio, p.reflections,
              p.reflections_delay, p.reverb, p.reverb_delay, p.diffusion, p.density, p.hf_reference,
              ReverbOn() ? "" : " (reverb off: DSOUND_REVERB=0)");
+    }
     g_reverb.Set(p);
     g_reverb_set = true;
     return 0;

@@ -6,6 +6,8 @@
 // Spatial headphones is a Mac setting: it plays stereo here (ChooseSpeakersNoSpatial).
 // AUDIO_DUMP=<file.wav> writes what is sent to the device (after the pause and mute) as a WAV of 32 bit float samples with the mode's channels:
 // a file of its own for each speaker mode the run has, and for each instance after the first (see DumpPath in wav_dump.h).
+// The log says, 10 s and 60 s after the sound starts, how much XAudio2 has played and how loud the game's mix was, so a report of no sound
+// tells a device that takes nothing (XAudio2 under Wine) from a game that sends silence; a refused voice start or piece is logged too.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -16,6 +18,7 @@
 #include <xaudio2.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <string>
@@ -63,7 +66,7 @@ void StartOutput(Mixer render) {
             const WaveFormat f = FloatFormat(uint16_t(channels), kRate);
             IXAudio2SourceVoice* v = nullptr;
             if (FAILED(xa->CreateSourceVoice(&v, reinterpret_cast<const WAVEFORMATEX*>(&f))) || !v) return nullptr;
-            v->Start();
+            if (const HRESULT hr = v->Start(); FAILED(hr)) LOGE("audio: XAudio2 would not start the voice (0x%08lX)", static_cast<unsigned long>(hr));
             return v;
         };
         uint32_t setting = app::Get().speakers;
@@ -99,7 +102,33 @@ void StartOutput(Mixer render) {
             else LOGE("audio: AUDIO_DUMP cannot write %s", path.c_str());
         };
         openDump();
+        // for the report lines: what earlier voices played (a speaker change makes a new one), the mix's loudest sample, pieces XAudio2 refused
+        const ULONGLONG started = GetTickCount64();
+        UINT64 played_before = 0;
+        float peak = 0;
+        uint64_t refused = 0;
+        int reports = 0;
+        auto played = [&] {
+            UINT64 now = played_before;
+            if (voice) {
+                XAUDIO2_VOICE_STATE st;
+                voice->GetState(&st, 0);
+                now += st.SamplesPlayed;
+            }
+            return now;
+        };
         for (uint32_t n = 0;;) {
+            // 10 s and 60 s in: still read when the queue never drains (a device that takes nothing)
+            if (reports < 2) {
+                const ULONGLONG secs = reports == 0 ? 10 : 60;
+                if (GetTickCount64() - started >= secs * 1000) {
+                    LOGR("audio: in the first %llu s XAudio2 played %.1f s of sound; the game's mix peaked at %.3f (0 is silence)%s%s",
+                         secs, double(played()) / kRate, double(peak), refused ? "; pieces refused: " : "",
+                         refused ? std::to_string(refused).c_str() : "");
+                    if (app::Muted()) LOGR("audio: the sound is muted now (the F10 menu is open, or the window is behind with [window] mute_unfocused)");
+                    reports++;
+                }
+            }
             // [audio] speakers changed (F10 or a launcher)
             if (app::Get().speakers != setting) {
                 setting = app::Get().speakers;
@@ -114,6 +143,7 @@ void StartOutput(Mixer render) {
                     }
                     voice->Stop();
                     voice->FlushSourceBuffers();
+                    played_before = played();
                     voice->DestroyVoice();
                     mode = next;
                     voice = makeVoice(next.channels);
@@ -147,6 +177,7 @@ void StartOutput(Mixer render) {
             if (app::Held() || kernel::g_relaunching) std::fill(b, b + samples, 0.0f);
             else {
                 render(b, kFrames, channels);
+                for (size_t i = 0; i < samples; i++) peak = std::max(peak, std::fabs(b[i]));
                 if (app::Muted()) std::fill(b, b + samples, 0.0f);
             }
             dump.Write(b, kFrames);
@@ -158,7 +189,11 @@ void StartOutput(Mixer render) {
             XAUDIO2_BUFFER xb{};
             xb.AudioBytes = uint32_t(samples * sizeof(float));
             xb.pAudioData = reinterpret_cast<const BYTE*>(b);
-            voice->SubmitSourceBuffer(&xb);
+            if (const HRESULT hr = voice->SubmitSourceBuffer(&xb); FAILED(hr)) {
+                if (!refused++) LOGE("audio: XAudio2 refused a piece of sound (0x%08lX)", static_cast<unsigned long>(hr));
+                Sleep(10);  // nothing queues, so the mixer keeps its own time
+                continue;
+            }
             n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
         }
     }).detach();
