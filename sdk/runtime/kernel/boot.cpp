@@ -5,6 +5,8 @@
 #include <fstream>
 
 #include "app/app.h"
+#include "audio/audio.h"
+#include "core/log.h"
 #include "kernel/kernel.h"
 
 #ifdef _WIN32
@@ -201,6 +203,10 @@ void Relaunch(const char* exe) {
     if (line.find(L"--relaunched") == std::wstring::npos) line += L" --relaunched";  // no boot splash again
     // this process lives on through the handover: the new one binds the same ports
     xnet::CloseSockets();
+    // the sound device too: under Wine a second process's XAudio2 took nothing while this one held it (issue #10)
+    audio::ReleaseForHandover();
+    // the next process logs when this one has ended (app::StartHandover)
+    SetEnvironmentVariableW(L"XBE_PREVIOUS_PROCESS", std::to_wstring(GetCurrentProcessId()).c_str());
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (CreateProcessW(path.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
@@ -208,6 +214,10 @@ void Relaunch(const char* exe) {
         HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, HandoverEvent(pi.dwProcessId).c_str());
         AllowSetForegroundWindow(pi.dwProcessId);
         g_relaunching = true;
+        LOGR("relaunch: process %lu starts %s.exe; this one goes once it has shown its first frames", pi.dwProcessId, exe);
+        // The log carries on in the next process. Nothing more of this one's goes in it: under Wine a late line from here
+        // landed on top of the next one's first lines (issue #10).
+        logx::Close();
         ResumeThread(pi.hThread);
         HANDLE wait[] = {ready, pi.hProcess};
         if (ready) WaitForMultipleObjects(2, wait, FALSE, 15000);

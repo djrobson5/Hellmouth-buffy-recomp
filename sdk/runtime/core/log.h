@@ -13,6 +13,8 @@ enum class Level { Debug, Info, Warn, Error, Report };
 void Init(const std::string& dir, const std::string& prefix, bool append = false);
 void Write(Level lv, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 void Flush();
+// flushes and closes the file: later lines go to stderr only (an instance that has handed the log on to the next one)
+void Close();
 const std::string& Path();
 
 #ifdef NDEBUG

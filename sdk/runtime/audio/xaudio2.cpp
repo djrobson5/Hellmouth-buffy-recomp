@@ -8,6 +8,9 @@
 // a file of its own for each speaker mode the run has, and for each instance after the first (see DumpPath in wav_dump.h).
 // The log says, 10 s and 60 s after the sound starts, how much XAudio2 has played and how loud the game's mix was, so a report of no sound
 // tells a device that takes nothing (XAudio2 under Wine) from a game that sends silence; a refused voice start or piece is logged too.
+// A peak of 0 with almost nothing played means the device stopped early: the game is only mixed while the queue has room.
+// A watchdog makes the engine again when the device takes nothing for a while (issue #10), and a relaunch lets go of the device
+// before the next process starts (ReleaseForHandover).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -18,6 +21,7 @@
 #include <xaudio2.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -42,6 +46,10 @@ static_assert(sizeof(WaveFormat) == sizeof(WAVEFORMATEXTENSIBLE) && offsetof(Wav
                   offsetof(WaveFormat, subtype) == offsetof(WAVEFORMATEXTENSIBLE, SubFormat) && sizeof(WAVEFORMATEX) == 18,
               "audio::WaveFormat is a WAVEFORMATEXTENSIBLE");
 
+// ReleaseForHandover's request to the sound thread: 0 none, 1 asked, 2 done (the engine is gone and the thread has ended)
+std::atomic<int> g_release{0};
+std::atomic<bool> g_output{false};  // the sound thread has a device
+
 }  // namespace
 
 void StartOutput(Mixer render) {
@@ -49,17 +57,31 @@ void StartOutput(Mixer render) {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         IXAudio2* xa = nullptr;
         IXAudio2MasteringVoice* master = nullptr;
-        // the device's own channels (XAUDIO2_DEFAULT_CHANNELS), read back
-        if (FAILED(XAudio2Create(&xa, 0, XAUDIO2_DEFAULT_PROCESSOR)) ||
-            FAILED(xa->CreateMasteringVoice(&master, XAUDIO2_DEFAULT_CHANNELS)) || !master) {
+        IXAudio2SourceVoice* voice = nullptr;
+        uint32_t dev_channels = 2;
+        DWORD device_mask = 0;
+        // the engine and its mastering voice, made for the device's own channels (XAUDIO2_DEFAULT_CHANNELS), read back
+        auto openEngine = [&]() -> HRESULT {
+            HRESULT hr = XAudio2Create(&xa, 0, XAUDIO2_DEFAULT_PROCESSOR);
+            if (SUCCEEDED(hr)) hr = xa->CreateMasteringVoice(&master, XAUDIO2_DEFAULT_CHANNELS);
+            if (SUCCEEDED(hr) && !master) hr = E_FAIL;
+            if (FAILED(hr)) {
+                if (xa) xa->Release();
+                xa = nullptr;
+                master = nullptr;
+                return hr;
+            }
+            XAUDIO2_VOICE_DETAILS details{};
+            master->GetVoiceDetails(&details);
+            device_mask = 0;
+            master->GetChannelMask(&device_mask);
+            dev_channels = details.InputChannels ? details.InputChannels : 2;
+            return S_OK;
+        };
+        if (FAILED(openEngine())) {
             LOGE("audio: XAudio2 unavailable, no sound");
             return;
         }
-        XAUDIO2_VOICE_DETAILS details{};
-        master->GetVoiceDetails(&details);
-        DWORD device_mask = 0;
-        master->GetChannelMask(&device_mask);
-        const uint32_t dev_channels = details.InputChannels ? details.InputChannels : 2;
         LOGR("audio: XAudio2, the device has %u channels (mask 0x%lX)", dev_channels, device_mask);
 
         auto makeVoice = [&](uint32_t channels) -> IXAudio2SourceVoice* {
@@ -72,7 +94,7 @@ void StartOutput(Mixer render) {
         uint32_t setting = app::Get().speakers;
         SpeakerMode mode = ChooseSpeakersNoSpatial(setting, dev_channels);
         uint32_t channels = mode.channels;
-        IXAudio2SourceVoice* voice = makeVoice(channels);
+        voice = makeVoice(channels);
         if (!voice && channels == 6) {
             LOGE("audio: a 5.1 source voice cannot be made, so stereo is played");
             mode = {2, "5.1 could not start"};
@@ -81,8 +103,13 @@ void StartOutput(Mixer render) {
         }
         if (!voice) {
             LOGE("audio: XAudio2 unavailable, no sound");
+            // the device goes now, not at the handover: this thread ends here (issue #10)
+            master->DestroyVoice();
+            xa->StopEngine();
+            xa->Release();
             return;
         }
+        g_output = true;
         // the log's line for the mode: what plays, what chose it and the device's channels
         auto logMode = [&] { LOGR("audio: speakers %s (%s; the device has %u channels)", channels == 6 ? "5.1" : "stereo", mode.how, dev_channels); };
         logMode();
@@ -102,7 +129,8 @@ void StartOutput(Mixer render) {
             else LOGE("audio: AUDIO_DUMP cannot write %s", path.c_str());
         };
         openDump();
-        // for the report lines: what earlier voices played (a speaker change makes a new one), the mix's loudest sample, pieces XAudio2 refused
+        // for the report lines: what earlier voices played (a speaker change or a restart makes a new one), the mix's loudest sample,
+        // pieces XAudio2 refused
         const ULONGLONG started = GetTickCount64();
         UINT64 played_before = 0;
         float peak = 0;
@@ -117,14 +145,85 @@ void StartOutput(Mixer render) {
             }
             return now;
         };
+        // the voice, the mastering voice and the engine go: for a restart, and for the handover (ReleaseForHandover)
+        auto closeEngine = [&] {
+            if (voice) {
+                voice->Stop();
+                voice->FlushSourceBuffers();
+                played_before = played();
+                voice->DestroyVoice();
+                voice = nullptr;
+            }
+            if (master) master->DestroyVoice();
+            master = nullptr;
+            if (xa) {
+                xa->StopEngine();
+                xa->Release();
+            }
+            xa = nullptr;
+        };
+        // The watchdog. A device that takes nothing while three pieces wait (issue #10: XAudio2 under Wine, a second process's
+        // engine; on Windows, a device that went away) has the engine made again after stall_ms. That doubles, to 16 s at most,
+        // while restarts don't help, and is back to 1 s after 10 s of sound with no gap over half a second. A device that has
+        // not taken anything yet since its engine was made gets 5 s at least (Bluetooth, HDMI and USB devices can be slow to
+        // wake). No voice (a restart that failed) is tried again on the same clock. Not while handing over: the next process has
+        // the sound then.
+        constexpr ULONGLONG kFirstStall = 1000, kLastStall = 16000, kWake = 5000, kGap = 500, kGood = 10000;
+        ULONGLONG stall_ms = kFirstStall;
+        UINT64 seen_played = 0;
+        ULONGLONG seen_at = started, good_since = started;
+        bool woke = false;  // the device has taken sound since the engine was made
+        int restarts = 0;
+        auto restart = [&](bool stalled) {
+            const ULONGLONG now = GetTickCount64();
+            const bool say = ++restarts <= 5;  // the report lines count them all
+            if (say && stalled)
+                LOGR("audio: XAudio2 took no sound for %.1f s with pieces queued; making it again (%d)", double(now - seen_at) / 1000, restarts);
+            else if (say)
+                LOGR("audio: no XAudio2 voice; making it again (%d)", restarts);
+            const uint32_t before = channels;
+            closeEngine();
+            if (const HRESULT hr = openEngine(); FAILED(hr)) {
+                if (say) LOGE("audio: XAudio2 could not be made again (0x%08lX)", static_cast<unsigned long>(hr));
+            } else {
+                mode = ChooseSpeakersNoSpatial(setting, dev_channels);
+                voice = makeVoice(mode.channels);
+                if (!voice && mode.channels == 6) {
+                    mode = {2, "5.1 could not start"};
+                    voice = makeVoice(2);
+                }
+                if (voice) channels = mode.channels;
+                if (say && voice) LOGR("audio: XAudio2 made again, the device has %u channels (mask 0x%lX)", dev_channels, device_mask);
+                else if (say) LOGE("audio: XAudio2 made again, but it has no voice");
+            }
+            if (voice && channels != before) {
+                logMode();
+                if (dump.Active()) openDump();
+            }
+            stall_ms = std::min(stall_ms * 2, kLastStall);
+            seen_played = played();
+            seen_at = good_since = GetTickCount64();
+            woke = false;
+        };
         for (uint32_t n = 0;;) {
+            // the handover: this process lets go of the device before the next one starts, and this thread ends
+            if (g_release.load() == 1) {
+                closeEngine();
+                dump.Close();
+                g_output = false;
+                g_release = 2;
+                CoUninitialize();
+                return;
+            }
             // 10 s and 60 s in: still read when the queue never drains (a device that takes nothing)
             if (reports < 2) {
                 const ULONGLONG secs = reports == 0 ? 10 : 60;
                 if (GetTickCount64() - started >= secs * 1000) {
-                    LOGR("audio: in the first %llu s XAudio2 played %.1f s of sound; the game's mix peaked at %.3f (0 is silence)%s%s",
-                         secs, double(played()) / kRate, double(peak), refused ? "; pieces refused: " : "",
-                         refused ? std::to_string(refused).c_str() : "");
+                    std::string extra;
+                    if (refused) extra += "; pieces refused: " + std::to_string(refused);
+                    if (restarts) extra += "; XAudio2 made again " + std::to_string(restarts) + (restarts == 1 ? " time" : " times");
+                    LOGR("audio: in the first %llu s XAudio2 played %.1f s of sound; the game's mix peaked at %.3f (0 is silence)%s",
+                         secs, double(played()) / kRate, double(peak), extra.c_str());
                     if (app::Muted()) LOGR("audio: the sound is muted now (the F10 menu is open, or the window is behind with [window] mute_unfocused)");
                     reports++;
                 }
@@ -163,11 +262,24 @@ void StartOutput(Mixer render) {
             }
             if (voice) {
                 XAUDIO2_VOICE_STATE st;
-                voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+                voice->GetState(&st, 0);
+                const ULONGLONG now = GetTickCount64();
+                if (const UINT64 total = played_before + st.SamplesPlayed; total != seen_played) {
+                    if (now - seen_at > kGap) good_since = now;  // a gap: the 10 s of good sound start again
+                    seen_played = total;
+                    seen_at = now;
+                    woke = true;
+                    if (stall_ms != kFirstStall && now - good_since >= kGood) stall_ms = kFirstStall;
+                }
+                const ULONGLONG limit = woke ? stall_ms : std::max(stall_ms, kWake);
                 if (st.BuffersQueued >= 3) {
-                    Sleep(2);
+                    if (now - seen_at >= limit && !kernel::g_relaunching) restart(true);
+                    else Sleep(2);
                     continue;
                 }
+            } else if (restarts && GetTickCount64() - seen_at >= stall_ms && !kernel::g_relaunching) {
+                restart(false);
+                continue;
             }
             float* b = &bufs[size_t(n % kSlots) * kFrames * kMaxChannels];
             const size_t samples = size_t(kFrames) * channels;
@@ -197,6 +309,15 @@ void StartOutput(Mixer render) {
             n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
         }
     }).detach();
+}
+
+void ReleaseForHandover() {
+    if (!g_output.load()) return;
+    const ULONGLONG start = GetTickCount64();
+    g_release = 1;
+    while (g_release.load() != 2 && GetTickCount64() - start < 1000) Sleep(1);
+    if (g_release.load() == 2) LOGR("audio: let go of the device for the next process (%llu ms)", GetTickCount64() - start);
+    else LOGE("audio: the sound thread did not let go of the device within 1 s");
 }
 
 }  // namespace audio

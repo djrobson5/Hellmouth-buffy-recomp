@@ -80,4 +80,10 @@ void Flush() {
     if (g_file) std::fflush(g_file);
 }
 
+void Close() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_file) std::fclose(g_file);
+    g_file = nullptr;
+}
+
 }  // namespace logx
