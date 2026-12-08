@@ -17,6 +17,16 @@ enum : uint32_t {
     kClearStencil = 0x02,
 };
 
+// The camera the main 3D scene was drawn with, as a game reports it when that scene is done (Backend::SceneDone): Direct3D's
+// left handed perspective, view space x right, y up, z forward, so a pixel at ndc (x, y) with depth d sits at view z =
+// m43 / (d - m33) and x = (ndc_x - m31) * z / m11, y = (ndc_y - m32) * z / m22. Read by the game's thread (guest memory
+// is not for a backend to read), so it travels with the command.
+struct SceneProjection {
+    float m11 = 0, m22 = 0, m31 = 0, m32 = 0;  // D3DXMATRIX _11, _22, _31, _32
+    float m33 = 0, m43 = 0;                      // _33, _43: f / (f - n) and -n f / (f - n)
+    float z_near = 0, z_far = 0;                 // n and f, from the two above
+};
+
 class Backend {
 public:
     virtual ~Backend() = default;
@@ -48,6 +58,10 @@ public:
     // that has not been written for it keeps the rewind off
     virtual bool SupportsReset() const { return false; }
     virtual void SetGamma(const uint8_t* ramp /*3 x 256*/) = 0;
+    // a game's mark, in order with the draws: everything the main 3D scene draws has been drawn on the current render target
+    // and depth buffer (the HUD and the letterbox come after), once a frame, in a level only. For passes over the finished
+    // scene (ambient occlusion). A backend with no such pass ignores it.
+    virtual void SceneDone(const State& /*s*/, const SceneProjection& /*p*/) {}
 
     // the XDK's visibility tests: the pixels drawn that pass the depth and stencil tests between Begin and End, which
     // names the test. QueryResult gives the newest finished count for the index, in the title's pixels; false while

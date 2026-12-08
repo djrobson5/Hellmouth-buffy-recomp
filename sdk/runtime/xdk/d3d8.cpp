@@ -399,6 +399,10 @@ void WaitVBlank(int max_ms) {
     g_blank_cv.wait_for(l, std::chrono::milliseconds(max_ms), [&] { return g_blank_seq != seen; });
 }
 std::recursive_mutex& Lock() { return g_lock; }
+void SceneDone(const gpu::SceneProjection& p) {
+    DeviceLock lock;  // the draws the title pushed itself come before the mark
+    if (g_backend) g_backend->SceneDone(g_state, p);
+}
 // the title's own flush: the vertices it pushed before draw with what was flushed before, then what it stored since
 // is taken (each pushed primitive of The Third Age's follows a call of its flush override)
 void TakeDeviceTransforms() {

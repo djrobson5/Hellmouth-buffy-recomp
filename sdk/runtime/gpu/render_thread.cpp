@@ -47,7 +47,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, Query, Reset };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, Query, Reset, Scene };
 
 struct Cmd {
     Op op;
@@ -249,6 +249,17 @@ public:
         Cmd c{Op::Gamma};
         c.data = Put(ramp, 768);
         cur_->cmds.push_back(c);
+    }
+
+    // the main 3D scene is done: in order with the draws, with the state it was drawn in (its targets) and the camera as the game read it
+    void SceneDone(const State& s, const SceneProjection& p) override {
+        SendState(s);
+        Cmd c{Op::Scene};
+        c.data = Put(&p, sizeof(p));
+        c.size = sizeof(p);
+        cur_->cmds.push_back(c);
+        Use(s.rt.header);
+        Use(s.zs.header);
     }
 
     // in order with the draws; the result straight from the inner backend, which keeps its own lock for it
@@ -586,6 +597,12 @@ private:
             case Op::Flush: inner_->Flush(); break;
             case Op::Reset: inner_->ResetResources(); break;
             case Op::Gamma: inner_->SetGamma(data); break;
+            case Op::Scene: {
+                SceneProjection p;
+                std::memcpy(&p, data, sizeof(p));
+                inner_->SceneDone(state_, p);
+                break;
+            }
             case Op::Query:
                 if (c.b) inner_->BeginQuery();
                 else inner_->EndQuery(c.a);

@@ -7,6 +7,8 @@
 // (textures/dump), with cap/pack/index.txt; TEXPACK_SCAN=<frame>: at that frame also every texture header found in
 // guest memory (loaded but not drawn yet), and TEXPACK_SCAN_EVERY=<n> every n frames (menus that come and go). index.txt: "tex <name> <format> <levels> <drawn 0/1> <frame>" per texture,
 // and "tile <name>" once a draw samples it repeating (address mode wrap or mirror: walls, floors, ground).
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -18,6 +20,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/common.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
@@ -46,6 +49,13 @@ public:
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
         draws_++;
         if (g_draw_observer) g_draw_observer(s);
+        // what the draws before the scene's mark write: depth (what an occlusion pass reads), or not (the transparent passes, stencil
+        // shadow volumes, full screen quads): those leave no surface in the depth buffer but are darkened by the pass like the rest
+        if (!scene_.frame_marks) {
+            if (s.rs[kRsZEnable] && SimpleState(s, kMZWriteEnable)) scene_.frame_z++;
+            else if (s.rs[kRsStencilEnable]) scene_.frame_stencil++;
+            else scene_.frame_nowrite++;
+        }
         // a 2D draw the game moves sideways (g_ortho_place), as the D3D12 renderer moves it; asked on every frame, as
         // the renderer asks, since a game may keep state across frames
         float x0, x1, y0, y1, a = 1, b = 0;
@@ -82,6 +92,7 @@ public:
             std::fclose(list_);
             list_ = nullptr;
         }
+        SceneSecond();
         if (draws_ == last_draws_) empty_++;
         last_draws_ = draws_;
         if (drawing_ && harness::g_show) harness::g_show(front);
@@ -116,6 +127,24 @@ public:
         if (++frames_ % 60 == 0) LOGI("renderer: frame %llu, %llu draws, %llu empty frames", frames_, draws_, empty_);
         if (cap && frames_ % cap == 0) list_ = std::fopen(File("cap/draws_%05llu.txt", frames_).c_str(), "w");
     }
+    // a game's mark that its main 3D scene is drawn (Backend::SceneDone): counted with where among the frame's draws it came,
+    // and logged once a second (Present); the first three marks in full
+    void SceneDone(const State& s, const SceneProjection& p) override {
+        const unsigned long long at = draws_ - last_draws_;  // the draws of this frame before the mark
+        if (scene_.total++ < 3)
+            LOGI("scene: mark at frame %llu after %llu draws; viewport %u,%u %ux%u; rt %08x zs %08x; m11 %.4f m22 %.4f m31 %.4f m32 %.4f near %.4f far %.1f",
+                 frames_, at, s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h, s.rt.data, s.zs.data, p.m11, p.m22, p.m31, p.m32,
+                 p.z_near, p.z_far);
+        scene_.marks++;
+        if (++scene_.frame_marks == 1) {
+            scene_.z += scene_.frame_z;
+            scene_.stencil += scene_.frame_stencil;
+            scene_.nowrite += scene_.frame_nowrite;
+        }
+        if (scene_.frame_marks == 2) scene_.multi++;
+        scene_.at_min = std::min(scene_.at_min, at);
+        scene_.at_max = std::max(scene_.at_max, at);
+    }
     void Sync(uint32_t, uint32_t) override {}
     void SyncLate(uint32_t) override {}
     void Flush() override {}
@@ -141,6 +170,32 @@ public:
     }
 
 private:
+    // the marks of SceneDone, over the last second of presented frames: the count, how many frames had one and how many had more
+    // than one, the draw index they came at, and the draws a frame has in all (a frame in the front end must have none)
+    struct SceneCounts {
+        unsigned long long total = 0, marks = 0, frames = 0, marked = 0, multi = 0, frame_marks = 0;
+        unsigned long long frame_z = 0, frame_stencil = 0, frame_nowrite = 0, z = 0, stencil = 0, nowrite = 0;  // draws before the mark, by what they write
+        unsigned long long at_min = ~0ull, at_max = 0, draws_min = ~0ull, draws_max = 0;
+        std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    } scene_;
+    void SceneSecond() {
+        SceneCounts& c = scene_;
+        const unsigned long long frame_draws = draws_ - last_draws_;
+        c.frames++;
+        if (c.frame_marks) c.marked++;
+        c.frame_marks = c.frame_z = c.frame_stencil = c.frame_nowrite = 0;
+        c.draws_min = std::min(c.draws_min, frame_draws);
+        c.draws_max = std::max(c.draws_max, frame_draws);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - c.since < std::chrono::seconds(1)) return;
+        LOGI("scene: %llu marks in %llu frames (%llu frames marked, %llu with more than one); mark after draw %lld..%lld; frames of %llu..%llu draws; before the mark a frame has %llu draws that write depth, %llu with the stencil on and %llu that write neither",
+             c.marks, c.frames, c.marked, c.multi, c.marks ? (long long)c.at_min : -1ll, c.marks ? (long long)c.at_max : -1ll, c.draws_min, c.draws_max,
+             c.marked ? c.z / c.marked : 0, c.marked ? c.stencil / c.marked : 0, c.marked ? c.nowrite / c.marked : 0);
+        const unsigned long long total = c.total;
+        c = SceneCounts{};
+        c.total = total;
+    }
+
     // TEXDUMP=1: each texture drawn under an orthographic projection (HUD, menus, prompts) once, as
     // cap/tex/<w>x<h>_<hash>.tga with the hash the renderer's texture packs use (no palette)
     void DumpTexture(const State& s) {

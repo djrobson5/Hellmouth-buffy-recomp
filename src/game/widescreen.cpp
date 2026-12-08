@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "game/extras.h"
 #include "game/rewind.h"
+#include "game/widescreen.h"
 #include "gpu/backend.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
@@ -103,6 +104,8 @@ X86_FUNC(sub_00018800) {
     extras::LevelStarted(ctx);
     snapback::LevelStarted(ctx);
 }
+
+bool InLevel() { return g_in_level; }
 
 // With widescreen off these change nothing, as the frame's shape is 4:3; they stay in place for the menu to turn it on.
 void WidescreenInit() {

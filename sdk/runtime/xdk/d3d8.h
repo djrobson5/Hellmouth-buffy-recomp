@@ -1,6 +1,7 @@
 #pragma once
 #include <mutex>
 
+#include "gpu/backend.h"
 #include "gpu/state.h"
 
 namespace d3d {
@@ -13,5 +14,8 @@ void WaitVBlank(int max_ms);
 // the transforms a title stored in the device itself (inlined SetTransform), into the renderer: what the
 // library's state flush would load (a title's own override of that flush calls it)
 void TakeDeviceTransforms();
+// a game's mark that its main 3D scene is drawn (Backend::SceneDone): what it pushed itself comes first, then the backend is told
+// in order with the draws. For a game's own hook, from the thread that draws.
+void SceneDone(const gpu::SceneProjection& p);
 
 }  // namespace d3d
