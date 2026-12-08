@@ -21,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -32,6 +33,7 @@
 #include "app/app.h"
 #include "app/overlay_font.h"
 #include "core/input.h"
+#include "core/key_edit.h"
 #include "core/keys.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -55,6 +57,32 @@ std::atomic<bool> g_pads_fresh{false};  // the menu just opened: what's held now
 ImFont* g_font = nullptr;
 constexpr float kFontPixels = 48.0f;  // the atlas size; drawn smaller with UiScale
 
+// Changing a key (Keyboard and mouse): the button that was clicked waits for a key or mouse button. All of this is read and
+// written with UiLock held: the menu's frame, the controller's B, and the window thread's key presses (KeyCaptureDown).
+using Clock = std::chrono::steady_clock;
+constexpr int kCaptureSeconds = 5;  // nothing pressed by then: the wait ends
+struct Capture {
+    bool on = false;
+    uint32_t action = 0;  // keys::Action
+    int slot = -1;        // the key it replaces, or -1 for one more
+    Clock::time_point since;
+} g_cap;
+std::string g_key_note;  // the line under the list: what moved, or why a key was refused
+bool g_key_note_bad = false;
+Clock::time_point g_key_note_until;
+
+#ifdef _WIN32
+constexpr bool kMacHost = false;
+#else
+constexpr bool kMacHost = true;
+#endif
+
+void KeyNote(const std::string& text, bool bad) {
+    g_key_note = text;
+    g_key_note_bad = bad;
+    g_key_note_until = Clock::now() + std::chrono::seconds(6);
+}
+
 void MaskHeld() {
     for (int port = 0; port < 4; port++) {
         input::Pad p = input::Raw(port);
@@ -73,14 +101,19 @@ void Open() {
 #ifndef _WIN32
     if (!g_ui_ready) return;  // the picture from the CPU has no menu to draw, and the game would stand still for nothing
 #endif
+    std::lock_guard lock(UiLock());
     if (g_open.exchange(true)) return;
+    g_cap.on = false;
+    g_key_note.clear();
     MaskHeld();
     g_pads_fresh = true;
     LOGR("menu: open");
 }
 
 void Close() {
+    std::lock_guard lock(UiLock());  // the keys are saved as they stand: not while a key is being changed
     if (!g_open.load()) return;
+    g_cap.on = false;
     MaskHeld();
     if (g_dirty.exchange(false)) {
         if (kGame.save_settings) kGame.save_settings();
@@ -219,30 +252,126 @@ bool Control(const cfg::Desc& d) {
     return changed;
 }
 
+// the actions' names as the menu shows them: the game's own for the buttons it names
+void ActionLabels(const char* out[keys::kCount]) {
+    for (uint32_t i = 0; i < keys::kCount; i++) {
+        out[i] = keys::kLabels[i];
+        if (i >= keys::kA && i <= keys::kRightTrigger && size_t(i - keys::kA) < kGame.button_actions.size() &&
+            kGame.button_actions[i - keys::kA])
+            out[i] = kGame.button_actions[i - keys::kA];
+    }
+}
+
+// `m` is the keys now: make them the keys the game reads, and the settings (saved when the menu closes)
+void ApplyKeys(const keys::Map& m, const keys::Outcome& o) {
+    if (!o.touched) return;
+    keys::Apply(m, o.touched);
+    g_dirty = true;
+    for (uint32_t a = 0; a < keys::kCount; a++)
+        if (o.touched & (1u << a)) LOGR("menu: keyboard.%s = %s", keys::kSettingKeys[a], keys::ListText(m.vk[a]).c_str());
+}
+
 void KeyList() {
     const Settings& s = Get();
     if (!s.keyboard) return;
     ImGui::SeparatorText("Keyboard and mouse");
+    const char* labels[keys::kCount];
+    ActionLabels(labels);
+    const keys::Map map = keys::Current();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const auto now = Clock::now();
+    char waiting[48];
+    {
+        double left = kCaptureSeconds - std::chrono::duration<double>(now - g_cap.since).count();
+        std::snprintf(waiting, sizeof waiting, "Press a key... %d", std::max(1, int(std::ceil(left))));
+    }
+    const float times = ImGui::CalcTextSize("\xC3\x97").x + st.FramePadding.x * 2;
     if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_SizingStretchProp)) {
-        for (uint32_t i = 0; i < keys::kCount; i++) {
-            if (s.keys[i].empty()) continue;
-            const char* label = keys::kLabels[i];
-            if (i >= keys::kA && i <= keys::kRightTrigger && size_t(i - keys::kA) < kGame.button_actions.size() &&
-                kGame.button_actions[i - keys::kA])
-                label = kGame.button_actions[i - keys::kA];
+        ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthStretch, 0.32f);
+        ImGui::TableSetupColumn("##keys", ImGuiTableColumnFlags_WidthStretch, 0.68f);
+        for (uint32_t a = 0; a < keys::kCount; a++) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(label);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(labels[a]);
             ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", s.keys[i].c_str());
+            ImGui::PushID(int(a));
+            const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+            bool first = true;
+            // the next button of this action beside the last when it fits, else on the line below
+            auto place = [&](float width) {
+                if (!first && ImGui::GetItemRectMax().x + st.ItemSpacing.x + width <= right) ImGui::SameLine();
+                first = false;
+            };
+            auto waiting_style = [&](bool here) {
+                if (here) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.52f, 0.40f, 0.20f, 1.0f));
+            };
+            for (size_t i = 0; i < map.vk[a].size(); i++) {
+                ImGui::PushID(int(i));
+                const bool here = g_cap.on && g_cap.action == a && g_cap.slot == int(i);
+                const std::string text = here ? waiting : keys::NameOf(map.vk[a][i]);
+                place(ImGui::CalcTextSize(text.c_str()).x + st.FramePadding.x * 2 + 2 + times);
+                waiting_style(here);
+                if (ImGui::Button((text + "###key").c_str())) {
+                    g_cap = Capture{true, a, int(i), now};
+                    g_key_note.clear();
+                }
+                if (here) ImGui::PopStyleColor();
+                ImGui::SameLine(0, 2);
+                if (ImGui::SmallButton("\xC3\x97###remove")) {
+                    keys::Map m = map;
+                    ApplyKeys(m, keys::Remove(m, keys::Action(a), int(i)));
+                    if (g_cap.on) g_cap.on = false;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take this key away");
+                ImGui::PopID();
+            }
+            {
+                ImGui::PushID(1000);
+                const bool here = g_cap.on && g_cap.action == a && g_cap.slot == -1;
+                const std::string text = here ? waiting : "+";
+                place(ImGui::CalcTextSize(text.c_str()).x + st.FramePadding.x * 2);
+                waiting_style(here);
+                if (ImGui::Button((text + "###add").c_str())) {
+                    g_cap = Capture{true, a, -1, now};
+                    g_key_note.clear();
+                }
+                if (here) ImGui::PopStyleColor();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add another key");
+                ImGui::PopID();
+            }
+            ImGui::PopID();
         }
         ImGui::EndTable();
     }
-#ifdef _WIN32
-    ImGui::TextDisabled("The keys can be changed in the launcher.");
-#else
-    ImGui::TextDisabled("The keys can be changed in the launcher or the settings file.");
-#endif
+    // the line under the list
+    if (g_cap.on) {
+        ImGui::TextDisabled("Press the key or mouse button to use. F10 or B cancels.");
+    } else if (!g_key_note.empty() && now < g_key_note_until) {
+        ImGui::PushStyleColor(ImGuiCol_Text, g_key_note_bad ? ImVec4(1.0f, 0.65f, 0.35f, 1.0f) : ImVec4(0.55f, 0.90f, 0.55f, 1.0f));
+        ImGui::TextWrapped("%s", g_key_note.c_str());
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::TextDisabled("Click a key to change it, + adds another, %s takes one away.", "\xC3\x97");
+    }
+    if (ImGui::Button("Reset keys to defaults")) ImGui::OpenPopup("##resetkeys");
+    if (ImGui::BeginPopupModal("##resetkeys", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        ImGui::SetWindowFontScale(UiScale());
+        ImGui::TextUnformatted("Put every key back to the defaults?");
+        if (ImGui::Button("Yes")) {
+            std::string defaults[keys::kCount];
+            for (uint32_t a = 0; a < keys::kCount; a++) defaults[a] = DefaultKeys(a);
+            keys::Map m = map;
+            const keys::Outcome o = keys::Reset(m, defaults);
+            ApplyKeys(m, o);
+            g_cap.on = false;
+            KeyNote(o.message, false);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
 }
 
 // the controllers while the menu is open, into ImGui's gamepad keys (the game reads none of it)
@@ -280,9 +409,14 @@ void FeedPads() {
         };
         stick(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, p.lx);
         stick(ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickUp, p.ly);
-        // B with nothing open in the menu, Start, or both stick clicks again: back to the game
-        if (pressed(0x10) || (both && !both_was) || (b_now && !b_was && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)))
+        // B while a key is waited for: the wait ends. B with nothing open in the menu, Start, or both stick clicks again: back to the game
+        const bool b_press = b_now && !b_was;
+        if (b_press && g_cap.on) {
+            g_cap.on = false;
+            g_key_note.clear();
+        } else if (pressed(0x10) || (both && !both_was) || (b_press && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))) {
             Close();
+        }
     }
     last = p;
 }
@@ -307,6 +441,33 @@ std::string LauncherFields(const cfg::Desc& d) {
 #endif
 
 bool OverlayOpen() { return g_open.load(); }
+
+bool KeyCaptureDown(uint32_t vk, bool repeat) {
+    if (!g_open.load()) return false;
+    std::lock_guard lock(UiLock());
+    if (!g_cap.on || !g_open.load()) return false;  // not waiting: the press is the menu's and the game's as ever
+    if (repeat) return true;                        // a key held down since before the wait, or since the press
+    if (vk == 0x79) {                               // F10 cancels, and does not also close the menu
+        g_cap.on = false;
+        g_key_note.clear();
+        return true;
+    }
+    const char* labels[keys::kCount];
+    ActionLabels(labels);
+    keys::Map map = keys::Current();
+    const keys::Action action = keys::Action(g_cap.action);
+    const keys::Outcome o = keys::Bind(map, action, g_cap.slot, vk, labels, kMacHost);
+    g_cap.on = false;
+    if (!o.ok) {
+        KeyNote(o.message, true);
+        LOGR("menu: key refused: %s", o.message.c_str());
+        return true;
+    }
+    ApplyKeys(map, o);
+    if (o.message.empty()) g_key_note.clear();
+    else KeyNote(o.message, false);
+    return true;
+}
 bool Paused() { return g_open.load() || (Get().pause_unfocused && !g_focus.load()); }
 bool Held() { return g_held.load(); }
 bool Muted() { return g_held.load() || (Get().mute_unfocused && !g_focus.load()); }
@@ -384,6 +545,39 @@ bool OverlayEscape() {
     return true;
 }
 #else
+// the virtual-key code of kKeys for a WM_KEYDOWN: Shift, Ctrl and Alt come without a side, which the scancode and the extended bit tell
+static uint32_t KeyOfMessage(uintptr_t wp, intptr_t lp) {
+    const bool extended = (lp & (intptr_t(1) << 24)) != 0;
+    const uint32_t scan = uint32_t(lp >> 16) & 0xFF;
+    switch (wp) {
+        case VK_SHIFT: return scan == 0x36 ? VK_RSHIFT : VK_LSHIFT;
+        case VK_CONTROL: return extended ? VK_RCONTROL : VK_LCONTROL;
+        case VK_MENU: return extended ? VK_RMENU : VK_LMENU;
+        default: return wp < 256 ? uint32_t(wp) : 256u;
+    }
+}
+
+bool KeyCaptureMessage(uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
+    uint32_t vk;
+    bool repeat = false;
+    switch (msg) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (msg == WM_SYSKEYDOWN && wp == VK_F4) return false;  // Alt+F4 still closes the window
+            vk = KeyOfMessage(wp, lp);
+            repeat = (lp & (intptr_t(1) << 30)) != 0;
+            break;
+        case WM_LBUTTONDOWN: vk = VK_LBUTTON; break;
+        case WM_RBUTTONDOWN: vk = VK_RBUTTON; break;
+        case WM_MBUTTONDOWN: vk = VK_MBUTTON; break;
+        case WM_XBUTTONDOWN: vk = HIWORD(wp) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2; break;
+        default: return false;
+    }
+    if (!KeyCaptureDown(vk, repeat)) return false;
+    *result = msg == WM_XBUTTONDOWN ? TRUE : 0;  // WM_XBUTTONDOWN is answered with TRUE
+    return true;
+}
+
 bool OverlayMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     bool repeat = lp & (intptr_t(1) << 30);
     // a press the keyboard player's pad may not be read during (a tap shorter than a frame)
@@ -500,6 +694,7 @@ void DrawOverlay(double) {
         shown = false;
         return;
     }
+    if (g_cap.on && Clock::now() - g_cap.since >= std::chrono::seconds(kCaptureSeconds)) g_cap.on = false;  // nothing pressed
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     float scale = UiScale();
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -522,6 +717,7 @@ void DrawOverlay(double) {
         int step = ((l && !lb) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) ? 3
                  : ((r && !rb) || ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) ? 1 : 0;
         if (step) {
+            g_cap.on = false;  // a key is not bound on a page that is no longer showing
             want = page;
             do want = (want + step) % 4;
             while (!has[want] && want != page);

@@ -591,6 +591,10 @@ uint32_t Vk(SDL_Scancode sc) {
         case SDL_SCANCODE_SEMICOLON: return 0xBA;
         case SDL_SCANCODE_APOSTROPHE: return 0xDE;
         case SDL_SCANCODE_GRAVE: return 0xC0;
+        // the port's own hotkeys: no key of the game's, but the menu names them when it refuses one (keys::kHotkeys)
+        case SDL_SCANCODE_LEFTBRACKET: return 0xDB;
+        case SDL_SCANCODE_BACKSLASH: return 0xDC;
+        case SDL_SCANCODE_RIGHTBRACKET: return 0xDD;
         default: return 256;  // none
     }
 }
@@ -629,6 +633,16 @@ void FitWindowToShape(bool wide) {
 }
 
 void Event(const SDL_Event& e, bool& redraw) {
+    // while the menu waits for a key to bind, it takes the press alone: not ImGui, not a hotkey (F6 and the rest are refused there
+    // by name), not the game. Held still follows, so a key down as the menu closes is kept from the game.
+    if (e.type == SDL_EVENT_KEY_DOWN && app::KeyCaptureDown(Vk(e.key.scancode), e.key.repeat)) {
+        if (!e.key.repeat) keys::Held(Vk(e.key.scancode), true);
+        return;
+    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && app::KeyCaptureDown(MouseVk(e.button.button), false)) {
+        keys::Held(MouseVk(e.button.button), true);
+        return;
+    }
     host::UiEvent(e);
     switch (e.type) {
         case SDL_EVENT_QUIT:

@@ -290,3 +290,11 @@ What this port changed:
   it fades out with distance and leaves the sky alone. Transparent passes inside the scene write no depth and are darkened like what is
   behind them. `[graphics] ambient_occlusion` (false) and `ao_strength` (50); `'` switches it off and on; `XBE_AO_DEBUG=1` (or 2) shows the
   term. `tools/check_ao.sh` compiles the shaders to SPIR-V and validates them.
+- **Changing keys from the in-game menu.** The Keyboard and mouse list on the Controls page (`overlay.cpp`) shows each key of an action as a button:
+  click it, and the next key or mouse button pressed replaces it; `+` adds a key, `×` takes one away; "Reset keys to defaults" asks first. A key
+  another action had moves ("E was Xbox Black, now Xbox X"); the port's own hotkeys (F6, F7, F8, F10, `[`, `]`, `\`, `'`) and keys `keys::kKeys` does
+  not have are refused with the reason. F10 or B, or 5 seconds, cancel the wait. While it waits, the press goes to `app::KeyCaptureDown` alone
+  (`main.cpp` of the Mac host before ImGui sees the SDL event; `KeyCaptureMessage` at the top of the Windows `WndProc`), so a hotkey does not also
+  act and the click or Enter that began the wait cannot bind itself. The rules are `sdk/runtime/core/key_edit.h` (plain functions; `tools/check_key_edit.sh`
+  checks them); `keyboard.cpp` keeps the keys as a snapshot behind a mutex, which `keys::Apply` replaces, so a change counts at once and `FirstKey` follows
+  it. `app::DefaultKeys` (`settings.cpp`) is the default of an action with the game's own (`GameInfo::key_defaults`).

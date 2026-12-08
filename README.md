@@ -435,7 +435,8 @@ Hellmouth adds three things to the game's own Extras menu, in the game's own sty
 ## Playing
 
 Keys, by default: WASD moves, Enter or left click is A, Left Ctrl or Backspace is B, Q is X, right click is Y, Esc is Start.
-`sdk/runtime/core/keys.h` has the rest, and `[keyboard]` in the settings file changes them. Controllers come through SDL.
+`sdk/runtime/core/keys.h` has the rest. The F10 menu changes them (Controls, Keyboard and mouse: click a key, then press the new one; `+` adds a
+key, `×` takes one away; F6, F7, F8, `[`, `]`, `\` and `'` below are not offered), and so does `[keyboard]` in the settings file. Controllers come through SDL.
 
 | Key (with fn on a Mac keyboard) | What it does |
 |---|---|

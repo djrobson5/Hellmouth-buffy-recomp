@@ -382,6 +382,14 @@ extern std::atomic<bool> g_ui_ready;         // not Windows: the renderer draws 
 extern void* (*g_ui_picture)(const std::filesystem::path& png);
 void OverlayToggle();                        // not Windows, window thread: F10
 bool OverlayEscape();                        // not Windows, window thread: true if the menu took the key
+// window thread, before ImGui, the hotkeys and the game see it: a key or mouse button went down (by the codes of keys::kKeys; 256
+// for a key the game has no code for). True while the menu waits for a key to bind (Keyboard and mouse): it takes the press
+// alone, and a repeat of a key held down too. Only a press that starts after the wait began counts, so the click or the Enter
+// that began the wait does not bind itself.
+bool KeyCaptureDown(uint32_t vk, bool repeat);
+#ifdef _WIN32
+bool KeyCaptureMessage(uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // the window's messages into it, first of all
+#endif
 void OverlayPad(int port, input::Pad& pad);  // input::Poll: the menu's stick-click combination, and its masks
 void DrawOverlay(double fps);                // the renderer's ImGui frame, UiLock held
 bool OverlayMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // window thread first

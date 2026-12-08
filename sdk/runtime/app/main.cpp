@@ -155,6 +155,8 @@ void ApplyNow() {
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    // while the menu waits for a key to bind, it takes the press alone: not ImGui, not a hotkey, not the game
+    if (intptr_t result = 0; KeyCaptureMessage(msg, wp, lp, &result)) return result;
     {
         std::lock_guard lock(UiLock());
         if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
