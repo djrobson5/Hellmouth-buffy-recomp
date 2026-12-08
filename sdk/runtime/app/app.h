@@ -131,6 +131,7 @@ struct Settings {
 };
 
 Settings& Get();
+std::string DefaultKeys(uint32_t action);  // an action's keys when the settings file does not say: keys::kDefaults, or the game's own (GameInfo::key_defaults)
 void Load();  // a settings file that is not TOML ends the run (kExitBadSettings); a missing one is made with defaults
 void Save();
 // a note Save writes at the top of the settings file, as comment lines (a game whose settings live elsewhere says where)

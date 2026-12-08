@@ -10,8 +10,6 @@
 #endif
 #include <windows.h>
 #else
-#include <strings.h>
-#define _stricmp strcasecmp
 #define VK_RBUTTON 0x02
 #endif
 
@@ -19,12 +17,14 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "app/app.h"
 #include "core/input.h"
+#include "core/key_edit.h"
 #include "core/keys.h"
 #include "core/log.h"
 
@@ -34,42 +34,26 @@ std::atomic<bool> g_used{false};  // a key or mouse button has pressed something
 
 namespace {
 
-// each action's keys, as virtual-key codes, from the settings at the first read
-struct Bindings {
-    std::vector<uint8_t> vk[kCount];
-};
+// each action's keys, as virtual-key codes: read from the settings at the first read, and again when the menu changes them
+// (Apply). The window thread, the pad's thread and the menu all come here, so a read takes the snapshot that was current and
+// keeps it for as long as it needs it.
+std::mutex g_bindings_mutex;
+std::shared_ptr<const Map> g_bindings;
 
-std::string Trim(const std::string& s) {
-    size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t");
-    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
-}
-
-const Bindings& Get() {
-    static std::once_flag once;
-    static Bindings b;
-    std::call_once(once, [] {
+std::shared_ptr<const Map> Get() {
+    std::lock_guard lock(g_bindings_mutex);
+    if (!g_bindings) {
         const app::Settings& s = app::Get();
-        std::string list;
+        std::vector<std::string> unknown;
         for (uint32_t a = 0; a < kCount; a++) {
-            const std::string& text = s.keys[a];
-            size_t start = 0;
-            while (start <= text.size()) {
-                size_t comma = text.find(',', start);
-                std::string name = Trim(text.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
-                start = comma == std::string::npos ? text.size() + 1 : comma + 1;
-                if (name.empty()) continue;
-                bool found = false;
-                for (const Key& k : kKeys)
-                    if (_stricmp(k.name, name.c_str()) == 0) {
-                        b.vk[a].push_back(k.vk);
-                        found = true;
-                    }
-                if (!found) LOGW("keyboard: unknown key \"%s\" for %s", name.c_str(), kSettingKeys[a]);
-            }
+            unknown.clear();
+            ParseList(s.keys[a], &unknown);
+            for (const std::string& name : unknown) LOGW("keyboard: unknown key \"%s\" for %s", name.c_str(), kSettingKeys[a]);
         }
+        g_bindings = std::make_shared<Map>(ParseMap(s.keys));
         LOGR("keyboard: %s, player %u", s.keyboard ? "on" : "off", s.keyboard_player);
-    });
-    return b;
+    }
+    return g_bindings;
 }
 
 // keys held as the in-game menu opened or closed: not read again until let go (Esc closing it would pause the game)
@@ -187,7 +171,7 @@ bool Over() {
 void Merge(int port, input::Pad& p) {
     const app::Settings& s = app::Get();
     if (!s.keyboard || uint32_t(port) + 1 != s.keyboard_player) return;
-    const Bindings& b = Get();
+    const std::shared_ptr<const Map> b = Get();
     p.connected = true;  // the game sees a controller on the port, so the keys work without one plugged in
     if (!InFront() || app::OverlayOpen()) return;
     bool mouse_ok = Over();
@@ -196,7 +180,7 @@ void Merge(int port, input::Pad& p) {
     bool any = false;
     bool right_click = false;  // the right button held, in the menus going back instead of its action
     for (uint32_t a = 0; a < kCount; a++)
-        for (uint8_t vk : b.vk[a]) {
+        for (uint8_t vk : b->vk[a]) {
             if (menus && s.mouse_menus && vk == VK_RBUTTON) {
                 right_click = right_click || Down(vk, mouse_ok);
                 continue;
@@ -265,11 +249,25 @@ void Merge(int port, input::Pad& p) {
         if (held[bits[i]]) p.buttons |= uint16_t(1u << i);
 }
 
-// the first key bound to an action, for the game's button prompts and the overlay; empty when none
+// the first key bound to an action, for the game's button prompts and the overlay; empty when none. Follows the menu's changes.
 std::string FirstKey(Action a) {
-    const std::string& text = app::Get().keys[a];
-    size_t comma = text.find(',');
-    return Trim(comma == std::string::npos ? text : text.substr(0, comma));
+    const std::shared_ptr<const Map> b = Get();
+    const char* n = b->vk[a].empty() ? nullptr : NameOf(b->vk[a][0]);
+    return n ? n : "";
+}
+
+Map Current() {
+    std::lock_guard lock(g_bindings_mutex);
+    return ParseMap(app::Get().keys);
+}
+
+void Apply(const Map& m, uint32_t touched) {
+    Get();  // the first read, if nothing has made it yet: it is of the settings before this change
+    std::lock_guard lock(g_bindings_mutex);
+    app::Settings& s = app::Get();
+    for (uint32_t a = 0; a < kCount; a++)
+        if (touched & (1u << a)) s.keys[a] = ListText(m.vk[a]);
+    g_bindings = std::make_shared<Map>(ParseMap(s.keys));
 }
 
 }  // namespace keys

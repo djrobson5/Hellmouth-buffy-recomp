@@ -27,12 +27,17 @@ std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()
 
 }  // namespace
 
+std::string DefaultKeys(uint32_t action) {
+    std::string text = action < keys::kCount ? keys::kDefaults[action] : "";
+    for (const auto& [a, value] : kGame.key_defaults)
+        if (a == action) text = value;  // the game's own, the last of them
+    return text;
+}
+
 Settings& Get() {
     static Settings s = [] {
         Settings d;
-        for (uint32_t i = 0; i < keys::kCount; i++) d.keys[i] = keys::kDefaults[i];
-        for (const auto& [action, value] : kGame.key_defaults)
-            if (action < keys::kCount) d.keys[action] = value;
+        for (uint32_t i = 0; i < keys::kCount; i++) d.keys[i] = DefaultKeys(i);
 #ifndef _WIN32
         // a window that fits a laptop's screen, rather than taking the whole screen on first start
         d.display_mode = DisplayMode::Windowed;
