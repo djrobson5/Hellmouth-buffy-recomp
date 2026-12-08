@@ -18,9 +18,12 @@ Settings& Get() {
     static Settings s;
     return s;
 }
+// as the window host's: BUFFY_HIGH_FRAME_RATE=1 or 0 in the environment, else [display] high_frame_rate
 void Load() {
     std::string error;
     if (!cfg::Read(SettingsFile().string(), SettingsList(), error)) LOGE("settings: %s", error.c_str());
+    const char* high = std::getenv("BUFFY_HIGH_FRAME_RATE");
+    g_high_frame_rate = high ? high[0] == '1' : Get().high_frame_rate;
 }
 void Save() {}
 void SetSettingsNote(const std::string&) {}
@@ -37,8 +40,14 @@ bool Widescreen() {
     return wide;
 }
 float g_max_frame_aspect = 16.0f / 9.0f;
-// ASPECT=2.37 (in the environment; TT_ASPECT in older scripts) tests an ultrawide screen
-float FrameAspect() {
+// as the app's: a game sets g_frame_43 (the front end, movies) and the frame is 4:3 for now; the default is off, and
+// g_high_frame_rate follows the setting (off, the console's 60) in Load
+std::atomic<bool> g_frame_43{false};
+std::atomic<bool> g_high_frame_rate{false};
+// the frame's shape with widescreen on, as the app on a 16:9 desktop (Desktop is 1280x720 here): 16:9, or the
+// ASPECT=2.37 in the environment (TT_ASPECT in older scripts) to test an ultrawide screen; 4:3 with WIDESCREEN=0
+float WideAspect() {
+    if (!Widescreen()) return 4.0f / 3.0f;
     static const float a = [] {  // read once: this is asked per HUD quad
         const char* e = std::getenv("ASPECT");
         if (!e) e = std::getenv("TT_ASPECT");
@@ -46,6 +55,7 @@ float FrameAspect() {
     }();
     return std::clamp(a, 16.0f / 9.0f, std::max(g_max_frame_aspect, 16.0f / 9.0f));
 }
+float FrameAspect() { return g_frame_43 ? 4.0f / 3.0f : WideAspect(); }
 
 std::filesystem::path ExeDir() {
     static const std::filesystem::path dir = std::filesystem::current_path();
@@ -152,13 +162,13 @@ std::recursive_mutex& UiLock() {
     return m;
 }
 
-// as the window's: frames at most fps_cap a second (a game's frame rate setting), so game time can be checked;
-// FPS=N in the environment caps at N instead (0 none: frames as fast as they come)
+// as the window's: 120 frames a second at most with g_high_frame_rate, else fps_cap (a game's frame rate setting), so game
+// time can be checked; FPS=N in the environment caps at N instead (0 none: frames as fast as they come)
 void Pace() {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
     static const char* env = std::getenv("FPS");
-    uint32_t cap = env ? uint32_t(std::atoi(env)) : Get().fps_cap;
+    uint32_t cap = env ? uint32_t(std::atoi(env)) : g_high_frame_rate ? 120 : Get().fps_cap;
     auto now = clock::now();
     if (!cap) {
         next = now;
