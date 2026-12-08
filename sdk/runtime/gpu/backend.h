@@ -104,6 +104,8 @@ inline std::atomic<bool> g_capture{false};
 inline std::atomic<bool> g_screenshot{false};
 // [ : sharpening off while held off, to compare; a press switches it back on
 inline std::atomic<bool> g_sharpen_off{false};
+// ' : contact shading (ambient occlusion) off while the setting is on, to compare; a press switches it back on
+inline std::atomic<bool> g_ao_off{false};
 // F8: texture pack replacements off (the game's own textures drawn), to compare; a press switches them back on
 inline std::atomic<bool> g_pack_off{false};
 // F7: a comparison pair of screenshots: this frame as it is, the next with texture packs the other way round (then back)

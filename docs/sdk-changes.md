@@ -278,3 +278,15 @@ What this port changed:
   says are 2D (`g_screen_space_test`), read level 0 alone (a second image view in Vulkan, `MipLevels = 1` in Direct3D 12), so HUD, menu and text
   pictures cannot show the extra levels at any render resolution. Switching the setting remakes the texture at its next bind. The log has a
   `mip chains:` line while chains are made or read. `tools/check_mips.sh` checks the generator.
+- **Contact shading (screen space ambient occlusion), Vulkan only.** A game hook (`src/game/scene.cpp`) on `TGameRender::RenderAllSectors`
+  (`0x8F4B0`) marks the end of the main 3D view: the outermost return only (portal views recurse into it), in a level only, not for the HUD's
+  item view (`CustomViewport_Render`) or a movie. The mark is a new backend call, `Backend::SceneDone(State, SceneProjection)`, carried in
+  order through the draw stream (`Op::Scene` in `render_thread.cpp`; `d3d::SceneDone` flushes the title's pushed draws first, as a clear does).
+  The default is a no-op (Direct3D 12 ignores it); the null backend logs a per-second `scene:` line. `SceneProjection` is read from the
+  game's `mCamera2Screen` (`0x835D68`, a row-major D3DX left-handed matrix: depth `d = m33 + m43 / z`), so it already has the widescreen
+  hook's wider field of view. The Vulkan backend then ends the scene's render pass, runs three full-screen passes (`gpu/ao.h`: a ring
+  of 12 taps on the depth buffer with normals rebuilt from it, then a depth-aware blur along x and y; the last is blended as a multiply into
+  the colour target) and the next draw reopens the pass with its load ops. Its radius is 12 units (about 30 cm; Buffy's model is 65 units);
+  it fades out with distance and leaves the sky alone. Transparent passes inside the scene write no depth and are darkened like what is
+  behind them. `[graphics] ambient_occlusion` (false) and `ao_strength` (50); `'` switches it off and on; `XBE_AO_DEBUG=1` (or 2) shows the
+  term. `tools/check_ao.sh` compiles the shaders to SPIR-V and validates them.

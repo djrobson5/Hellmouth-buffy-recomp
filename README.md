@@ -445,6 +445,7 @@ Keys, by default: WASD moves, Enter or left click is A, Left Ctrl or Backspace i
 | F8 | Turn texture packs off and on |
 | `\` | Save a PNG of the picture, without the menu or the bars, in `Screenshots` beside the game |
 | `[` | Turn sharpening off and on |
+| `'` | Turn contact shading off and on, when it is set on (Vulkan renderer) |
 | `]` | Step through the colour looks |
 
 The menu holds the settings that take effect at once, and saves them on closing. The frame rate counter reads 0 while the game
@@ -484,6 +485,11 @@ The menu's picture settings:
 - **SMAA** smooths jagged edges at little cost. **Sharpening** (0 to 100) also sharpens the HUD's pictures. **Colour look** and
   **Look strength** grade the picture. All three change the picture at once, screenshots included, and leave movies' pictures
   alone, apart from the colour look.
+- **Contact shading** (off by default; Vulkan renderer only, so it does nothing with Direct3D 12) darkens the 3D scene a little
+  where surfaces meet: the foot of a wall, under a crate, around a character's feet. Its reach is short, about 30 cm (12 of the
+  game's units, a fifth of Buffy's height), so it adds depth and does not shade whole rooms. **Contact shading strength** (0 to
+  100, 50 by default) is how dark it is at its darkest. The sky and far scenery are left alone, and the menus, the HUD and movies
+  are not touched. `'` turns it off and on to compare. It takes effect at once, screenshots included.
 - **Original texture softness** draws the 3D textures at the detail the Xbox showed at 480 lines, and leaves 2D alone.
 - **Fill in missing mipmaps** is on by default. Many ground and wall textures, mostly the 256 by 256 ones, have no smaller copies
   for distance, so far ground shimmers and crawls as you move. This makes the copies when the texture loads. It leaves the menus, the

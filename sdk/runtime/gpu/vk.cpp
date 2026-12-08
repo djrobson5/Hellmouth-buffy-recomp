@@ -290,7 +290,7 @@ private:
     Image shown_;  // the frame averaged down to the size it is shown
     Image smaa_area_, smaa_search_, smaa_edges_, smaa_weights_, smaa_out_;
     // ambient occlusion (SceneDone): the occlusion and its blur, at the scene's size; the frame it last ran in (once a frame), what
-    // it was asked for (XBE_AO=1 and XBE_AO_STRENGTH in this step; XBE_AO_DEBUG=1 the term alone, 2 as applied)
+    // it needs (AoWanted: the setting and the ' key; XBE_AO_DEBUG=1 shows the term alone, 2 as applied)
     Image ao_a_, ao_b_;
     uint64_t ao_frame_ = ~0ull;
     bool ao_failed_ = false;
@@ -3603,15 +3603,10 @@ const VkBackend::Image* VkBackend::Smaa(VkCommandBuffer cb, VkImageView src, uin
     return &smaa_out_;
 }
 
-// Ambient occlusion (gpu/ao.h). In this step the testing switch: XBE_AO=1 turns it on, XBE_AO_STRENGTH (0 to 100, 40 by default) is how
-// strongly, XBE_AO_DEBUG=1 shows the occlusion alone at full strength in place of the picture, 2 as it would be applied.
-bool VkBackend::AoWanted() const {
-    static const bool on = [] {
-        const char* e = std::getenv("XBE_AO");
-        return e && e[0] == '1';
-    }();
-    return on;
-}
+// Ambient occlusion (gpu/ao.h), "Contact shading" in the menu: [graphics] ambient_occlusion, with ao_strength (0 to 100) for how dark it is
+// at its darkest; the ' key switches it off and on to compare. XBE_AO_DEBUG=1 shows the occlusion alone at full strength in place of the
+// picture, 2 as it would be applied (a test aid; the setting must be on).
+bool VkBackend::AoWanted() const { return app::Get().ambient_occlusion && !g_ao_off; }
 
 // The game says its main 3D scene is drawn (src/game/scene.cpp): the depth buffer holds the scene, the colour target the picture
 // before the letterbox and the HUD. Three passes on the depth: the occlusion, its blur along x, its blur along y multiplied into the
@@ -3627,20 +3622,18 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
         LOG_FIRST(2, "vulkan: ambient occlusion: no colour and depth target of one size at the end of the scene");
         return;
     }
-    // the passes read the depth buffer as the whole picture (pixel to ndc): a scene drawn in part of it is left alone
-    if (s.viewport.x != 0 || s.viewport.y != 0 || s.viewport.w != rt->gw || s.viewport.h != rt->gh || !(p.m11 > 0) || !(p.m22 > 0) || !(p.z_near > 0)) {
-        LOG_FIRST(2, "vulkan: ambient occlusion: the scene's viewport is not the whole target (%u,%u %ux%u), left alone", s.viewport.x, s.viewport.y,
-                  s.viewport.w, s.viewport.h);
+    // the passes read the depth buffer as the whole picture (pixel to ndc) and its values as the projection's z / w (0 to 1): a scene drawn
+    // in part of the target, or through a depth range other than 0 to 1, is left alone
+    if (s.viewport.min_z != 0.0f || s.viewport.max_z != 1.0f || s.viewport.x != 0 || s.viewport.y != 0 || s.viewport.w != rt->gw || s.viewport.h != rt->gh || !(p.m11 > 0) || !(p.m22 > 0) || !(p.z_near > 0)) {
+        LOG_FIRST(2, "vulkan: ambient occlusion: the scene's viewport is not the whole target and depth range (%u,%u %ux%u, z %g..%g), left alone", s.viewport.x,
+                  s.viewport.y, s.viewport.w, s.viewport.h, s.viewport.min_z, s.viewport.max_z);
         return;
     }
     static const int debug = [] {
         const char* e = std::getenv("XBE_AO_DEBUG");
         return e ? std::clamp(std::atoi(e), 0, 2) : 0;
     }();
-    static const float strength = [] {
-        const char* e = std::getenv("XBE_AO_STRENGTH");
-        return std::clamp(e ? float(std::atof(e)) : 40.0f, 0.0f, 100.0f) / 100.0f;
-    }();
+    const float strength = std::min(app::Get().ao_strength, 100u) / 100.0f;
     if (strength <= 0.0f && !debug) return;
     VkPipeline occ = PassPipeline(ao::kHlsl, 4, "aomain", VK_FORMAT_R8_UNORM);
     VkPipeline blur = PassPipeline(ao::kHlsl, 5, "blurmain", VK_FORMAT_R8_UNORM);
@@ -3660,7 +3653,7 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     ao_frame_ = presents_;
     Recorded();
     EndRendering();
-    LOG_FIRST(1, "vulkan: ambient occlusion on at %ux%u, radius %g units, strength %g%s", w, h, ao::kRadius, strength * 100.0f,
+    LOG_FIRST(1, "vulkan: contact shading (ambient occlusion) on at %ux%u, radius %g units, strength %g%s", w, h, ao::kRadius, strength * 100.0f,
               debug ? ", showing the term alone" : "");
     // the depth read as a texture, and the colour target ordered after the scene's last writes (a barrier each way: attachment to
     // attachment with no layout change would be none)

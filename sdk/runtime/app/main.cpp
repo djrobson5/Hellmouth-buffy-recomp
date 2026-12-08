@@ -188,6 +188,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 gpu::g_sharpen_off = off;
                 LOGR("sharpening %s ([)", off ? "off" : "on");
             }
+            // ' (VK_OEM_7): contact shading off and on, to compare (\ is the screenshot)
+            if (wp == VK_OEM_7 && !(lp & (1 << 30)) && Get().ambient_occlusion) {
+                bool off = !gpu::g_ao_off;
+                gpu::g_ao_off = off;
+                LOGR("contact shading %s (')", off ? "off" : "on");
+            }
             return 0;
         case WM_ACTIVATE:
             SetFocus(LOWORD(wp) != WA_INACTIVE);

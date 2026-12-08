@@ -98,6 +98,8 @@ struct Settings {
     uint32_t renderer = 0;                 // 0 Direct3D 12, 1 Vulkan (Direct3D 12 if it can't start), read at start; Vulkan is the default
     uint32_t colour_look = 0;              // 0 original, 1 film, 2 vivid, 3 dark fantasy
     uint32_t look_strength = 100;          // 0 to 100, how much of the look
+    bool ambient_occlusion = false;        // contact shading in the 3D scene (Vulkan renderer only; gpu/ao.h)
+    uint32_t ao_strength = 50;             // 0 to 100, how dark the shading is at its darkest
     uint32_t speakers = 0;                 // [audio] speakers: 0 auto (5.1 when the output device has 6 or more channels), 1 stereo, 2 5.1, 3 spatial headphones (Mac only)
     // [input], as ROTK Fix's controller options; 0 deadzone and threshold leave it to the game, as on the console
     uint32_t vibration = 100;              // 0 to 100, rumble strength

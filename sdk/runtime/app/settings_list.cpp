@@ -131,6 +131,13 @@ std::vector<cfg::Desc> SettingsList() {
          {"Original", "Film", "Vivid", "Dark fantasy"}},
         {"graphics", "look_strength", Type::Int, "Look strength", "How strongly the colour look is applied.", nullptr,
          &s.look_strength, nullptr, 0, 100},
+        {"graphics", "ambient_occlusion", Type::Bool, "Contact shading",
+         "Darkens the 3D scene a little where surfaces meet: wall bases, under props, around a character's feet. "
+         "A short reach, not whole rooms. Needs the Vulkan renderer: with Direct3D 12 it does nothing. While playing, ' "
+         "switches it on and off to compare.",
+         &s.ambient_occlusion},
+        {"graphics", "ao_strength", Type::Int, "Contact shading strength",
+         "How dark the shading is at its darkest. 0 shows no shading.", nullptr, &s.ao_strength, nullptr, 0, 100},
         {"graphics", "brightness", Type::Float, "Brightness",
          "1.00 is the game's own picture. Higher lifts dark scenes and caves without washing out white.", nullptr,
          nullptr, nullptr, 50, 200, {}, nullptr, &s.brightness},

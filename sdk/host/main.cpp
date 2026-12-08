@@ -661,6 +661,12 @@ void Event(const SDL_Event& e, bool& redraw) {
                 LOGR("texture packs %s (F8)", gpu::g_pack_off ? "off" : "on");
                 break;
             }
+            // ': contact shading off and on, to compare (\ is the screenshot)
+            if (e.key.scancode == SDL_SCANCODE_APOSTROPHE && app::Get().ambient_occlusion) {
+                gpu::g_ao_off = !gpu::g_ao_off;
+                LOGR("contact shading %s (')", gpu::g_ao_off ? "off" : "on");
+                break;
+            }
             // ]: the next colour look; [: sharpening off and on, to compare
             if (e.key.scancode == SDL_SCANCODE_RIGHTBRACKET) {
                 static const char* const kNames[] = {"original", "film", "vivid", "dark fantasy"};
