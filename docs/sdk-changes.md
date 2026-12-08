@@ -307,3 +307,9 @@ What this port changed:
   `gpu::ScreenExtent` gives it the draw's x and y extent in pixels (`vertex.cpp`: the front half of `Assemble`, split into `AssembleDraw`, without
   the squeeze or the raw copy), for a game that has to know how big a thing is before it places it. The harness's `CAP` draw lists print `hud=`
   for each draw. Buffy uses them for its HUD (`src/game/widescreen.cpp`).
+- **`[graphics] hud_edges`** (on by default; `app.h`, `settings_list.cpp` after `widescreen`, and in both `kLive` lists of `overlay.cpp`, so it is in F10 and
+  in the Mac program's `--describe-settings`, and both launcher manifests have it). The SDK only stores it; the game acts on it. Buffy
+  (`src/game/widescreen.cpp`, the rules in `src/game/hud_place.h`, checked by `tools/check_hud_place.sh`) hooks the `PostRender` of the HUD's own
+  objects (not the pause screen, the dialogue and TIP windows or the letterbox, which are drawn by the same loop), measures each object's draws as the
+  game thread makes them, and from the next frame sets `State::screen_hud` to left, right or centred around that object's draws, which
+  `g_screen_space_place` and the HUD item's viewport follow.

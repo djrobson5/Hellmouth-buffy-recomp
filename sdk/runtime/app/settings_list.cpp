@@ -163,6 +163,11 @@ std::vector<cfg::Desc> SettingsList() {
         {"graphics", "widescreen", Type::Bool, "Widescreen correction",
          "Shows more at the sides on a screen 3:2 or wider (on by default). Off keeps the original 4:3 picture, with bars at the sides.", &s.widescreen, nullptr,
          nullptr, 0, 0, {}, "widescreen"},
+        {"graphics", "hud_edges", Type::Bool, "HUD at the screen edges",
+         "With widescreen: the health bar, the weapon and the other pieces of the in-game display sit at the left and right edges of the "
+         "wide picture (on by default). Off keeps them in the middle, where the 4:3 picture was. Menus and the tips box stay in the middle "
+         "either way.",
+         &s.hud_edges},
         {"graphics", "movie_display", Type::Choice, "Movie display",
          "Fit: the movies fill a wide screen with correct proportions (the black bars above and below the film are "
          "cut off).\nStretch: the whole movie frame is stretched to the screen.\n4:3: the movie as on the console, with "

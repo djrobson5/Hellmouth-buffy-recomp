@@ -463,6 +463,13 @@ except where it says otherwise.
   more of the scene at the sides, and the HUD and text in proportion. The front end and movies stay 4:3 with bars. A screen
   narrower than 3:2 keeps the 4:3 picture. `false` keeps the original 4:3 everywhere. On a Mac the default window is 1280x720. A
   settings file that already says `widescreen = false` keeps it off.
+- `[graphics] hud_edges` (on by default), or the menu's "HUD at the screen edges" (F10), with widescreen: each part of the in-level
+  HUD (the health bars, the weapon panel, the enemy's bar) that sits in the left part of the 4:3 picture goes to the left edge of the
+  wide picture, one in the right part to the right edge, keeping its shape and its distance from that edge. A part that reaches across
+  the middle, the tips box, subtitles, dialogue and the pause menu stay in the middle. `false` keeps the whole HUD in the middle, as
+  before. It changes at once, and does nothing without widescreen, in the front end or in movies. A part of the HUD is placed by what
+  it drew in the frames before, so one that has just appeared is in the middle for its first frame. The log says where each part was
+  put (`widescreen: HUD ...`).
 - `[display] high_frame_rate = true`, or the menu's "120 frames a second", runs at 120 on a screen that shows 120. Game speed
   holds. Characters' positions still step at 60 a second, as the game is built that way; the camera and everything else update
   on every frame. Movies keep their own rate.

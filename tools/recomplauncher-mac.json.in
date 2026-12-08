@@ -93,6 +93,15 @@
       "defaults": { "graphics/widescreen": "true" }
     },
     {
+      "id": "hud_edges", "label": "HUD at the screen edges", "group": "Picture",
+      "help": "With widescreen: the health bar and the other pieces of the in-game display sit at the left and right edges of the wide picture (on by default). Off keeps them in the middle. Menus and the tips box stay in the middle either way.",
+      "choices": [
+        { "label": "Off", "set": { "graphics/hud_edges": "false" } },
+        { "label": "On", "set": { "graphics/hud_edges": "true" } }
+      ],
+      "defaults": { "graphics/hud_edges": "true" }
+    },
+    {
       "id": "brightness", "label": "Brightness", "group": "Picture",
       "help": "1.00 is the game's own picture. Higher lifts the dark scenes without washing out white.",
       "slider": { "key": "graphics/brightness", "min": 0.5, "max": 2, "step": 0.05, "format": "%.2f" },
