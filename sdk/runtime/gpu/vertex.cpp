@@ -467,6 +467,7 @@ void FvfInputs(uint32_t fvf, VertexShader& vs) {
 
 ScreenSpaceHook g_screen_space_hook = nullptr;
 ScreenSpaceTest g_screen_space_test = nullptr;
+ScreenSpaceMeasure g_screen_space_measure = nullptr;
 ProjectionHook g_projection_hook = nullptr;
 OrthoPlace g_ortho_place = nullptr;
 std::atomic<float> g_frame_sides{1.0f};
@@ -570,14 +571,13 @@ bool OrthoExtent(const State& s, uint32_t start, uint32_t count, const uint8_t* 
 ScreenSpacePlace g_screen_space_place = nullptr;
 
 namespace {
-// x of the position register (v0, screen pixels) pulled towards the target's centre by f
-void SqueezeScreenX(const State& s, const int* regs, int nregs, float f, Assembled& out) {
+// the x and y extent of the position register (v0, screen pixels) of an assembled draw; false when there is none
+bool ScreenExtentOf(const int* regs, int nregs, const Assembled& out, float& lo, float& hi, float& ylo, float& yhi) {
     int k = 0;
     while (k < nregs && regs[k] != 0) k++;
-    if (k == nregs || !out.vertex_count) return;
-    uint32_t w, h;
-    SurfaceSize(s.rt, w, h);
-    float lo = 1e30f, hi = -1e30f, ylo = 1e30f, yhi = -1e30f;
+    if (k == nregs || !out.vertex_count) return false;
+    lo = ylo = 1e30f;
+    hi = yhi = -1e30f;
     for (uint32_t v = 0; v < out.vertex_count; v++) {
         const float* p = &out.vertices[(size_t(v) * nregs + k) * 4];
         lo = std::min(lo, p[0]);
@@ -585,22 +585,35 @@ void SqueezeScreenX(const State& s, const int* regs, int nregs, float f, Assembl
         ylo = std::min(ylo, p[1]);
         yhi = std::max(yhi, p[1]);
     }
+    return true;
+}
+
+// x of the position register (v0, screen pixels) pulled towards the target's centre by f
+void SqueezeScreenX(const State& s, const int* regs, int nregs, float f, Assembled& out) {
+    float lo, hi, ylo, yhi;
+    if (!ScreenExtentOf(regs, nregs, out, lo, hi, ylo, yhi)) return;
+    int k = 0;
+    while (regs[k] != 0) k++;
+    uint32_t w, h;
+    SurfaceSize(s.rt, w, h);
     // a draw about as wide as the target (fades, full screen passes, backgrounds) is not squeezed: the game is asked
     // with a squeeze of 1, and may still move it
     bool wide = hi - lo >= 0.9f * float(w);
     if (wide && !g_screen_space_place) return;
     if (wide) f = 1;
     float a = f, b = float(w) / 2 * (1 - f), c = 1, d = 0;
-    if (g_screen_space_place) g_screen_space_place(lo, hi, ylo, yhi, float(w), f, a, b, c, d);
+    if (g_screen_space_place) g_screen_space_place(s, lo, hi, ylo, yhi, float(w), f, a, b, c, d);
+    if (a == 1 && b == 0 && c == 1 && d == 0) return;
     for (uint32_t v = 0; v < out.vertex_count; v++) {
         float* p = &out.vertices[(size_t(v) * nregs + k) * 4];
         p[0] = a * p[0] + b;
         p[1] = c * p[1] + d;
     }
 }
-}  // namespace
 
-bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* ip, Assembled& out) {
+// Assemble's work; measure: no squeeze, no raw copy, and the draw's screen extent is what is wanted (ScreenExtent)
+bool AssembleDraw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* ip, Assembled& out, bool measure,
+                  float* extent) {
     ResetAssembled(out);
     if (!count || prim < 1 || prim > 10) return false;
 
@@ -627,9 +640,10 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     Inputs inputs = {*layout, regs, nregs};
 
     if (!StreamsReadable(s, inputs, d)) {
-        LOG_FIRST(8, "gpu: a draw from a vertex buffer no longer in memory (freed) left out (%u vertices)", d.span);
+        if (!measure) LOG_FIRST(8, "gpu: a draw from a vertex buffer no longer in memory (freed) left out (%u vertices)", d.span);
         return false;
     }
+    if (measure) return AssembleConverted(s, inputs, d, out) && ScreenExtentOf(regs, nregs, out, extent[0], extent[1], extent[2], extent[3]);
     // a game's screen space squeeze (a 4:3 HUD kept in proportion on a 16:9 display) needs its own copy to change
     float squeeze = g_screen_space_hook ? g_screen_space_hook(s) : 1.0f;
     // the guest's own vertices when the input assembler can read every element of them
@@ -638,6 +652,20 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     bool ok = AssembleConverted(s, inputs, d, out);
     if (ok && squeeze != 1.0f) SqueezeScreenX(s, regs, nregs, squeeze, out);
     return ok;
+}
+}  // namespace
+
+bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* ip, Assembled& out) {
+    return AssembleDraw(s, prim, start, count, ip, out, false, nullptr);
+}
+
+bool ScreenExtent(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* ip, float& x0, float& x1, float& y0,
+                  float& y1) {
+    static thread_local Assembled scratch;
+    float e[4];
+    if (!AssembleDraw(s, prim, start, count, ip, scratch, true, e)) return false;
+    x0 = e[0], x1 = e[1], y0 = e[2], y1 = e[3];
+    return true;
 }
 
 }  // namespace gpu

@@ -403,6 +403,12 @@ void SceneDone(const gpu::SceneProjection& p) {
     DeviceLock lock;  // the draws the title pushed itself come before the mark
     if (g_backend) g_backend->SceneDone(g_state, p);
 }
+void SetScreenHud(uint32_t mode) {
+    DeviceLock lock;
+    if (g_state.screen_hud == mode) return;
+    g_state.screen_hud = mode;
+    ++core::g_state_gen;  // a change of draw state, whichever thread the title calls from: no draw repeats one made before it
+}
 // the title's own flush: the vertices it pushed before draw with what was flushed before, then what it stored since
 // is taken (each pushed primitive of The Third Age's follows a call of its flush override)
 void TakeDeviceTransforms() {
@@ -1319,6 +1325,7 @@ HLE_STDCALL(D3DDevice_GetVisibilityTestResult, 3) {
 uint64_t g_last_draw_gen = ~0ull;
 void BackendDraw(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     core::t_draw_thread = true;  // both ways: the threaded renderer sends only draw data while the count stands still
+    if (gpu::g_screen_space_measure) gpu::g_screen_space_measure(g_state, prim, start, count, indices);
     if (RenderThread()) {
         g_backend->Draw(g_state, prim, start, count, indices);
         return;

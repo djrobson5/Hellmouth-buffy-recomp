@@ -183,6 +183,9 @@ struct State {
     uint32_t light_enable = 0;                         // bit per light
     float ss_offset_x = 0, ss_offset_y = 0;
     float zscale = 16777215.0f;  // depth buffer units per 1.0
+    // set by a game (d3d::SetScreenHud) in order with its draws: how it wants the 2D of the draws that follow placed. 0 is the usual;
+    // what other values mean is the game's (gpu::ScreenSpacePlace is given the draw's state, and reads it there).
+    uint32_t screen_hud = 0;
 };
 
 }  // namespace gpu

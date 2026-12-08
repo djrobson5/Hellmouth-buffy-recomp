@@ -298,3 +298,12 @@ What this port changed:
   act and the click or Enter that began the wait cannot bind itself. The rules are `sdk/runtime/core/key_edit.h` (plain functions; `tools/check_key_edit.sh`
   checks them); `keyboard.cpp` keeps the keys as a snapshot behind a mutex, which `keys::Apply` replaces, so a change counts at once and `FirstKey` follows
   it. `app::DefaultKeys` (`settings.cpp`) is the default of an action with the game's own (`GameInfo::key_defaults`).
+- **A game's own placement of 2D, carried in the draw state.** `gpu::State::screen_hud` (a number a game sets, 0 the usual) is set by
+  `d3d::SetScreenHud` (`d3d8.cpp`): under the device lock, so the title's own pushed draws come out first with the old value, and it counts as a
+  change of draw state (`core::g_state_gen`), so no draw repeats one made on the other side of the mark. It is a plain member of the state, so the
+  threaded renderer sends it with the draws (`SendState` compares the state's tail) and each draw sees the value it was made with, however far the
+  render or prep thread is behind the game's thread. `gpu::ScreenSpacePlace` is given the draw's `State` first (a placement of a = 1, b = 0, c = 1,
+  d = 0 leaves the vertices alone). `gpu::g_screen_space_measure` is called for each draw on the title's thread, as `BackendDraw` gets it, and
+  `gpu::ScreenExtent` gives it the draw's x and y extent in pixels (`vertex.cpp`: the front half of `Assemble`, split into `AssembleDraw`, without
+  the squeeze or the raw copy), for a game that has to know how big a thing is before it places it. The harness's `CAP` draw lists print `hud=`
+  for each draw. Buffy uses them for its HUD (`src/game/widescreen.cpp`).

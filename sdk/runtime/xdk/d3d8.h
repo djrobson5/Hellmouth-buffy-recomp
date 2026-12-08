@@ -17,5 +17,8 @@ void TakeDeviceTransforms();
 // a game's mark that its main 3D scene is drawn (Backend::SceneDone): what it pushed itself comes first, then the backend is told
 // in order with the draws. For a game's own hook, from the thread that draws.
 void SceneDone(const gpu::SceneProjection& p);
+// a game's mark of how its HUD is placed (gpu::State::screen_hud), carried with the draws after it: they read it however far behind
+// the game's thread the renderer is. 0 puts the state back. For a game's own hook, from the thread that draws.
+void SetScreenHud(uint32_t mode);
 
 }  // namespace d3d

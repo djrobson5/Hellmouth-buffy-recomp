@@ -63,10 +63,19 @@ extern ScreenSpaceHook g_screen_space_hook;
 // where a squeezed draw goes: given its x and y extent (pixels), the target width and the squeeze, the game sets
 // x' = a * x + b, and may set y' = c * y + d (c = 1, d = 0 as given). Null, or not set: pulled towards the centre
 // (a = squeeze, b = width / 2 * (1 - squeeze)). A draw 90% of the target's width or more is asked with a squeeze of
-// 1 (a = 1, b = 0: left as it is); with no callback it is left alone.
-using ScreenSpacePlace = void (*)(float x0, float x1, float y0, float y1, float width, float squeeze, float& a,
-                                  float& b, float& c, float& d);
+// 1 (a = 1, b = 0: left as it is); with no callback it is left alone. s is the draw's state, as the game left it for the
+// draw (State::screen_hud says which part of the frame it belongs to): this may run on the render thread or the prep thread.
+using ScreenSpacePlace = void (*)(const State& s, float x0, float x1, float y0, float y1, float width, float squeeze,
+                                  float& a, float& b, float& c, float& d);
 extern ScreenSpacePlace g_screen_space_place;
+// called for each draw as the title makes it, on the title's thread, before the backend gets it: for a game that needs to know where
+// its 2D lands before it places it (ScreenExtent gives the draw's own extent). Null for none.
+using ScreenSpaceMeasure = void (*)(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices);
+extern ScreenSpaceMeasure g_screen_space_measure;
+// the x and y extent of a draw's position register in pixels, as the title made it (no squeeze, nothing placed); false when it has no
+// position or nothing to read. May be called on any thread that could assemble the draw.
+bool ScreenExtent(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices, float& x0, float& x1, float& y0,
+                  float& y1);
 // a draw in screen space (HUD, menus, text), as the game tells: texture dumps name the textures such draws use once
 // in the log, so the pieces of a HUD are easy to find for a texture pack. Null for none.
 using ScreenSpaceTest = bool (*)(const State& s);
