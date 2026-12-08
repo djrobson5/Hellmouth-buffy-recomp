@@ -228,6 +228,7 @@ struct Tex {
     TextureDesc d;
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
     uint32_t levels = 1;
+    bool mips = false;  // levels below the game's one are made here (WantsGeneratedMips); d.levels stays the game's
     uint64_t sig = 0;
     uint64_t frame = 0;
     uint64_t palette = 0;  // hash of the colours a P8 texture was decoded with
@@ -319,6 +320,7 @@ struct DrawTextures {
     D3D12_SHADER_RESOURCE_VIEW_DESC sv[4];
     ID3D12Resource* res[4];
     bool rt[4] = {};            // stage samples a render target
+    bool gen[4] = {};           // stage samples a guest texture with a generated mip chain (2D draws read its level 0 alone)
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
     float wide[4] = {};         // host texels per console texel of a target read into a smaller one, 0 otherwise
     float sharp[4] = {};        // kTexSharp's strength, 0 otherwise
@@ -857,6 +859,7 @@ private:
     float hdr_peak_ = 600.0f / 80.0f;   // the screen's peak, read from it
     bool HdrScreen(HWND hwnd, float& max_nits);
     uint64_t presents_ = 0;
+    MipStats mips_;  // generated mip chains ([graphics] generate_mips): what they cost and where draws read them
     double fps_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
     float brightness_ = 1.0f;  // the brightness the gamma ramp was last made with
@@ -2596,9 +2599,13 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     return t.res.Get();
 }
 
+// [graphics] generate_mips: a texture of one level gets the rest of a chain, made when it is uploaded
+bool WantMips(const TextureDesc& d) { return app::Get().generate_mips && WantsGeneratedMips(d); }
+
 bool SameTexture(const Tex& tx, const TextureDesc& d) {
     return tx.res && tx.d.format == d.format && tx.d.width == d.width && tx.d.height == d.height &&
-           tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch;
+           tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch &&
+           tx.mips == WantMips(d);
 }
 
 // false when the texture could not be made, its entry dropped
@@ -2615,6 +2622,8 @@ bool D3D12Backend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo
     uint32_t w = d.width;
     uint32_t h = d.height;
     tx.levels = d.levels;
+    tx.mips = WantMips(d);
+    if (tx.mips) tx.levels = MipLevelCount(w, h);
     if (bc && ((w & 3) || (h & 3))) {
         w = (w + 3) & ~3u;
         h = (h + 3) & ~3u;
@@ -2685,9 +2694,15 @@ void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo
                     (pack_lib_.Size() || app::Get().texture_dump || pack::g_builtin || pack::g_builtin_contents ||
                      pack::g_upscale);
     std::vector<std::vector<uint8_t>> levels;
+    std::vector<std::vector<uint8_t>> chain;  // a generated chain's levels, from level 1 (tx.mips)
     for (uint32_t f = 0; f < faces; f++) {
         for (uint32_t l = 0; l < tx.levels; l++) {
             uint32_t pitch;
+            if (tx.mips && l > 0) {
+                // a level made from level 0 as the extension left it: a tightly packed 4 byte texel picture (gpu/mips.h)
+                UploadTextureLevel(tx, f, l, chain[l - 1], std::max(d.width >> l, 1u) * 4);
+                continue;
+            }
             DecodeLevel(d, l, f, p, colours, px, pitch);
             if (packable && !d.linear && app::Get().texture_dump && f == 0 && l == 0) {
                 // the level as decoded, before an extension changes it, rows tightly packed
@@ -2698,6 +2713,14 @@ void D3D12Backend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo
                     std::memcpy(&out[size_t(y) * rb], &px[size_t(y) * pitch], std::min(rb, pitch));
             }
             if (ext_) ext_->Decoded(d, fi, f, l, px, pitch, tx.flags);
+            if (tx.mips) {
+                auto perf_m = PerfClock::now();
+                BuildMipChain(px.data(), d.width, d.height, chain);
+                const double ms = PerfMs(perf_m);
+                mips_.ms += ms;
+                mips_.ms_max = std::max(mips_.ms_max, ms);
+                mips_.levels += chain.size();
+            }
             UploadTextureLevel(tx, f, l, px, pitch);
         }
     }
@@ -2896,6 +2919,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     uint32_t total = TotalSize(d);
     bool same = SameTexture(tx, d);
     if (!same && !CreateTexture(tx, d, fi, key)) return nullptr;
+    stages.gen[stage] = tx.mips;
     // cheap change check once per frame: lock epochs plus a sample of the bytes
     if (tx.frame != presents_ + 1 || !same || tx.palette != palette.hash) {
         tx.frame = presents_ + 1;
@@ -2913,6 +2937,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
+            if (tx.mips) (same ? mips_.remade : mips_.made)++;
             UploadTexture(tx, d, fi, p, palette.va ? palette.colours : nullptr, same);
         }
     }
@@ -2928,6 +2953,7 @@ ID3D12Resource* D3D12Backend::BindGuestTexture(const State& s, int stage, const 
     if (tx.repl && !g_pack_off) {
         stages.sv[stage].Format = tx.repl_fmt;
         stages.sv[stage].Texture2D.MipLevels = tx.repl_levels;
+        stages.gen[stage] = false;  // the pack's picture is drawn as it is, with its own levels
         return tx.repl.Get();
     }
     return tx.res.Get();
@@ -2939,6 +2965,7 @@ ID3D12Resource* D3D12Backend::BindTexture(const State& s, int stage, DrawTexture
     info = {};
     sv = {};
     stages.rt[stage] = false;
+    stages.gen[stage] = false;
     stages.k[stage] = 1;
     stages.wide[stage] = 0;
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -3491,8 +3518,20 @@ bool UnitTexcoords(const Assembled& a) {
 
 // a stage without a texture gets a null view of its kind; the samplers read the views after
 void D3D12Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a, DrawTextures& stages) {
+    // generated mip levels are for the world: a 2D draw (the game's own test, or any pretransformed draw) reads level 0 alone,
+    // as it did before, whatever the render resolution makes of the picture's size (a HUD at 50% would otherwise read level 1)
+    const bool flat = a.pretransformed || (g_screen_space_test && g_screen_space_test(s));
     for (int i = 0; i < 4; i++) {
         D3D12_SHADER_RESOURCE_VIEW_DESC& sv = stages.sv[i];
+        if (stages.res[i] && stages.gen[i]) {
+            if (flat) {
+                sv.Texture2D.MipLevels = 1;
+                mips_.flat++;
+            } else {
+                mips_.full++;
+                mips_.full_filtered += s.tss[size_t(i)][kTssMipFilter] != 0;
+            }
+        }
         if (!stages.res[i]) {
             sv.ViewDimension = NullViewDimension(stages.info[i].kind);
             sv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -4773,6 +4812,7 @@ void D3D12Backend::Present(const Surface& front) {
     occ_.clear();
     mv_draws_ = mv_found_ = 0;
     presents_++;
+    LogMipStats("d3d12", mips_, presents_);
     presents_seen_.store(presents_);
     frame_++;
     ReleaseOldTextures();

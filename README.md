@@ -485,6 +485,9 @@ The menu's picture settings:
   **Look strength** grade the picture. All three change the picture at once, screenshots included, and leave movies' pictures
   alone, apart from the colour look.
 - **Original texture softness** draws the 3D textures at the detail the Xbox showed at 480 lines, and leaves 2D alone.
+- **Fill in missing mipmaps** is on by default. Many ground and wall textures, mostly the 256 by 256 ones, have no smaller copies
+  for distance, so far ground shimmers and crawls as you move. This makes the copies when the texture loads. It leaves the menus, the
+  HUD and the text alone, and it takes effect at once.
 - **Smooth menus and HUD** upscales the 2D pictures the game reads unfiltered. It's on by default and subtle here: the HUD and
   button icons change, while the text is filtered already.
 

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "gpu/mips.h"
 #include "gpu/state.h"
 
 namespace gpu {
@@ -40,6 +41,14 @@ uint32_t TotalSize(const TextureDesc& d);
 // converts one level (one face) from guest memory into what Host describes, rows tightly packed
 void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint8_t* guest, const uint32_t* palette,
                  std::vector<uint8_t>& out, uint32_t& row_pitch);
+
+// a texture the game gives one level, which the renderer may give a generated chain (gpu/mips.h): a plain 2D colour texture of
+// at least kMipMinSide texels on each side, in a format that decodes to colour as is (not the alpha-only ones, which are
+// the fonts the game draws into, nor the signed and packed ones), and not a render target or depth texture
+bool WantsGeneratedMips(const TextureDesc& d);
+
+// logs and clears the counters when they hold something and 600 presents have gone since the last line
+void LogMipStats(const char* renderer, MipStats& m, uint64_t presents);
 
 uint32_t LinearColorFormat(uint32_t fmt);
 uint32_t LinearDepthFormat(uint32_t fmt);

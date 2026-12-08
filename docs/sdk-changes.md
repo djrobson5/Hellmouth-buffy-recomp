@@ -269,3 +269,12 @@ What this port changed:
   connection exists (Windows runs `GameInfo::init` before `ach::Start`) and goes to the next process in `XBE_ACHIEVEMENT_CASUAL`, as the notes go in
   `XBE_ACHIEVEMENT_NOTES`, because every level is a new process that connects anew; `XBE_TEST_ACHIEVEMENT` makes it Casual ("debug") first. The
   harness has stand-ins for the new calls.
+- `sdk/runtime/gpu/mips.cpp`, `mips.h`: new. `[graphics] generate_mips` (on by default) gives a texture the game ships with one level
+  (a plain 2D colour texture of 64 texels or more a side, in a format that decodes as colour: `WantsGeneratedMips` in `texture.cpp`) the rest of
+  a chain down to 1 x 1, made on the CPU from the decoded level 0 when it is uploaded, in both renderers (`vk.cpp`, `d3d12.cpp`). A 2 x 2 box mean,
+  colour weighted by alpha, and for a texture whose alpha varies, alpha scaled up (never down, at most 4x a level) so as many texels as in level 0
+  stay at or over 0x80, so an alpha tested cut-out does not thin out with distance. The guest's description of the texture is untouched, so the
+  texture pack's names and the change checks are the same; the host's level count is `Tex::levels`. Draws that are pretransformed, or that the game
+  says are 2D (`g_screen_space_test`), read level 0 alone (a second image view in Vulkan, `MipLevels = 1` in Direct3D 12), so HUD, menu and text
+  pictures cannot show the extra levels at any render resolution. Switching the setting remakes the texture at its next bind. The log has a
+  `mip chains:` line while chains are made or read. `tools/check_mips.sh` checks the generator.

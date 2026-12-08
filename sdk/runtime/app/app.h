@@ -85,6 +85,7 @@ struct Settings {
     float brightness = 1.0f;               // a curve over the picture as shown: 1 the game's own, more lifts the darks
     float lod_bias = 0.0f;                 // added to the game's mip level bias: below 0 picks sharper texture levels
     bool console_textures = false;         // 3D textures pick the detail level the console did at its own 480 lines
+    bool generate_mips = true;             // a texture of one level (at least 64 texels a side) gets a mip chain made for it; 2D draws still read level 0 alone
     uint32_t sharpening = 0;               // 0 to 100: contrast adaptive sharpening over the picture as shown
     bool smaa = false;                     // SMAA over the frame (edges smoothed after drawing, on top of or instead of MSAA)
     bool smooth_2d = true;                 // unfiltered 2D pictures (menus, HUD) upscaled bicubic past 1.2x the console's lines

@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "core/log.h"
+#include "gpu/mips.h"
 #include "kernel/kernel.h"
 
 namespace gpu {
@@ -391,6 +392,32 @@ void DecodeLevel(const TextureDesc& d, uint32_t level, uint32_t face, const uint
                     Texel(d.format, p, o);
                 }
             }
+}
+
+bool WantsGeneratedMips(const TextureDesc& d) {
+    if (d.levels != 1 || d.cube || d.linear || d.depth != 1 || d.width < kMipMinSide || d.height < kMipMinSide) return false;
+    switch (d.format) {
+        case 0x00:                                 // L8
+        case 0x02: case 0x03: case 0x04: case 0x05:  // 16 bit colour
+        case 0x06: case 0x07:                      // A8R8G8B8, X8R8G8B8
+        case 0x0B:                                 // P8
+        case 0x1A:                                 // A8L8
+        case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C:
+            return true;
+        default: return false;
+    }
+}
+
+void LogMipStats(const char* renderer, MipStats& m, uint64_t presents) {
+    if (presents - m.logged_at < 600) return;
+    const uint64_t at = presents;
+    if (m.made || m.remade || m.full || m.flat)
+        LOGR("%s: mip chains: %llu made, %llu remade (%llu levels, %.2f ms, longest %.3f ms); draws with one: %llu in 3D (%llu with the mip "
+             "filter on), %llu in 2D through level 0 alone",
+             renderer, (unsigned long long)m.made, (unsigned long long)m.remade, (unsigned long long)m.levels, m.ms, m.ms_max,
+             (unsigned long long)m.full, (unsigned long long)m.full_filtered, (unsigned long long)m.flat);
+    m = MipStats{};
+    m.logged_at = at;
 }
 
 uint32_t LinearColorFormat(uint32_t f) {

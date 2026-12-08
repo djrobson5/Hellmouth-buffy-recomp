@@ -112,6 +112,11 @@ std::vector<cfg::Desc> SettingsList() {
          "than on a TV). This draws them at the detail the Xbox used at its own resolution: softer, as you remember "
          "them. Menus and the HUD are not changed.",
          &s.console_textures},
+        {"graphics", "generate_mips", Type::Bool, "Fill in missing mipmaps",
+         "Many of the game's ground and wall textures have no smaller copies for distance, so they shimmer and crawl "
+         "as they recede. This makes the copies when the texture loads. Menus and the HUD are not changed. "
+         "Off: as the game draws them.",
+         &s.generate_mips},
         {"graphics", "sharpening", Type::Int, "Sharpening",
          "Crisper picture. 0 turns it off. While playing, [ switches it on and off to compare.", nullptr, &s.sharpening,
          nullptr, 0, 100},

@@ -42,6 +42,7 @@
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/common.h"
+#include "gpu/mips.h"
 #include "gpu/perf.h"
 #include "gpu/shaders.h"
 #include "gpu/spirv.h"
@@ -219,6 +220,7 @@ private:
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkImageView view0 = VK_NULL_HANDLE;  // a guest texture given a generated chain: a view of its level 0 alone (2D draws read it)
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         uint32_t levels = 1, layers = 1;
         uint32_t w = 0, h = 0;
@@ -316,6 +318,7 @@ private:
         Image img;
         TextureDesc d;
         uint32_t levels = 1, host_w = 0, host_h = 0;
+        bool mips = false;  // levels below the game's one are made here (WantsGeneratedMips); d.levels stays the game's
         uint64_t sig = 0, frame = 0, palette = 0;
         // texture packs: the hash of its contents (0 until asked), and the picture drawn in its place
         bool packable = false, repl_asked = false;
@@ -324,6 +327,8 @@ private:
     };
     struct StageBind {
         VkImageView view = VK_NULL_HANDLE;
+        VkImageView view0 = VK_NULL_HANDLE;  // the same texture's level 0 alone, when it has a generated chain
+
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         bool target = false;
         uint32_t width = 1, height = 1;        // the console's, for its texture coordinates
@@ -437,6 +442,9 @@ private:
     Target* render_ds_ = nullptr;
     bool rendering_ = false;
     uint64_t presents_ = 0;
+    // generated mip chains ([graphics] generate_mips): what they cost and where draws read them (texture.h LogMipStats); a draw
+    // counted here went the whole way, not the repeat path
+    MipStats mips_;
     // the first frame presented without an error (logged, app/vulkan_check.cpp), and since when acquire or present has failed
     // before it; started_ is Init's start
     bool first_presented_ = false;
@@ -1742,6 +1750,7 @@ bool VkBackend::MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewTyp
 }
 
 void VkBackend::DestroyImage(Image& im) {
+    if (im.view0) vkDestroyImageView(device_, im.view0, nullptr);
     if (im.view) vkDestroyImageView(device_, im.view, nullptr);
     if (im.image) vkDestroyImage(device_, im.image, nullptr);
     if (im.memory) vkFreeMemory(device_, im.memory, nullptr);
@@ -1930,8 +1939,11 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
     }
     uint64_t key = uint64_t(pal_va) << 32 | d.data;
     Tex& tx = textures_[key];
+    // [graphics] generate_mips: a texture of one level gets the rest of a chain, made when it is uploaded
+    const bool want_mips = app::Get().generate_mips && WantsGeneratedMips(d);
     bool same = tx.img.image && tx.d.format == d.format && tx.d.width == d.width && tx.d.height == d.height &&
-                tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch;
+                tx.d.depth == d.depth && tx.d.levels == d.levels && tx.d.cube == d.cube && tx.d.pitch == d.pitch &&
+                tx.mips == want_mips;
     if (!same) {
         PerfScope perf_create{g_perf.create};
         g_perf.newtex++;
@@ -1941,6 +1953,8 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         bool bc = fi.compressed;
         uint32_t w = d.width, h = d.height;
         tx.levels = d.levels;
+        tx.mips = want_mips;
+        if (tx.mips) tx.levels = MipLevelCount(w, h);
         if (bc && ((w & 3) || (h & 3))) {
             w = (w + 3) & ~3u;
             h = (h + 3) & ~3u;
@@ -1961,6 +1975,20 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
             textures_.erase(key);
             return VK_NULL_HANDLE;
         }
+        if (tx.mips) {
+            // the chain's level 0 alone, for the draws that must not read the rest (2D pictures: see Draw)
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image = tx.img.image;
+            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format = ci.format;
+            vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (vkCreateImageView(device_, &vi, nullptr, &tx.img.view0) != VK_SUCCESS) {
+                LOG_FIRST(4, "vulkan: a %ux%u texture's level 0 view could not be made", w, h);
+                DestroyImage(tx.img);
+                textures_.erase(key);
+                return VK_NULL_HANDLE;
+            }
+        }
         tx.host_w = w;
         tx.host_h = h;
         tx.packable = !d.cube && d.depth == 1 && !d.linear && PackFormat(fi.host) != pack::Format::Unknown;
@@ -1980,6 +2008,7 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
             g_perf.texups++;
             g_perf.texup_bytes += total;
             tx.sig = sig;
+            if (tx.mips) (same ? mips_.remade : mips_.made)++;
             UploadTexture(tx, p, pal_va ? colours : nullptr);
         } else if (tx.packable && app::Get().texture_dump && !dumped_.count(tx.pack_hash)) {
             TexturePack(tx, p, pal_va ? colours : nullptr);  // dumping just turned on in the menu
@@ -1987,6 +2016,7 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
     }
     sb.bound_w = tx.host_w;
     sb.bound_h = tx.host_h;
+    sb.view0 = tx.mips ? tx.img.view0 : VK_NULL_HANDLE;
     // dumping: the first screen space draw of each texture names its file, to find a HUD's pieces by
     if (tx.pack_hash && app::Get().texture_dump && g_screen_space_test && !hud_logged_.count(tx.pack_hash) &&
         g_screen_space_test(s)) {
@@ -2001,6 +2031,7 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         if (tx.repl) {
             sb.bound_w = tx.repl->w;
             sb.bound_h = tx.repl->h;
+            sb.view0 = VK_NULL_HANDLE;  // the pack's picture is drawn as it is, with its own levels
             return tx.repl->view;
         }
     }
@@ -2108,10 +2139,24 @@ void VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
     VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, tx.levels, 0, d.cube ? 6u : 1u};
     Barrier(tx.img.image, all, tx.img.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     std::vector<uint8_t> px;
+    std::vector<std::vector<uint8_t>> chain;  // a generated chain's levels, from level 1 (tx.mips)
     for (uint32_t f = 0; f < (d.cube ? 6u : 1u); f++) {
         for (uint32_t l = 0; l < tx.levels; l++) {
             uint32_t pitch = 0;
-            DecodeLevel(d, l, f, p, colours, px, pitch);
+            if (tx.mips && l > 0) {
+                pitch = std::max(tx.host_w >> l, 1u) * 4;  // the level is a tightly packed 4 byte texel picture (gpu/mips.h)
+            } else {
+                DecodeLevel(d, l, f, p, colours, px, pitch);
+                if (tx.mips) {
+                    auto perf_m = PerfClock::now();
+                    BuildMipChain(px.data(), tx.host_w, tx.host_h, chain);
+                    const double ms = PerfMs(perf_m);
+                    mips_.ms += ms;
+                    mips_.ms_max = std::max(mips_.ms_max, ms);
+                    mips_.levels += chain.size();
+                }
+            }
+            const std::vector<uint8_t>& lv = tx.mips && l > 0 ? chain[l - 1] : px;
             uint32_t lw = std::max(tx.host_w >> l, 1u), lh = std::max(tx.host_h >> l, 1u);
             uint32_t ld = std::max(d.depth >> l, 1u);
             // the copy's rows as Vulkan reads them: whole blocks for BC, texels otherwise
@@ -2126,11 +2171,11 @@ void VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
                           (unsigned long long)bytes);
                 return;
             }
-            size_t src_rows = pitch ? px.size() / pitch / ld : 0;
+            size_t src_rows = pitch ? lv.size() / pitch / ld : 0;
             for (uint32_t z = 0; z < ld; z++)
                 for (uint32_t y = 0; y < rows; y++) {
                     uint8_t* dst = cpu + (size_t(z) * rows + y) * row_bytes;
-                    if (y < src_rows) std::memcpy(dst, &px[(size_t(z) * src_rows + y) * pitch], std::min(pitch, row_bytes));
+                    if (y < src_rows) std::memcpy(dst, &lv[(size_t(z) * src_rows + y) * pitch], std::min(pitch, row_bytes));
                     else std::memset(dst, 0, row_bytes);
                 }
             VkBufferImageCopy c{};
@@ -2661,9 +2706,21 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     // detail they had on a TV (2D pictures, render targets and the shadow maps keep theirs)
     const float softer = app::Get().console_textures && lines > 480.0f && !two_d ? std::log2(lines / 480.0f) : 0.0f;
     vkreuse::SetKey set_key;
+    // generated mip levels are for the world: a 2D draw (the game's own test, or any pretransformed draw) reads level 0 alone, as
+    // it did before, whatever the render resolution makes of the picture's size (a HUD at 50% would otherwise read level 1)
+    const bool flat = two_d || a.pretransformed;
     for (int i = 0; i < 4; i++) {
         VkImageView view = sb[i].view;
         VkImageLayout layout = sb[i].layout;
+        if (view && sb[i].view0) {
+            if (flat) {
+                view = sb[i].view0;
+                mips_.flat++;
+            } else {
+                mips_.full++;
+                mips_.full_filtered += s.tss[size_t(i)][kTssMipFilter] != 0;
+            }
+        }
         if (!view) {
             const Image& dm = info[i].shadow ? dummy_[3] : info[i].kind == kTexCube ? dummy_[1]
                                                          : info[i].kind == kTex3D   ? dummy_[2]
@@ -3842,6 +3899,7 @@ bool VkBackend::PresentFrame(const Surface& front) {
         return false;
     }
     presents_++;
+    LogMipStats("vulkan", mips_, presents_);
     if (static bool was_movie = false; was_movie != g_movie) {
         was_movie = g_movie;
         LOGR("vulkan: a movie %s", was_movie ? "started" : "ended");
