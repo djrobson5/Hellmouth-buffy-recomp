@@ -15,7 +15,8 @@
 # tools/check_surround.sh (the 5.1 pan gains, no build of the game needed), tools/check_vk_reuse.sh (the Vulkan renderer's reuse
 # of the draw before: its decisions over made up draws and events, and that every function of vk.cpp that records a command says so)
 # tools/check_mips.sh (the generated mip chains: sizes, alpha coverage, which textures qualify, the cost) and tools/check_ao.sh (the ambient
-# occlusion shaders compiled to SPIR-V as the Vulkan renderer compiles them, and validated; needs glslang and spirv-tools from Homebrew).
+# occlusion shaders compiled to SPIR-V as the Vulkan renderer compiles them, and validated; needs glslang and spirv-tools from Homebrew)
+# and tools/check_key_edit.sh (the rules for changing a key from the in-game menu: moving, adding, removing, the refused hotkeys, the reset).
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
 # recomplauncher.json check and both audits), sim_first_start.sh.
 # Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app),
@@ -78,6 +79,7 @@ counted surround "$LOGS/check-surround.log" 'bash tools/check_surround.sh'
 counted "vk reuse" "$LOGS/check-vk-reuse.log" 'bash tools/check_vk_reuse.sh'
 counted mips "$LOGS/check-mips.log" 'bash tools/check_mips.sh'
 counted "ao shaders" "$LOGS/check-ao.log" 'bash tools/check_ao.sh'
+counted "key edit" "$LOGS/check-key-edit.log" 'bash tools/check_key_edit.sh'
 
 if [ "$WIN" = 1 ]; then
     run "win build" "$LOGS/win-build.log" \

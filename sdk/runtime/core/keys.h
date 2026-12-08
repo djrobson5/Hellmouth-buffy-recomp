@@ -38,8 +38,8 @@ constexpr const char* kDefaults[kCount] = {
     "Esc", "Grave", "F5", "",
     "Up", "Down", "Left", "Right"};
 
-// the key names the settings take, and the Windows virtual-key code of each. The ports' own hotkeys ([ ] \ F10)
-// are left out.
+// the key names the settings take, and the Windows virtual-key code of each. The ports' own hotkeys [ ] \ F10 are left out; F6,
+// F7, F8 and the apostrophe are in (a settings file may bind them), but the in-game menu refuses them (key_edit.h kHotkeys).
 struct Key {
     const char* name;
     uint8_t vk;
