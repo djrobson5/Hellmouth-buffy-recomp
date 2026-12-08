@@ -40,6 +40,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "gpu/ao.h"
 #include "gpu/backend.h"
 #include "gpu/common.h"
 #include "gpu/mips.h"
@@ -194,6 +195,8 @@ public:
     void ResetResources() override;
     bool SupportsReset() const override { return true; }
     void SetGamma(const uint8_t* ramp) override;
+    // ambient occlusion over the finished scene (gpu/ao.h)
+    void SceneDone(const State& s, const SceneProjection& p) override;
     // queries, fences and busy checks: the Backend defaults (none counted, so every test reads as visible; never behind)
 
 private:
@@ -275,15 +278,23 @@ private:
         VkExtent2D size;     // the target's
         int32_t x, y, w, h;  // where the picture goes in it
     };
-    VkPipeline PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt);
+    // multiply: the colour blended as dst * src (ambient occlusion's grey); the same shader serves with and without
+    VkPipeline PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply = false);
     bool PassImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h);
+    // depth_in: the inputs (bit i for t_i) that are the depth buffer's depth view, read in its read only layout
     bool RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constants, uint32_t bytes, const VkImageView (&in)[3],
-                 const PassArea& area, VkAttachmentLoadOp load);
+                 const PassArea& area, VkAttachmentLoadOp load, uint32_t depth_in = 0);
     bool DrawPicture(VkCommandBuffer cb, Target& front, uint32_t index, const PassArea& area, float sharpen, bool smaa);
     bool SmaaTables();
     const Image* Smaa(VkCommandBuffer cb, VkImageView src, uint32_t w, uint32_t h);
     Image shown_;  // the frame averaged down to the size it is shown
     Image smaa_area_, smaa_search_, smaa_edges_, smaa_weights_, smaa_out_;
+    // ambient occlusion (SceneDone): the occlusion and its blur, at the scene's size; the frame it last ran in (once a frame), what
+    // it was asked for (XBE_AO=1 and XBE_AO_STRENGTH in this step; XBE_AO_DEBUG=1 the term alone, 2 as applied)
+    Image ao_a_, ao_b_;
+    uint64_t ao_frame_ = ~0ull;
+    bool ao_failed_ = false;
+    bool AoWanted() const;
     bool smaa_failed_ = false;
     float point_max_ = 1.0f;  // the largest point the device draws
     VkSampler point_sampler_ = VK_NULL_HANDLE;  // point and clamped: the lookup and SMAA's point reads
@@ -934,7 +945,7 @@ void VkBackend::Destroy() {
         textures_.clear();
         for (auto& [key, im] : pack_cache_) DestroyImage(im);
         pack_cache_.clear();
-        for (Image* im : {&shown_, &smaa_area_, &smaa_search_, &smaa_edges_, &smaa_weights_, &smaa_out_}) DestroyImage(*im);
+        for (Image* im : {&shown_, &smaa_area_, &smaa_search_, &smaa_edges_, &smaa_weights_, &smaa_out_, &ao_a_, &ao_b_}) DestroyImage(*im);
         if (point_sampler_) vkDestroySampler(device_, point_sampler_, nullptr);
         point_sampler_ = VK_NULL_HANDLE;
         for (Image& im : dummy_) DestroyImage(im);
@@ -3381,8 +3392,8 @@ void VkBackend::UploadGammaRamp() {
 
 // a full-screen pass's pipeline for one output format: null if it can't be made, and the caller goes without it. id: a
 // number for this shader, for the module cache.
-VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt) {
-    uint64_t key = 0xC1EA510000000000ull | uint64_t(id) << 32 | uint64_t(fmt);
+VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply) {
+    uint64_t key = 0xC1EA510000000000ull | uint64_t(multiply) << 48 | uint64_t(id) << 32 | uint64_t(fmt);
     auto it = pipelines_.find(key);
     if (it != pipelines_.end()) return it->second;
     VkPipeline made = VK_NULL_HANDLE;
@@ -3404,6 +3415,16 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineColorBlendAttachmentState cb{};
         cb.colorWriteMask = 0xF;
+        if (multiply) {  // colour: dst * src; alpha left as it is, and not written
+            cb.blendEnable = VK_TRUE;
+            cb.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cb.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR;
+            cb.colorBlendOp = VK_BLEND_OP_ADD;
+            cb.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cb.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cb.alphaBlendOp = VK_BLEND_OP_ADD;
+            cb.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+        }
         VkPipelineColorBlendStateCreateInfo bs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         bs.attachmentCount = 1;
         bs.pAttachments = &cb;
@@ -3452,7 +3473,7 @@ bool VkBackend::PassImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h) {
 // the target, already an attachment. The pass shaders are written for Direct3D's clip space: a negative height stands them
 // up with uv 0,0 on the first row, as on Direct3D.
 bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constants, uint32_t bytes,
-                        const VkImageView (&in)[3], const PassArea& area, VkAttachmentLoadOp load) {
+                        const VkImageView (&in)[3], const PassArea& area, VkAttachmentLoadOp load, uint32_t depth_in) {
     Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     VkDeviceSize off;
     uint8_t* cpu;
@@ -3477,7 +3498,9 @@ bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constan
     wr[0].pBufferInfo = &buf;
     for (uint32_t i = 0; i < 3; i++) {
         img[i] = {VK_NULL_HANDLE, in[i] ? in[i] : dummy_[0].view,
-                  in[i] ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : dummy_[0].layout};
+                  !in[i]                   ? dummy_[0].layout
+                  : (depth_in >> i) & 1u ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         wr[1 + i].dstBinding = 8 + i;  // t0..t2
         wr[1 + i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         wr[1 + i].pImageInfo = &img[i];
@@ -3578,6 +3601,97 @@ const VkBackend::Image* VkBackend::Smaa(VkCommandBuffer cb, VkImageView src, uin
     const VkImageView in3[3] = {src, smaa_weights_.view, VK_NULL_HANDLE};
     if (!pass(smaa_edges_, edges, in1) || !pass(smaa_weights_, weights, in2) || !pass(smaa_out_, blend, in3)) return nullptr;
     return &smaa_out_;
+}
+
+// Ambient occlusion (gpu/ao.h). In this step the testing switch: XBE_AO=1 turns it on, XBE_AO_STRENGTH (0 to 100, 40 by default) is how
+// strongly, XBE_AO_DEBUG=1 shows the occlusion alone at full strength in place of the picture, 2 as it would be applied.
+bool VkBackend::AoWanted() const {
+    static const bool on = [] {
+        const char* e = std::getenv("XBE_AO");
+        return e && e[0] == '1';
+    }();
+    return on;
+}
+
+// The game says its main 3D scene is drawn (src/game/scene.cpp): the depth buffer holds the scene, the colour target the picture
+// before the letterbox and the HUD. Three passes on the depth: the occlusion, its blur along x, its blur along y multiplied into the
+// colour target. Nothing is recorded when it is off. The next draw begins the target's rendering again (BeginRendering), so the
+// scene goes on as if nothing came between. Transparent passes inside the scene (particles, glass) are drawn before this and are
+// darkened like the rest: they write no depth, so the pass sees the surface behind them.
+void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
+    if (!AoWanted() || ao_failed_ || lost_ || !device_ || ao_frame_ == presents_) return;
+    if (!dynamic_rendering_ || !vkCmdBeginRenderingKHR) return;
+    Target* rt = FindTarget(s.rt, false);
+    Target* ds = FindTarget(s.zs, true);
+    if (!rt || !ds || !ds->sample_view || rt->w != ds->w || rt->h != ds->h) {
+        LOG_FIRST(2, "vulkan: ambient occlusion: no colour and depth target of one size at the end of the scene");
+        return;
+    }
+    // the passes read the depth buffer as the whole picture (pixel to ndc): a scene drawn in part of it is left alone
+    if (s.viewport.x != 0 || s.viewport.y != 0 || s.viewport.w != rt->gw || s.viewport.h != rt->gh || !(p.m11 > 0) || !(p.m22 > 0) || !(p.z_near > 0)) {
+        LOG_FIRST(2, "vulkan: ambient occlusion: the scene's viewport is not the whole target (%u,%u %ux%u), left alone", s.viewport.x, s.viewport.y,
+                  s.viewport.w, s.viewport.h);
+        return;
+    }
+    static const int debug = [] {
+        const char* e = std::getenv("XBE_AO_DEBUG");
+        return e ? std::clamp(std::atoi(e), 0, 2) : 0;
+    }();
+    static const float strength = [] {
+        const char* e = std::getenv("XBE_AO_STRENGTH");
+        return std::clamp(e ? float(std::atof(e)) : 40.0f, 0.0f, 100.0f) / 100.0f;
+    }();
+    if (strength <= 0.0f && !debug) return;
+    VkPipeline occ = PassPipeline(ao::kHlsl, 4, "aomain", VK_FORMAT_R8_UNORM);
+    VkPipeline blur = PassPipeline(ao::kHlsl, 5, "blurmain", VK_FORMAT_R8_UNORM);
+    VkPipeline apply = PassPipeline(ao::kHlsl, 6, "applymain", kColorFormat, !debug);
+    if (!occ || !blur || !apply) {
+        ao_failed_ = true;
+        LOGR("vulkan: ambient occlusion's shaders could not be made; it stays off");
+        return;
+    }
+    const uint32_t w = rt->w, h = rt->h;
+    if (!PassImage(ao_a_, VK_FORMAT_R8_UNORM, w, h) || !PassImage(ao_b_, VK_FORMAT_R8_UNORM, w, h)) {
+        LOG_FIRST(2, "vulkan: ambient occlusion's images could not be made at %ux%u", w, h);
+        return;
+    }
+    VkCommandBuffer cb = Cmd();
+    if (!cb) return;
+    ao_frame_ = presents_;
+    Recorded();
+    EndRendering();
+    LOG_FIRST(1, "vulkan: ambient occlusion on at %ux%u, radius %g units, strength %g%s", w, h, ao::kRadius, strength * 100.0f,
+              debug ? ", showing the term alone" : "");
+    // the depth read as a texture, and the colour target ordered after the scene's last writes (a barrier each way: attachment to
+    // attachment with no layout change would be none)
+    ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    const float fw = float(w), fh = float(h);
+    auto constants = [&](float dx, float dy, float* c) {
+        const float v[16] = {p.m11, p.m22, p.m31, p.m32,  p.m33, p.m43, fw, fh,
+                             ao::kRadius, strength, float(debug), ao::kFadeStart,  dx, dy, ao::kMaxDarken, 0};
+        std::memcpy(c, v, sizeof(v));
+    };
+    float c[16];
+    auto pass = [&](VkPipeline pipe, Image* out, Target* into, const VkImageView (&in)[3], VkAttachmentLoadOp load) {
+        if (out) ToLayout(out->image, false, out->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        const VkImageView view = out ? out->view : into->view;
+        const bool ok = RunPass(cb, pipe, c, sizeof(c), in, {view, {w, h}, 0, 0, int32_t(w), int32_t(h)}, load, 1);
+        if (out) ToLayout(out->image, false, out->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return ok;
+    };
+    const VkImageView depth_only[3] = {ds->sample_view, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    const VkImageView over_a[3] = {ds->sample_view, ao_a_.view, VK_NULL_HANDLE};
+    const VkImageView over_b[3] = {ds->sample_view, ao_b_.view, VK_NULL_HANDLE};
+    constants(0, 0, c);
+    bool ok = pass(occ, &ao_a_, nullptr, depth_only, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    constants(1, 0, c);
+    ok = ok && pass(blur, &ao_b_, nullptr, over_a, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    constants(0, 1, c);
+    ok = ok && pass(apply, nullptr, rt, over_b, VK_ATTACHMENT_LOAD_OP_LOAD);
+    if (!ok) LOG_FIRST(2, "vulkan: ambient occlusion's passes could not be recorded (the upload ring or a set pool is full)");
+    rt->drawn = true;
 }
 
 // the kBlitHlsl constants: uvrect, opts (gamma, alpha, taps, multiply), sharp (strength, texel), hdr, look, look2, shade, light
