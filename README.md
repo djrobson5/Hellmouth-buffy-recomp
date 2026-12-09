@@ -498,6 +498,11 @@ The menu's picture settings:
   game's units, a fifth of Buffy's height), so it adds depth and does not shade whole rooms. **Contact shading strength** (0 to
   100, 50 by default) is how dark it is at its darkest. The sky and far scenery are left alone, and the menus, the HUD and movies
   are not touched. `'` turns it off and on to compare. It takes effect at once, screenshots included.
+- **Longer shadow distance** (off by default; both renderers) draws the shadows of characters other than Buffy up to about 25 metres
+  (1000 of the game's units) from the camera. The game draws them only within about 9 metres (350 units), so an enemy
+  gets its shadow as you come close. It takes effect within a moment (the game works out each character's light in turn, so a shadow
+  can take a few frames to appear), and each character it adds costs a little more drawing: four volumes and one more pass of the
+  game's shadow code.
 - **Original texture softness** draws the 3D textures at the detail the Xbox showed at 480 lines, and leaves 2D alone.
 - **Fill in missing mipmaps** is on by default. Many ground and wall textures, mostly the 256 by 256 ones, have no smaller copies
   for distance, so far ground shimmers and crawls as you move. This makes the copies when the texture loads. It leaves the menus, the

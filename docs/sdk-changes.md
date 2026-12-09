@@ -313,3 +313,13 @@ What this port changed:
   objects (not the pause screen, the dialogue and TIP windows or the letterbox, which are drawn by the same loop), measures each object's draws as the
   game thread makes them, and from the next frame sets `State::screen_hud` to left, right or centred around that object's draws, which
   `g_screen_space_place` and the HUD item's viewport follow.
+- **`[graphics] far_shadows`** (off by default; `app.h`, `settings_list.cpp` after `ao_strength`, and in both `kLive` lists of `overlay.cpp`). The SDK only stores
+  it; the game acts on it. Buffy (`src/game/shadows.cpp`) hooks `TLoadBalancer::Should_DrawShadows` (`0x1EE3A0`), which the game asks once for each character
+  in `ICharacter::Tick` and which says yes for the player's balancer or when the distance in the balancer (`+0x20`, the nearer of the camera and the
+  player) is within `350.0`. That constant (`0x663CFC`) is read at 19 places, so the function is hooked and not the constant. With the setting on, the
+  answer is yes up to 1000 units. Everything after that is the game's own: the shadow volumes and the fade quad are drawn as for a near character, so
+  it works with either renderer. Checked headless in Highschool 1: in windows of 120 frames with 200 to 270 caster frames
+  between 350 and 1000 units from the camera, `Should_DrawShadows` said no to all but 1 with the setting off (no volume draws for them) and yes to
+  all with it on; each caster the game then found a light for (`TShadowInfo::GetShadowPoint` true: 99 per cent once the level had run a few seconds,
+  fewer in its first seconds, while the game queues each one's light) drew its four volume draws and was part of a fade. The light and line of sight
+  checks of `GetShadowPoint` do not stop a far caster in a way they do not stop a near one.

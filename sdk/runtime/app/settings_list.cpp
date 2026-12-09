@@ -138,6 +138,11 @@ std::vector<cfg::Desc> SettingsList() {
          &s.ambient_occlusion},
         {"graphics", "ao_strength", Type::Int, "Contact shading strength",
          "How dark the shading is at its darkest. 0 shows no shading.", nullptr, &s.ao_strength, nullptr, 0, 100},
+        {"graphics", "far_shadows", Type::Bool, "Longer shadow distance",
+         "The game draws the shadows of characters other than Buffy only within about 9 metres (350 units) of the camera, so an enemy "
+         "gets its shadow when it is close. On draws them out to about 25 metres (1000 units). Off is the game's own distance. It takes "
+         "effect within a moment, with either renderer.",
+         &s.far_shadows},
         {"graphics", "brightness", Type::Float, "Brightness",
          "1.00 is the game's own picture. Higher lifts dark scenes and caves without washing out white.", nullptr,
          nullptr, nullptr, 50, 200, {}, nullptr, &s.brightness},
