@@ -1198,7 +1198,15 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
                             r[i * 4 + j] = x[i * 4] * y[j] + x[i * 4 + 1] * y[4 + j] + x[i * 4 + 2] * y[8 + j] + x[i * 4 + 3] * y[12 + j];
                 };
                 float wv[16], wvp[16], cp[4];
-                mul(s.transforms[256].data(), s.transforms[2].data(), wv);
+                // an all-zero world or view means nothing a draw could use (the game never sets a world for its stencil shadow volumes): the
+                // identity, as gpu/common.cpp does
+                static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+                auto usable = [](const float* m) {
+                    for (int i = 0; i < 16; i++)
+                        if (m[i] != 0.0f) return m;
+                    return kIdentity;
+                };
+                mul(usable(s.transforms[256].data()), usable(s.transforms[2].data()), wv);
                 mul(wv, s.transforms[3].data(), wvp);
                 for (int j = 0; j < 4; j++) cp[j] = q[0] * wvp[j] + q[1] * wvp[4 + j] + q[2] * wvp[8 + j] + wvp[12 + j];
                 float w = MagClamp(cp[3]);
