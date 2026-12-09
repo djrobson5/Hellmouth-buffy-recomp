@@ -323,3 +323,25 @@ What this port changed:
   all with it on; each caster the game then found a light for (`TShadowInfo::GetShadowPoint` true: 99 per cent once the level had run a few seconds,
   fewer in its first seconds, while the game queues each one's light) drew its four volume draws and was part of a fade. The light and line of sight
   checks of `GetShadowPoint` do not stop a far caster in a way they do not stop a near one.
+- **`[graphics] soft_shadows`** (off by default, Vulkan only; `app.h`, `settings_list.cpp`, both `kLive` lists). A game hook (`src/game/shadows.cpp`) on
+  `TIF_EngineAPI_Implement::Context_ShadowFade` (`0x1A410`, `bool enable, float alpha`), which draws the game's shadow fade: once for each group of
+  casters of one strength (usually once a frame), a 2D black quad over the whole 640 x 480 frame at an alpha of `ftol(alpha * 255)` (89 for the
+  usual 0.35), blended source alpha over, where the stencil buffer is not 0 (the stencil test "0 less than the stencil", and its pass
+  operation replaces the stencil with 0, so the quad also clears what it reads); the casters' volume draws before it add to the stencil (z pass,
+  increment and decrement with wrap, so a value can be more than 1 or 255). Nothing else in the game uses the stencil. The hook sends a new
+  backend call, `Backend::ShadowFade(State, alpha, SceneProjection)`, before the original runs (alpha 1 to 255, the camera of `mCamera2Screen`)
+  and again with alpha 0 when it returns (`d3d::ShadowFade`, in order with the draws like `SceneDone`: `Op::Fade` in `render_thread.cpp`), only
+  with the setting on. The default is a no-op (Direct3D 12 ignores it); the null backend counts the fades and the draws inside them that are the quad
+  (`shadow::IsFadeQuad`, the test the Vulkan backend uses to know the quad by its draw state: four vertices, stencil `LESS` with reference 0 and
+  pass operation `REPLACE`, blend source alpha over) and logs a `shadow:` line a second. The Vulkan backend (`VkBackend::SoftShadowFade`, called
+  at the top of `Draw`) leaves the quad undrawn and records three full-screen passes (`gpu/shadow.h`): a mask (R8, 1 where the stencil test
+  `NOT_EQUAL 0` passes, with the depth buffer attached as a draw does, depth test off, and the stencil operation `REPLACE 0`, so the stencil
+  ends as the quad leaves it); the mask blurred along x, weighted by depth (read as a texture, through the projection's `z = m43 / (d - m33)`,
+  as contact shading does) so that it does not cross the edge of what the shadow falls on; and the mask blurred along y and multiplied into
+  the colour target as `1 - alpha * mask`, which is `dst * (1 - alpha)` inside, as the quad's blend is. The stencil is only tested, not read as a
+  texture (sampling the stencil aspect through MoltenVK is not relied on). The blur's reach is `shadow::kEdgeWidth` pixels of a 480 line
+  picture each side, scaled with the target's height. Each fade does it in order (a frame has one for each group of casters of one strength: up to three were counted in Highschool 1, and each
+  costs the end of the scene's pass and three full-screen passes), and the quad is drawn as the game asks when the viewport is not the whole target
+  with a depth range of 0 to 1, no projection came, the passes' shaders or images cannot be made, or the mask pass cannot be recorded (the
+  upload ring or a descriptor pool is full: nothing has been changed by then). If a later pass cannot be recorded, that fade's shadow is lost
+  for the frame (the stencil is already back to 0). `tools/check_shadow.sh` compiles the shaders to SPIR-V and validates them.

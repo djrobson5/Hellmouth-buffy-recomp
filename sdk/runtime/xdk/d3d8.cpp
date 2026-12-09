@@ -403,6 +403,10 @@ void SceneDone(const gpu::SceneProjection& p) {
     DeviceLock lock;  // the draws the title pushed itself come before the mark
     if (g_backend) g_backend->SceneDone(g_state, p);
 }
+void ShadowFade(uint32_t alpha, const gpu::SceneProjection& p) {
+    DeviceLock lock;  // the draws the title pushed itself come before the mark
+    if (g_backend) g_backend->ShadowFade(g_state, alpha, p);
+}
 void SetScreenHud(uint32_t mode) {
     DeviceLock lock;
     if (g_state.screen_hud == mode) return;

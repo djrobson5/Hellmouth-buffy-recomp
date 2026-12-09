@@ -46,6 +46,7 @@
 #include "gpu/mips.h"
 #include "gpu/perf.h"
 #include "gpu/shaders.h"
+#include "gpu/shadow.h"
 #include "gpu/spirv.h"
 #include "gpu/vertex.h"
 #include "gpu/vk_reuse.h"
@@ -197,6 +198,8 @@ public:
     void SetGamma(const uint8_t* ramp) override;
     // ambient occlusion over the finished scene (gpu/ao.h)
     void SceneDone(const State& s, const SceneProjection& p) override;
+    // the game's shadow fade quad is about to be drawn (alpha) or has been (0): soft shadow edges (gpu/shadow.h)
+    void ShadowFade(const State& s, uint32_t alpha, const SceneProjection& p) override;
     // queries, fences and busy checks: the Backend defaults (none counted, so every test reads as visible; never behind)
 
 private:
@@ -279,11 +282,13 @@ private:
         int32_t x, y, w, h;  // where the picture goes in it
     };
     // multiply: the colour blended as dst * src (ambient occlusion's grey); the same shader serves with and without
-    VkPipeline PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply = false);
+    // stencil_mask: the pass is drawn with the depth buffer's stencil attached, where it is not 0 (the stencil set to 0 there)
+    VkPipeline PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply = false, bool stencil_mask = false);
     bool PassImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h);
-    // depth_in: the inputs (bit i for t_i) that are the depth buffer's depth view, read in its read only layout
+    // depth_in: the inputs (bit i for t_i) that are the depth buffer's depth view, read in its read only layout. stencil: the depth buffer's
+    // view (depth and stencil, in its attachment layout) to draw with, for a pipeline made with stencil_mask
     bool RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constants, uint32_t bytes, const VkImageView (&in)[3],
-                 const PassArea& area, VkAttachmentLoadOp load, uint32_t depth_in = 0);
+                 const PassArea& area, VkAttachmentLoadOp load, uint32_t depth_in = 0, VkImageView stencil = VK_NULL_HANDLE);
     bool DrawPicture(VkCommandBuffer cb, Target& front, uint32_t index, const PassArea& area, float sharpen, bool smaa);
     bool SmaaTables();
     const Image* Smaa(VkCommandBuffer cb, VkImageView src, uint32_t w, uint32_t h);
@@ -295,6 +300,13 @@ private:
     uint64_t ao_frame_ = ~0ull;
     bool ao_failed_ = false;
     bool AoWanted() const;
+    // soft shadow edges (ShadowFade, SoftShadowFade): the shadow's mask and its blur, at the scene's size; the fade the game has begun
+    // (its alpha, 1 to 255, and the camera; 0 when none is), and whether the passes failed to be made
+    Image soft_a_, soft_b_;
+    uint32_t fade_alpha_ = 0;
+    SceneProjection fade_proj_;
+    bool soft_failed_ = false;
+    bool SoftShadowFade(const State& s, uint32_t count);
     bool smaa_failed_ = false;
     float point_max_ = 1.0f;  // the largest point the device draws
     VkSampler point_sampler_ = VK_NULL_HANDLE;  // point and clamped: the lookup and SMAA's point reads
@@ -945,7 +957,7 @@ void VkBackend::Destroy() {
         textures_.clear();
         for (auto& [key, im] : pack_cache_) DestroyImage(im);
         pack_cache_.clear();
-        for (Image* im : {&shown_, &smaa_area_, &smaa_search_, &smaa_edges_, &smaa_weights_, &smaa_out_, &ao_a_, &ao_b_}) DestroyImage(*im);
+        for (Image* im : {&shown_, &smaa_area_, &smaa_search_, &smaa_edges_, &smaa_weights_, &smaa_out_, &ao_a_, &ao_b_, &soft_a_, &soft_b_}) DestroyImage(*im);
         if (point_sampler_) vkDestroySampler(device_, point_sampler_, nullptr);
         point_sampler_ = VK_NULL_HANDLE;
         for (Image& im : dummy_) DestroyImage(im);
@@ -2383,6 +2395,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     // target): then what was remembered is not that draw's
     if (!draw_done_) rep_.Forget();
     draw_done_ = false;
+    // the game's shadow fade quad, in place of which soft shadow edges draw its own passes (the draw is left unmade: draw_done_ stays false)
+    if (fade_alpha_ && SoftShadowFade(s, count)) return;
     TopScope perf_draw{g_perf.draw, g_draw_timing};
     PartTimer part;
     DrawGap perf_gap{part};
@@ -3392,8 +3406,9 @@ void VkBackend::UploadGammaRamp() {
 
 // a full-screen pass's pipeline for one output format: null if it can't be made, and the caller goes without it. id: a
 // number for this shader, for the module cache.
-VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply) {
-    uint64_t key = 0xC1EA510000000000ull | uint64_t(multiply) << 48 | uint64_t(id) << 32 | uint64_t(fmt);
+VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply, bool stencil_mask) {
+    // the flags sit in bits 30 and 31 of the format's place: every VkFormat is below 2^30 (the extensions' start at 1,000,000,000)
+    uint64_t key = 0xC1EA510000000000ull | uint64_t(id) << 32 | uint64_t(stencil_mask) << 31 | uint64_t(multiply) << 30 | uint64_t(fmt);
     auto it = pipelines_.find(key);
     if (it != pipelines_.end()) return it->second;
     VkPipeline made = VK_NULL_HANDLE;
@@ -3428,6 +3443,11 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         VkPipelineColorBlendStateCreateInfo bs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         bs.attachmentCount = 1;
         bs.pAttachments = &cb;
+        // stencil_mask: no depth test or write, and the stencil test passes where the stencil is not 0, setting it to 0 there (the game's
+        // own fade quad does the same: its test is "0 less than the stencil" and its pass operation replaces with 0)
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.stencilTestEnable = stencil_mask;
+        ds.front = ds.back = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_NOT_EQUAL, 0xFF, 0xFF, 0};
         VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         dy.dynamicStateCount = 2;
@@ -3435,6 +3455,7 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         VkPipelineRenderingCreateInfoKHR ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
         ri.colorAttachmentCount = 1;
         ri.pColorAttachmentFormats = &fmt;
+        if (stencil_mask) ri.depthAttachmentFormat = ri.stencilAttachmentFormat = depth_fmt_;
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         pi.pNext = &ri;
         pi.stageCount = 2;
@@ -3444,6 +3465,7 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         pi.pViewportState = &vp;
         pi.pRasterizationState = &rs;
         pi.pMultisampleState = &ms;
+        pi.pDepthStencilState = stencil_mask ? &ds : nullptr;
         pi.pColorBlendState = &bs;
         pi.pDynamicState = &dy;
         pi.layout = pipe_layout_;
@@ -3473,7 +3495,7 @@ bool VkBackend::PassImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h) {
 // the target, already an attachment. The pass shaders are written for Direct3D's clip space: a negative height stands them
 // up with uv 0,0 on the first row, as on Direct3D.
 bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constants, uint32_t bytes,
-                        const VkImageView (&in)[3], const PassArea& area, VkAttachmentLoadOp load, uint32_t depth_in) {
+                        const VkImageView (&in)[3], const PassArea& area, VkAttachmentLoadOp load, uint32_t depth_in, VkImageView stencil) {
     Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     VkDeviceSize off;
     uint8_t* cpu;
@@ -3519,11 +3541,19 @@ bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constan
     ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     ca.loadOp = load;
     ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    // the depth buffer's depth and stencil attached as a draw does (kept as they are: nothing here tests or writes the depth)
+    VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+    da.imageView = stencil;
+    da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
     ri.renderArea = {{0, 0}, area.size};
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
+    ri.pDepthAttachment = stencil ? &da : nullptr;
+    ri.pStencilAttachment = stencil ? &da : nullptr;
     vkCmdBeginRenderingKHR(cb, &ri);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &set, 0, nullptr);
@@ -3685,6 +3715,103 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     ok = ok && pass(apply, nullptr, rt, over_b, VK_ATTACHMENT_LOAD_OP_LOAD);
     if (!ok) LOG_FIRST(2, "vulkan: ambient occlusion's passes could not be recorded (the upload ring or a set pool is full)");
     rt->drawn = true;
+}
+
+// Soft shadow edges (gpu/shadow.h), "Soft shadow edges" in the menu: [graphics] soft_shadows. The game's hook (src/game/shadows.cpp) says,
+// in order with the draws, when it begins its shadow fade (Context_ShadowFade: the black quad over where the stencil buffer holds the
+// shadow volumes) with the quad's alpha and the camera's projection, and when it is done. While that is so, the quad's draw is not made:
+// SoftShadowFade (called from Draw) takes its place with three passes, and the quad is drawn as the game asked when anything is not as
+// the passes need it (no soft shadows asked for, the viewport or the depth range not the whole target, a state that is not the quad's).
+void VkBackend::ShadowFade(const State&, uint32_t alpha, const SceneProjection& p) {
+    fade_alpha_ = app::Get().soft_shadows ? alpha : 0;
+    fade_proj_ = p;
+}
+
+// True when the quad's draw was taken by the passes: the picture is darkened where the stencil is not 0 by the blurred mask, and the
+// stencil is back to 0, as the quad leaves it. False leaves the draw to be made as the game asked.
+bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
+    if (soft_failed_ || lost_ || !device_ || !dynamic_rendering_ || !vkCmdBeginRenderingKHR) return false;
+    // the game's quad (shadow::IsFadeQuad); anything else drawn while the fade is on goes as the game asked
+    if (!shadow::IsFadeQuad(s, count)) return false;
+    const SceneProjection& p = fade_proj_;
+    Target* rt = FindTarget(s.rt, false);
+    Target* ds = FindTarget(s.zs, true);
+    if (!rt || !ds || !ds->sample_view || rt->w != ds->w || rt->h != ds->h) {
+        LOG_FIRST(2, "vulkan: soft shadow edges: no colour and depth target of one size at the shadow fade");
+        return false;
+    }
+    // the passes read the depth buffer as the whole picture and its values as the projection's z / w (0 to 1), as contact shading does
+    if (s.viewport.min_z != 0.0f || s.viewport.max_z != 1.0f || s.viewport.x != 0 || s.viewport.y != 0 || s.viewport.w != rt->gw || s.viewport.h != rt->gh || s.scissor_count || !(p.m11 > 0) ||
+        !(p.m22 > 0) || !(p.z_near > 0) || !(p.m33 > 1.0f) || !(p.m43 < 0)) {
+        LOG_FIRST(2, "vulkan: soft shadow edges: the fade's viewport is not the whole target and depth range (%u,%u %ux%u, z %g..%g), it has a scissor, or no projection: left hard",
+                  s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h, s.viewport.min_z, s.viewport.max_z);
+        return false;
+    }
+    VkPipeline mask = PassPipeline(shadow::kHlsl, 7, "maskmain", VK_FORMAT_R8_UNORM, false, true);
+    VkPipeline blur = PassPipeline(shadow::kHlsl, 8, "blurmain", VK_FORMAT_R8_UNORM);
+    VkPipeline apply = PassPipeline(shadow::kHlsl, 9, "applymain", kColorFormat, true);
+    if (!mask || !blur || !apply) {
+        soft_failed_ = true;
+        LOGR("vulkan: soft shadow edges' shaders could not be made; the shadows stay hard");
+        return false;
+    }
+    const uint32_t w = rt->w, h = rt->h;
+    if (!PassImage(soft_a_, VK_FORMAT_R8_UNORM, w, h) || !PassImage(soft_b_, VK_FORMAT_R8_UNORM, w, h)) {
+        LOG_FIRST(2, "vulkan: soft shadow edges' images could not be made at %ux%u", w, h);
+        return false;
+    }
+    VkCommandBuffer cb = Cmd();
+    if (!cb) return false;
+    const shadow::Blur b = shadow::BlurFor(h);
+    const float alpha = float(fade_alpha_) / 255.0f;
+    fade_alpha_ = 0;  // the quad is taken: any other draw before the game's end is its own
+    Recorded();
+    EndRendering();
+    LOG_FIRST(1, "vulkan: soft shadow edges on at %ux%u: the blur reaches %g pixels (%d taps of %g) each side, the shadow's alpha %.3f", w, h, b.reach, b.taps, b.step,
+              alpha);
+    // the stencil the volumes left, ordered after their writes, and the colour target after the scene's (a barrier each way: attachment to
+    // attachment with no layout change would be none)
+    ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    auto constants = [&](float dx, float dy, float* c) {
+        const float v[12] = {p.m33, p.m43, float(w), float(h), alpha, b.reach, b.step, float(b.taps), dx, dy, shadow::kDepthRelative, shadow::kDepthAbsolute};
+        std::memcpy(c, v, sizeof(v));
+    };
+    float c[12];
+    const PassArea whole_a{soft_a_.view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
+    const PassArea whole_b{soft_b_.view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
+    const PassArea whole_rt{rt->view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
+    const VkImageView none[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    const VkImageView over_a[3] = {ds->sample_view, soft_a_.view, VK_NULL_HANDLE};
+    const VkImageView over_b[3] = {ds->sample_view, soft_b_.view, VK_NULL_HANDLE};
+    // 1: the mask, where the stencil is not 0 (and the stencil set back to 0 there)
+    ToLayout(soft_a_.image, false, soft_a_.layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    constants(0, 0, c);
+    const bool masked = RunPass(cb, mask, c, sizeof(c), none, whole_a, VK_ATTACHMENT_LOAD_OP_CLEAR, 0, ds->view);
+    ToLayout(soft_a_.image, false, soft_a_.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!masked) {  // nothing was drawn and the stencil is as the volumes left it: the game's quad is drawn after all
+        LOG_FIRST(2, "vulkan: soft shadow edges' mask could not be recorded (the upload ring or a set pool is full): the shadow's quad is drawn as the game asked");
+        return false;
+    }
+    bool ok = true;
+    // 2: along x, with the depth read as a texture
+    ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ToLayout(soft_b_.image, false, soft_b_.layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    constants(1, 0, c);
+    ok = ok && RunPass(cb, blur, c, sizeof(c), over_a, whole_b, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1);
+    ToLayout(soft_b_.image, false, soft_b_.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // 3: along y, multiplied into the picture as 1 - alpha * mask
+    constants(0, 1, c);
+    ok = ok && RunPass(cb, apply, c, sizeof(c), over_b, whole_rt, VK_ATTACHMENT_LOAD_OP_LOAD, 1);
+    // the next draw writes the colour target again as an attachment: order it after the pass's writes (a barrier each way, as above)
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (!ok) LOG_FIRST(2, "vulkan: soft shadow edges' blur could not be recorded (the upload ring or a set pool is full): this fade's shadow is lost");
+    rt->drawn = true;
+    ds->drawn = true;
+    return true;
 }
 
 // the kBlitHlsl constants: uvrect, opts (gamma, alpha, taps, multiply), sharp (strength, texel), hdr, look, look2, shade, light

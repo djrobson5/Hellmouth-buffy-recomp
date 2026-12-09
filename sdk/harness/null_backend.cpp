@@ -22,6 +22,7 @@
 #include "gpu/backend.h"
 #include "gpu/common.h"
 #include "gpu/shaders.h"
+#include "gpu/shadow.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 #include "harness.h"
@@ -49,6 +50,10 @@ public:
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
         draws_++;
         if (g_draw_observer) g_draw_observer(s);
+        if (fade_open_) {
+            fade_.draws++;
+            if (shadow::IsFadeQuad(s, count)) fade_.quads++;
+        }
         // what the draws before the scene's mark write: depth (what an occlusion pass reads), or not (the transparent passes, stencil
         // shadow volumes, full screen quads): those leave no surface in the depth buffer but are darkened by the pass like the rest
         if (!scene_.frame_marks) {
@@ -145,6 +150,22 @@ public:
         scene_.at_min = std::min(scene_.at_min, at);
         scene_.at_max = std::max(scene_.at_max, at);
     }
+    // a game's mark that it begins (alpha) or ends (0) its shadow fade (Backend::ShadowFade): the draws between the two are counted, and
+    // those that are the fade quad (shadow::IsFadeQuad, which the Vulkan renderer takes the quad by), and logged once a second (Present);
+    // the first three fades in full
+    void ShadowFade(const State& s, uint32_t alpha, const SceneProjection& p) override {
+        if (!alpha) {
+            fade_open_ = false;
+            return;
+        }
+        if (fade_.total++ < 3)
+            LOGI("shadow fade: begins at frame %llu after %llu draws, alpha %u/255; viewport %u,%u %ux%u z %g..%g; rt %08x zs %08x; m11 %.4f m22 %.4f m33 %.5f m43 %.4f near %.4f far %.1f",
+                 frames_, draws_ - last_draws_, alpha, s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h, s.viewport.min_z, s.viewport.max_z, s.rt.data,
+                 s.zs.data, p.m11, p.m22, p.m33, p.m43, p.z_near, p.z_far);
+        fade_open_ = true;
+        fade_.fades++;
+        fade_.alpha = alpha;
+    }
     void Sync(uint32_t, uint32_t) override {}
     void SyncLate(uint32_t) override {}
     void Flush() override {}
@@ -178,7 +199,25 @@ private:
         unsigned long long at_min = ~0ull, at_max = 0, draws_min = ~0ull, draws_max = 0;
         std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     } scene_;
+    // the shadow fades of ShadowFade over the last second: how many, the draws inside them and how many of those are the fade quad
+    struct FadeCounts {
+        unsigned long long total = 0, fades = 0, draws = 0, quads = 0;
+        uint32_t alpha = 0;
+        std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    } fade_;
+    bool fade_open_ = false;
+    void FadeSecond() {
+        FadeCounts& f = fade_;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - f.since < std::chrono::seconds(1)) return;
+        if (f.fades)
+            LOGI("shadow: %llu fades in the last second, %llu draws inside them, %llu of them the fade quad (alpha %u/255)", f.fades, f.draws, f.quads, f.alpha);
+        const unsigned long long total = f.total;
+        f = FadeCounts{};
+        f.total = total;
+    }
     void SceneSecond() {
+        FadeSecond();
         SceneCounts& c = scene_;
         const unsigned long long frame_draws = draws_ - last_draws_;
         c.frames++;

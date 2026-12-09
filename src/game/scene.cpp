@@ -7,6 +7,7 @@
 #include <bit>
 
 #include "core/log.h"
+#include "game/scene.h"
 #include "game/widescreen.h"
 #include "gpu/backend.h"
 #include "kernel/kernel.h"
@@ -22,8 +23,12 @@ constexpr uint32_t kCamera2Screen = 0x00835D68, kClipNear = 0x007F4268, kClipFar
 
 float F(uint32_t va) { return std::bit_cast<float>(kernel::R32(va)); }
 
-// the main view's camera as the game has it now; false when what is in memory isn't a perspective projection
-bool ReadProjection(gpu::SceneProjection& p) {
+int g_sector_depth = 0;
+uint64_t g_marks = 0, g_skipped = 0;
+
+}  // namespace
+
+bool ReadScenePerspective(gpu::SceneProjection& p) {
     p.m11 = F(kCamera2Screen + 4 * 0);
     p.m22 = F(kCamera2Screen + 4 * 5);
     p.m31 = F(kCamera2Screen + 4 * 8);
@@ -37,11 +42,6 @@ bool ReadProjection(gpu::SceneProjection& p) {
     return p.z_near > 0 && p.z_far > p.z_near;
 }
 
-int g_sector_depth = 0;
-uint64_t g_marks = 0, g_skipped = 0;
-
-}  // namespace
-
 // TGameRender::RenderAllSectors (thiscall): the main scene's last draw is behind it when the outermost one returns
 X86_EXTERN_FUNC(__imp__sub_0008F4B0);
 X86_FUNC(sub_0008F4B0) {
@@ -52,7 +52,7 @@ X86_FUNC(sub_0008F4B0) {
     __imp__sub_0008F4B0(ctx, base);
     if (g_sector_depth != 1 || !InLevel() || g_custom_viewport || gpu::g_movie) return;
     gpu::SceneProjection p;
-    if (!ReadProjection(p)) {
+    if (!ReadScenePerspective(p)) {
         if (!g_skipped++) LOGW("scene: no perspective projection at the end of the scene, no mark");
         return;
     }

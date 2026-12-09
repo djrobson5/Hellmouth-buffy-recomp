@@ -101,6 +101,7 @@ struct Settings {
     uint32_t look_strength = 100;          // 0 to 100, how much of the look
     bool ambient_occlusion = false;        // contact shading in the 3D scene (Vulkan renderer only; gpu/ao.h)
     uint32_t ao_strength = 50;             // 0 to 100, how dark the shading is at its darkest
+    bool soft_shadows = false;             // [graphics] soft_shadows: the shadows' edges blurred a little (Vulkan renderer only; gpu/shadow.h)
     bool far_shadows = false;              // [graphics] far_shadows: other characters' shadows are drawn up to 1000 units from the camera, not 350 (the game's: src/game/shadows.cpp)
     uint32_t speakers = 0;                 // [audio] speakers: 0 auto (5.1 when the output device has 6 or more channels), 1 stereo, 2 5.1, 3 spatial headphones (Mac only)
     // [input], as ROTK Fix's controller options; 0 deadzone and threshold leave it to the game, as on the console

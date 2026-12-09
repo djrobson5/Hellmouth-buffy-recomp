@@ -62,6 +62,10 @@ public:
     // and depth buffer (the HUD and the letterbox come after), once a frame, in a level only. For passes over the finished
     // scene (ambient occlusion). A backend with no such pass ignores it.
     virtual void SceneDone(const State& /*s*/, const SceneProjection& /*p*/) {}
+    // a game's mark, in order with the draws: it begins (alpha 1 to 255, the byte of the colour of the black quad) or ends (alpha 0) the
+    // drawing of its shadow fade, the quad that darkens the picture where the stencil buffer holds the shadow volumes and sets the stencil
+    // back to 0. p is the camera's. For a backend that draws the fade itself with soft edges (gpu/shadow.h); the rest ignore it.
+    virtual void ShadowFade(const State& /*s*/, uint32_t /*alpha*/, const SceneProjection& /*p*/) {}
 
     // the XDK's visibility tests: the pixels drawn that pass the depth and stencil tests between Begin and End, which
     // names the test. QueryResult gives the newest finished count for the index, in the title's pixels; false while

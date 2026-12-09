@@ -47,7 +47,7 @@ constexpr uint32_t kHeaderRing = 1u << 20;  // guest memory for header copies; a
 
 enum class WaitFor : uint8_t { ReadBack, Resource, Fence, Flush, Copy, Frame, Count };
 
-enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, Query, Reset, Scene };
+enum class Op : uint8_t { State, Draw, Clear, Copy, Present, Sync, RecordLate, Flush, Gamma, Query, Reset, Scene, Fade };
 
 struct Cmd {
     Op op;
@@ -260,6 +260,15 @@ public:
         cur_->cmds.push_back(c);
         Use(s.rt.header);
         Use(s.zs.header);
+    }
+
+    // the game begins or ends its shadow fade: in order with the draws (the camera goes with it)
+    void ShadowFade(const State&, uint32_t alpha, const SceneProjection& p) override {
+        Cmd c{Op::Fade};
+        c.a = alpha;
+        c.data = Put(&p, sizeof(p));
+        c.size = sizeof(p);
+        cur_->cmds.push_back(c);
     }
 
     // in order with the draws; the result straight from the inner backend, which keeps its own lock for it
@@ -601,6 +610,12 @@ private:
                 SceneProjection p;
                 std::memcpy(&p, data, sizeof(p));
                 inner_->SceneDone(state_, p);
+                break;
+            }
+            case Op::Fade: {
+                SceneProjection p;
+                std::memcpy(&p, data, sizeof(p));
+                inner_->ShadowFade(state_, c.a, p);
                 break;
             }
             case Op::Query:

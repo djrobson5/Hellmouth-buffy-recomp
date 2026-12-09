@@ -143,6 +143,10 @@ std::vector<cfg::Desc> SettingsList() {
          "gets its shadow when it is close. On draws them out to about 25 metres (1000 units). Off is the game's own distance. It takes "
          "effect within a moment, with either renderer.",
          &s.far_shadows},
+        {"graphics", "soft_shadows", Type::Bool, "Soft shadow edges",
+         "Blurs the edge of the shadows of characters a little, so that it is not the hard, stepped line the game draws: the shadow stays "
+         "as dark and as sharp in shape as before. Needs the Vulkan renderer: with Direct3D 12 it does nothing.",
+         &s.soft_shadows},
         {"graphics", "brightness", Type::Float, "Brightness",
          "1.00 is the game's own picture. Higher lifts dark scenes and caves without washing out white.", nullptr,
          nullptr, nullptr, 50, 200, {}, nullptr, &s.brightness},

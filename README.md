@@ -503,6 +503,12 @@ The menu's picture settings:
   gets its shadow as you come close. It takes effect within a moment (the game works out each character's light in turn, so a shadow
   can take a few frames to appear), and each character it adds costs a little more drawing: four volumes and one more pass of the
   game's shadow code.
+- **Soft shadow edges** (off by default; Vulkan renderer only, so it does nothing with Direct3D 12) blurs the edge of the shadows of the
+  characters a little. The game draws a shadow with the stencil buffer, so its edge is the hard line of a pixel being in or out, with steps
+  along a slope. With this on the edge goes from shadow to light over a few pixels (about 1 per cent of the picture's height), and the shadow
+  stays as dark inside and as clear in shape as the game made it. The blur is weighted by depth, so that it should not cross the edge of what
+  the shadow falls on (a wall in front of a shadowed floor keeps its own edge); that and the look of the edge are for a test in a window. It
+  takes effect at once, screenshots included, and works with the longer shadow distance.
 - **Original texture softness** draws the 3D textures at the detail the Xbox showed at 480 lines, and leaves 2D alone.
 - **Fill in missing mipmaps** is on by default. Many ground and wall textures, mostly the 256 by 256 ones, have no smaller copies
   for distance, so far ground shimmers and crawls as you move. This makes the copies when the texture loads. It leaves the menus, the
