@@ -3713,6 +3713,10 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     ok = ok && pass(blur, &ao_b_, nullptr, over_a, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     constants(0, 1, c);
     ok = ok && pass(apply, nullptr, rt, over_b, VK_ATTACHMENT_LOAD_OP_LOAD);
+    // the HUD's draws write the colour target again as an attachment: order them after the pass's writes (a layout change each way
+    // records a barrier; attachment to attachment would record none)
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (!ok) LOG_FIRST(2, "vulkan: ambient occlusion's passes could not be recorded (the upload ring or a set pool is full)");
     rt->drawn = true;
 }
