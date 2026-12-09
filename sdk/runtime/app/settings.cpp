@@ -168,11 +168,22 @@ Mode Desktop() {
 Mode Output() {
     const Settings& s = Get();
 #ifndef _WIN32
+    // full screen is the screen's shape, whatever the settings say (they don't switch modes here)
+    if (uint64_t f = g_full_screen_size.load()) return {uint32_t(f >> 32), uint32_t(f)};
     // a window's size isn't a screen's: the default 4:3 window is made wide, rather than turning widescreen off
     if (s.widescreen && s.width && s.height) return {std::max(s.width, s.height * 16 / 9), s.height};
 #endif
     if (s.width && s.height) return {s.width, s.height};
     return Desktop();
+}
+
+// what Output depends on, to tell when the frame's shape has to be found again
+static uint64_t OutputKey(const Settings& s) {
+    uint64_t k = uint64_t(s.width) << 32 | s.height;
+#ifndef _WIN32
+    k ^= g_full_screen_size.load() * 0x9E3779B97F4A7C15ull;
+#endif
+    return k;
 }
 
 bool Widescreen() {
@@ -181,7 +192,7 @@ bool Widescreen() {
     static std::atomic<bool> wide{true};
     const Settings& s = Get();
     if (!s.widescreen) return false;  // the console's 4:3, side bars on a wide display
-    uint64_t k = uint64_t(s.width) << 32 | s.height;
+    const uint64_t k = OutputKey(s);
     if (key.exchange(k) != k) {
         Mode m = Output();
         wide = m.width * 2 >= m.height * 3;  // 3:2 or wider
@@ -200,7 +211,7 @@ float WideAspect() {
     static std::atomic<uint64_t> key{~0ull};
     static std::atomic<float> aspect{16.0f / 9.0f};
     const Settings& s = Get();
-    uint64_t k = uint64_t(s.width) << 32 | s.height;
+    const uint64_t k = OutputKey(s);
     if (key.exchange(k) != k) {
         Mode m = Output();
         aspect = m.height ? float(m.width) / float(m.height) : 16.0f / 9.0f;

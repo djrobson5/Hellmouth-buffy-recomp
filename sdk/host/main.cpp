@@ -114,6 +114,7 @@ void ApplyNow(int full = -1) {
     if (!full) {
         g_full_screen_until = 0;
         SDL_SetWindowFullscreen(g_window, false);
+        g_full_screen_size = 0;  // the window's size from the settings, not the screen's it is leaving
         Mode out = Output();
         SDL_SetWindowSize(g_window, int(out.width), int(out.height));
         SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -418,6 +419,18 @@ void Fail(int code, const std::wstring& message) {
 void* Window() { return g_window; }
 void* MetalLayer() { return g_metal_layer; }
 std::atomic<uint32_t> g_pixel_height{0};
+std::atomic<uint64_t> g_full_screen_size{0};
+
+// g_full_screen_size from the window as it is now; window thread
+void NoteFullScreen() {
+    uint64_t size = 0;
+    if (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) {
+        int w = 0, h = 0;
+        if (SDL_GetWindowSizeInPixels(g_window, &w, &h) && w > 0 && h > 0) size = uint64_t(uint32_t(w)) << 32 | uint32_t(h);
+    }
+    if (g_full_screen_size.exchange(size) != size && size)
+        LOGR("window: full screen, %ux%u pixels: the picture takes the screen's shape", uint32_t(size >> 32), uint32_t(size));
+}
 
 std::recursive_mutex& UiLock() {
     static std::recursive_mutex m;
@@ -739,9 +752,11 @@ void Event(const SDL_Event& e, bool& redraw) {
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
         case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
             setenv(app::kFullScreenEnv, e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ? "1" : "0", 1);
+            app::NoteFullScreen();
             break;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             app::g_pixel_height = uint32_t(e.window.data2);
+            app::NoteFullScreen();
             redraw = true;
             break;
         case SDL_EVENT_WINDOW_RESIZED:
@@ -1037,6 +1052,7 @@ int main() {
     int pixel_w = 0, pixel_h = 0;
     SDL_GetWindowSizeInPixels(g_window, &pixel_w, &pixel_h);
     g_pixel_height = uint32_t(pixel_h);
+    NoteFullScreen();
     LOGR("window: %dx%d, %dx%d pixels", int(out.width), int(out.height), pixel_w, pixel_h);
     // the Metal layer for Vulkan is made here as macOS wants it made on this thread. The picture from the CPU starts if
     // that renderer is the one chosen or Vulkan can't start, from the title's thread.
