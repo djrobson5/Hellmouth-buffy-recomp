@@ -1,4 +1,4 @@
-// [graphics] widescreen: more of the 3D scene at the sides of a level, with its 2D kept in proportion. The front end and
+// [graphics] widescreen: more of the 3D scene at the sides of a level (up to 21:9), with its 2D kept in proportion. The front end and
 // movies stay 4:3 with bars: the title screen's 3D set shows what's built past its frame, and movies are 4:3 pictures.
 // [graphics] hud_edges: each object of the HUD (the player's bars, the weapon panel, ...) that sits wholly in the left or right part of the
 // 4:3 frame moves to that edge of the wide picture (src/game/hud_place.h has the rule); the rest of the 2D (menus, the TIP box) stays in
@@ -261,6 +261,8 @@ bool InLevel() { return g_in_level; }
 
 // With widescreen off these change nothing, as the frame's shape is 4:3; they stay in place for the menu to turn it on.
 void WidescreenInit() {
+    // up to 2.4:1, every 21:9 screen (2560x1080, 3440x1440, 3840x1600); wider ones get bars at the sides
+    app::g_max_frame_aspect = 2.4f;
     app::g_frame_43 = true;
     gpu::g_wide_targets = true;
     gpu::g_screen_space_hook = ScreenSpace;
