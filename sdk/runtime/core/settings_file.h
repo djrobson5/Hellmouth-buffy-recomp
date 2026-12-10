@@ -34,6 +34,11 @@ struct Desc {
     // Choice: how many of the leading choices a menu or launcher offers, 0 for all of them. The others are still read from the file and
     // kept, for a value that this build does not offer but a file may hold (one made on another system).
     size_t offered = 0;
+    // The game's say over a host setting (app/settings_list.cpp). feature: the setting is there only for a game that lists this feature
+    // (GameInfo::features); null for a setting every game has. needs_check: the setting starts off, whatever its default, until the game
+    // lists it as checked (GameInfo::checked); a value the settings file holds still wins.
+    const char* feature = nullptr;
+    bool needs_check = false;
 };
 // the choices a menu or launcher shows
 inline size_t Offered(const Desc& d) { return d.offered && d.offered < d.choices.size() ? d.offered : d.choices.size(); }

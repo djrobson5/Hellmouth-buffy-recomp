@@ -15,7 +15,11 @@
 namespace app {
 
 Settings& Get() {
-    static Settings s;
+    static Settings s = [] {
+        Settings d;
+        ApplyGameSettings(d);  // as the window host's: what the game doesn't support is off, and what it hasn't checked
+        return d;
+    }();
     return s;
 }
 // as the window host's: BUFFY_HIGH_FRAME_RATE=1 or 0 in the environment, else [display] high_frame_rate

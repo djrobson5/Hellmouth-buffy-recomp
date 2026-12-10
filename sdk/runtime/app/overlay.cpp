@@ -129,43 +129,7 @@ void Toggle() {
     else Open();
 }
 
-// the host's settings the menu shows: they all take effect at once
-#ifndef _WIN32
-// those the Vulkan renderer and the SDL host act on; the others are Direct3D 12's, or Windows's
-constexpr const char* kLive[] = {
-    "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent",
-    "graphics.smaa", "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening",
-    "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
-    "textures.replace", "textures.dump", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
-    "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity",
-    "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify"};
-#else
-constexpr const char* kLive[] = {
-    "display.show_fps", "display.vsync", "display.render_percent", "graphics.upscaler", "graphics.upscaler_quality", "graphics.anti_aliasing",
-    "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening", "graphics.smooth_2d",
-    "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges", "graphics.movie_display",
-    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.speakers", "input.vibration", "input.stick_deadzone",
-    "input.trigger_threshold", "window.pause_unfocused", "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y", "keyboard.mouse_menus", "keyboard.enabled",
-    "keyboard.player", "achievements.notify", "discord.enabled"};
-#endif
-
-bool IsLive(const cfg::Desc& d) {
-    std::string k = std::string(d.section) + "." + d.key;
-    for (const char* l : kLive)
-        if (k == l) return true;
-    for (const char* l : kGame.live_settings)
-        if (k == l) return true;
-    return false;
-}
-
-// which page a setting goes on: 0 picture, 1 controls, 2 game
-int PageOf(const cfg::Desc& d) {
-    std::string s = d.section;
-    if (s == "display" || s == "graphics" || s == "textures") return 0;
-    if (s == "input" || s == "keyboard" || s == "controls" || s == "window") return 1;
-    if (s == "achievements" || s == "discord") return 2;
-    return 2;
-}
+// the host's settings the menu shows (IsLive) and the page each goes on (PageOf) are in settings_list.cpp
 
 const char* const kPages[4] = {"Picture", "Controls", "Game", "Achievements"};
 

@@ -140,7 +140,25 @@ void Save();
 // a note Save writes at the top of the settings file, as comment lines (a game whose settings live elsewhere says where)
 void SetSettingsNote(const std::string& comment_lines);
 void LogSettings();  // every setting, as the settings file has them
-std::vector<cfg::Desc> SettingsList();  // every setting the file holds, the host's and the game's
+// every setting the file holds, the host's and the game's. A host setting whose feature the game doesn't list (GameInfo::features) is left
+// out, so the menu, --describe-settings and the settings file never have it.
+std::vector<cfg::Desc> SettingsList();
+// Every host setting before the game's say, over `s`: the ones SettingsList filters carry cfg::Desc::feature or needs_check. Also what the
+// two Get()s use to start the values (below).
+std::vector<cfg::Desc> HostSettings(Settings& s);
+// The settings' starting values, from GameInfo: a bool of a feature the game doesn't list is off, and so is one that needs a check and
+// isn't in GameInfo::checked. Both Get()s (the window host's in settings.cpp, the harness's) call it on the new Settings, before the file
+// is read: a hidden setting is never read, so it stays off whatever the file says; a checked-type one still takes the file's value.
+void ApplyGameSettings(Settings& s);
+bool Supports(const char* feature);  // the game lists it (GameInfo::features), or, for a derived one ("in_menus"), has what it names
+bool Hidden(const cfg::Desc& d);     // the setting's feature is not supported
+bool Unchecked(const cfg::Desc& d);  // the setting needs a check and the game's list doesn't have it
+const std::vector<const char*>& KnownFeatures();  // the names GameInfo::features may hold
+// the in-game menu's settings (the ones that take effect at once, not the game's own live_settings): the page they go on (0 picture,
+// 1 controls, 2 game), and whether this platform's menu shows one. IsLiveOn asks for either platform (windows: true for Windows's list).
+bool IsLive(const cfg::Desc& d);
+bool IsLiveOn(bool windows, const cfg::Desc& d);
+int PageOf(const cfg::Desc& d);
 std::filesystem::path SettingsFile();   // --config, or GameInfo::settings in the data folder (DataDir)
 #ifndef _WIN32
 // a launcher's further --describe-settings fields for a setting; empty for one this host doesn't act on, left out of the list
@@ -323,6 +341,15 @@ struct GameInfo {
     std::vector<std::pair<const char*, const char*>> images;  // xbe file name, executable name
     std::vector<Option> options;
     std::vector<cfg::Preset> presets;  // --describe-settings: a launcher's preset menu
+    // What the host's settings need of the game (app/settings_list.cpp). A host setting that works through the game's own code is shown, and
+    // starts at its default, only when the game lists the feature; the others are left out and off. Features: widescreen (its own wide
+    // picture), screen_hud (HUD pieces marked with d3d::SetScreenHud: graphics.hud_edges), scene_marks (the end of the 3D scene marked:
+    // contact shading), shadow_fade (d3d::ShadowFade: soft shadow edges), far_shadows (its own shadow distance hook), mouse_aim (a held
+    // button that aims with the left stick, as keyboard.cpp has it), system_link (XNet co-op: network.join_ip).
+    std::vector<const char*> features;
+    // The settings ("section.key") of the host that act on every game, which this game has checked: they keep the default the SDK gives. Any
+    // other host setting of that kind (graphics.generate_mips, graphics.smooth_2d) is shown and starts off until it is listed.
+    std::vector<const char*> checked;
     // [controls]: the game's name for what each Xbox button does (A B X Y black white left trigger right trigger),
     // the launcher's labels; empty ones show the button's name
     std::vector<const char*> button_actions;

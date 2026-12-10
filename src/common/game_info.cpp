@@ -29,6 +29,12 @@ const app::GameInfo app::kGame = {
                  "When Buffy dies and you choose Resurrect, the game goes back to a point saved in memory about a minute earlier, "
                  "instead of the start of the level. Read at the start of each level; saved games are not affected.",
                  &snapback::g_checkpoints}},
+    // what the host's settings need of the game (GameInfo::features): src/game/widescreen.cpp, the pieces marked with d3d::SetScreenHud,
+    // the end of the 3D scene marked, d3d::ShadowFade, src/game/shadows.cpp and keyboard.cpp's mouse aim (the left trigger held). Not
+    // system_link: the game doesn't use XNet. Mouse in the menus (in_menus) is not declared: the game has no hook for it.
+    .features = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim"},
+    // host settings that act on any game, checked on this one: they keep the SDK's default (on)
+    .checked = {"graphics.generate_mips", "graphics.smooth_2d"},
     .init = GameInit,
     // TInputDeviceController::Poll (0x244F0), both sticks: centred inside 13107.2 of 32768, then rising to full at
     // 13107.2 + 18204.44 (1 / its scale, 0x618C74)

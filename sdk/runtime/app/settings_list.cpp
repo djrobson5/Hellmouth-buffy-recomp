@@ -1,6 +1,7 @@
 // every setting the settings file holds, described once: the host's here, the game's in GameInfo::options. No
 // platform code, so the list can be checked anywhere.
 #include <algorithm>
+#include <cstring>
 #include <string>
 
 #include "app/app.h"
@@ -32,12 +33,26 @@ std::vector<const char*> ScreenChoices() {
     for (const std::string& n : ScreenNames()) c.push_back(n.c_str());
     return c;
 }
+// the settings that need the game's own code (cfg::Desc::feature), or that act on any game but may be unchecked on this one
+cfg::Desc Needs(const char* feature, cfg::Desc d) {
+    d.feature = feature;
+    return d;
+}
+cfg::Desc Checked(cfg::Desc d) {
+    d.needs_check = true;
+    return d;
+}
+
+bool Listed(const std::vector<const char*>& names, const char* name) {
+    for (const char* n : names)
+        if (std::strcmp(n, name) == 0) return true;
+    return false;
+}
 }  // namespace
 
-// the host's settings, then the game's; the defaults are the values here before Load
-std::vector<cfg::Desc> SettingsList() {
+// the host's settings, before the game's say: the defaults are the values of `s` when this is called
+std::vector<cfg::Desc> HostSettings(Settings& s) {
     using cfg::Type;
-    Settings& s = Get();
     static_assert(sizeof(DisplayMode) == sizeof(uint32_t));
     uint32_t* mode = reinterpret_cast<uint32_t*>(&s.display_mode);
     // labels and help as ROTK Fix words them, so the launcher reads the same for every game
@@ -112,18 +127,18 @@ std::vector<cfg::Desc> SettingsList() {
          "than on a TV). This draws them at the detail the Xbox used at its own resolution: softer, as you remember "
          "them. Menus and the HUD are not changed.",
          &s.console_textures},
-        {"graphics", "generate_mips", Type::Bool, "Fill in missing mipmaps",
+        Checked({"graphics", "generate_mips", Type::Bool, "Fill in missing mipmaps",
          "Many of the game's ground and wall textures have no smaller copies for distance, so they shimmer and crawl "
          "as they recede. This makes the copies when the texture loads. Menus and the HUD are not changed. "
          "Off: as the game draws them.",
-         &s.generate_mips},
+         &s.generate_mips}),
         {"graphics", "sharpening", Type::Int, "Sharpening",
          "Crisper picture. 0 turns it off. While playing, [ switches it on and off to compare.", nullptr, &s.sharpening,
          nullptr, 0, 100},
-        {"graphics", "smooth_2d", Type::Bool, "Smooth menus and HUD",
+        Checked({"graphics", "smooth_2d", Type::Bool, "Smooth menus and HUD",
          "Menu pictures, icons and text that the game draws unfiltered are upscaled smoothly instead of turning into "
          "blocks at higher render resolutions. Off: as the game draws them.",
-         &s.smooth_2d},
+         &s.smooth_2d}),
         {"graphics", "colour_look", Type::Choice, "Colour look",
          "Original: the game's own colours.\nFilm: richer contrast, cool shadows and warm highlights.\nVivid: stronger "
          "colour.\nDark fantasy: cooler and moodier, with less colour.\nWhile playing, ] switches between them.",
@@ -131,22 +146,22 @@ std::vector<cfg::Desc> SettingsList() {
          {"Original", "Film", "Vivid", "Dark fantasy"}},
         {"graphics", "look_strength", Type::Int, "Look strength", "How strongly the colour look is applied.", nullptr,
          &s.look_strength, nullptr, 0, 100},
-        {"graphics", "ambient_occlusion", Type::Bool, "Contact shading",
+        Needs("scene_marks", {"graphics", "ambient_occlusion", Type::Bool, "Contact shading",
          "Darkens the 3D scene a little where surfaces meet: wall bases, under props, around a character's feet. "
          "A short reach, not whole rooms. Needs the Vulkan renderer: with Direct3D 12 it does nothing. While playing, ' "
          "switches it on and off to compare.",
-         &s.ambient_occlusion},
-        {"graphics", "ao_strength", Type::Int, "Contact shading strength",
-         "How dark the shading is at its darkest. 0 shows no shading.", nullptr, &s.ao_strength, nullptr, 0, 100},
-        {"graphics", "far_shadows", Type::Bool, "Longer shadow distance",
+         &s.ambient_occlusion}),
+        Needs("scene_marks", {"graphics", "ao_strength", Type::Int, "Contact shading strength",
+         "How dark the shading is at its darkest. 0 shows no shading.", nullptr, &s.ao_strength, nullptr, 0, 100}),
+        Needs("far_shadows", {"graphics", "far_shadows", Type::Bool, "Longer shadow distance",
          "The game draws the shadows of characters other than Buffy only within about 9 metres (350 units) of the camera, so an enemy "
          "gets its shadow when it is close. On draws them out to about 25 metres (1000 units). Off is the game's own distance. It takes "
          "effect within a moment, with either renderer.",
-         &s.far_shadows},
-        {"graphics", "soft_shadows", Type::Bool, "Soft shadow edges",
+         &s.far_shadows}),
+        Needs("shadow_fade", {"graphics", "soft_shadows", Type::Bool, "Soft shadow edges",
          "Blurs the edge of the shadows of characters a little, so that it is not the hard, stepped line the game draws: the shadow stays "
          "as dark and as sharp in shape as before. Needs the Vulkan renderer: with Direct3D 12 it does nothing.",
-         &s.soft_shadows},
+         &s.soft_shadows}),
         {"graphics", "brightness", Type::Float, "Brightness",
          "1.00 is the game's own picture. Higher lifts dark scenes and caves without washing out white.", nullptr,
          nullptr, nullptr, 50, 200, {}, nullptr, &s.brightness},
@@ -169,14 +184,14 @@ std::vector<cfg::Desc> SettingsList() {
 #else
          {"Direct3D 12", "Vulkan (in development)"}},
 #endif
-        {"graphics", "widescreen", Type::Bool, "Widescreen correction",
+        Needs("widescreen", {"graphics", "widescreen", Type::Bool, "Widescreen correction",
          "Shows more at the sides on a screen 3:2 or wider (on by default). Off keeps the original 4:3 picture, with bars at the sides.", &s.widescreen, nullptr,
-         nullptr, 0, 0, {}, "widescreen"},
-        {"graphics", "hud_edges", Type::Bool, "HUD at the screen edges",
+         nullptr, 0, 0, {}, "widescreen"}),
+        Needs("screen_hud", {"graphics", "hud_edges", Type::Bool, "HUD at the screen edges",
          "With widescreen: the health bar, the weapon and the other pieces of the in-game display sit at the left and right edges of the "
          "wide picture (on by default). Off keeps them in the middle, where the 4:3 picture was. Menus and the tips box stay in the middle "
          "either way.",
-         &s.hud_edges},
+         &s.hud_edges}),
         {"graphics", "movie_display", Type::Choice, "Movie display",
          "Fit: the movies fill a wide screen with correct proportions (the black bars above and below the film are "
          "cut off).\nStretch: the whole movie frame is stretched to the screen.\n4:3: the movie as on the console, with "
@@ -221,9 +236,9 @@ std::vector<cfg::Desc> SettingsList() {
          "in surround; music and the rest stay in front." SPEAKERS_SPATIAL,
          nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1", "headphones"}, nullptr, nullptr,
          {"Auto", "Stereo", "5.1 surround", "Spatial headphones"}, audio::OfferedSpeakerChoices(kSpatialOutput)},
-        {"network", "join_ip", Type::String, "Co-op host address",
+        Needs("system_link", {"network", "join_ip", Type::String, "Co-op host address",
          "Also looks for a co-op host at this address, past the local network. Empty searches the local network only.",
-         nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"},
+         nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"}),
     };
     // [controls]: which controller button presses each Xbox button, named by what the game does with it
     static const char* const kKeys[8] = {"a", "b", "x", "y", "black", "white", "left_trigger", "right_trigger"};
@@ -254,7 +269,7 @@ std::vector<cfg::Desc> SettingsList() {
                  "running side by side. A little slower. Try it if the game crashes at random on a Windows on ARM "
                  "PC; read at start.",
                  &s.one_core});
-    if (!kGame.achievements.empty())
+    if (!kGame.achievements.empty() || kGame.recomp_achievements_id)
         l.push_back({"achievements", "notify", Type::Bool, "Achievement notes",
                      "A note in the corner of the screen when you earn an achievement. The list is on the in-game "
                      "menu (F10) and in the launcher.",
@@ -277,20 +292,21 @@ std::vector<cfg::Desc> SettingsList() {
                  "Which player the keyboard and mouse play as. Player 2 lets one person use the keyboard in co-op "
                  "while the other uses a controller.",
                  nullptr, &s.keyboard_player, nullptr, 0, 0, {"1", "2"}, nullptr, nullptr, {"Player 1", "Player 2"}});  // stores 1 or 2
-    l.push_back({"keyboard", "mouse_aim", Type::Bool, "Mouse aiming",
+    l.push_back(Needs("mouse_aim", {"keyboard", "mouse_aim", Type::Bool, "Mouse aiming",
                  "While the ranged attack is held, moving the mouse aims, as the left stick does on a controller.",
-                 &s.mouse_aim});
-    l.push_back({"keyboard", "mouse_sensitivity", Type::Int, "Mouse sensitivity",
+                 &s.mouse_aim}));
+    l.push_back(Needs("mouse_aim", {"keyboard", "mouse_sensitivity", Type::Int, "Mouse sensitivity",
                  "How far a mouse movement turns the aim, in % (100 is the default).", nullptr, &s.mouse_sensitivity,
-                 nullptr, 10, 400});
-    l.push_back({"keyboard", "mouse_invert_y", Type::Bool, "Invert mouse aiming",
+                 nullptr, 10, 400}));
+    l.push_back(Needs("mouse_aim", {"keyboard", "mouse_invert_y", Type::Bool, "Invert mouse aiming",
                  "Reverses up and down for aiming with the mouse while the ranged attack is held: moving the mouse forward "
                  "aims down. The controller and the camera have their own invert settings in the game's Options > Camera.",
-                 &s.mouse_invert_y});
-    l.push_back({"keyboard", "mouse_menus", Type::Bool, "Mouse in the menus",
+                 &s.mouse_invert_y}));
+    // a derived feature: the game has said when its menus are up (GameInfo::in_menus), which is all this works from
+    l.push_back(Needs("in_menus", {"keyboard", "mouse_menus", Type::Bool, "Mouse in the menus",
                  "In the game's menus the mouse wheel moves up and down, a left click chooses and a right click goes "
                  "back.",
-                 &s.mouse_menus});
+                 &s.mouse_menus}));
     for (uint32_t i = 0; i < keys::kCount; i++) {
         const char* label = keys::kLabels[i];
         if (i >= keys::kA && i <= keys::kRightTrigger && size_t(i - keys::kA) < kGame.button_actions.size() &&
@@ -300,10 +316,84 @@ std::vector<cfg::Desc> SettingsList() {
                      "The keys that do this, comma separated (\"Mouse1, Enter\"); empty for none.", nullptr, nullptr,
                      &s.keys[i]});
     }
+    return l;
+}
+
+const std::vector<const char*>& KnownFeatures() {
+    static const std::vector<const char*> k = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim", "system_link"};
+    return k;
+}
+
+bool Supports(const char* feature) {
+    if (std::strcmp(feature, "in_menus") == 0) return kGame.in_menus != nullptr;
+    return Listed(kGame.features, feature);
+}
+bool Hidden(const cfg::Desc& d) { return d.feature && !Supports(d.feature); }
+bool Unchecked(const cfg::Desc& d) { return d.needs_check && !Listed(kGame.checked, (std::string(d.section) + "." + d.key).c_str()); }
+
+void ApplyGameSettings(Settings& s) {
+    for (const cfg::Desc& d : HostSettings(s))
+        if (d.flag && (Hidden(d) || Unchecked(d))) *d.flag = false;
+}
+
+// the host's settings the game supports, then the game's; the defaults are the values here before Load
+std::vector<cfg::Desc> SettingsList() {
+    std::vector<cfg::Desc> l;
+    for (cfg::Desc& d : HostSettings(Get()))
+        if (!Hidden(d)) l.push_back(std::move(d));
     // the game's own settings go with the graphics ones, before textures
     auto at = std::find_if(l.begin(), l.end(), [](const cfg::Desc& d) { return std::string(d.section) == "textures"; });
     l.insert(at, kGame.options.begin(), kGame.options.end());
     return l;
+}
+
+namespace {
+// the menu's settings, by platform (the renderer and host of each act on different ones); the game's own are GameInfo::live_settings
+const char* const kLiveMac[] = {
+    "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent",
+    "graphics.smaa", "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening",
+    "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
+    "textures.replace", "textures.dump", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
+    "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity",
+    "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify"};
+const char* const kLiveWindows[] = {
+    "display.show_fps", "display.vsync", "display.render_percent", "graphics.upscaler", "graphics.upscaler_quality", "graphics.anti_aliasing",
+    "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening", "graphics.smooth_2d",
+    "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges", "graphics.movie_display",
+    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.speakers", "input.vibration", "input.stick_deadzone",
+    "input.trigger_threshold", "window.pause_unfocused", "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y", "keyboard.mouse_menus", "keyboard.enabled",
+    "keyboard.player", "achievements.notify", "discord.enabled"};
+}  // namespace
+
+bool IsLiveOn(bool windows, const cfg::Desc& d) {
+    const std::string k = std::string(d.section) + "." + d.key;
+    if (windows) {
+        for (const char* l : kLiveWindows)
+            if (k == l) return true;
+    } else {
+        for (const char* l : kLiveMac)
+            if (k == l) return true;
+    }
+    for (const char* l : kGame.live_settings)
+        if (k == l) return true;
+    return false;
+}
+
+bool IsLive(const cfg::Desc& d) {
+#ifdef _WIN32
+    return IsLiveOn(true, d);
+#else
+    return IsLiveOn(false, d);
+#endif
+}
+
+// which page a setting goes on: 0 picture, 1 controls, 2 game
+int PageOf(const cfg::Desc& d) {
+    std::string s = d.section;
+    if (s == "display" || s == "graphics" || s == "textures") return 0;
+    if (s == "input" || s == "keyboard" || s == "controls" || s == "window") return 1;
+    if (s == "achievements" || s == "discord") return 2;
+    return 2;
 }
 
 }  // namespace app
