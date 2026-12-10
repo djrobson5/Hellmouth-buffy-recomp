@@ -1707,7 +1707,8 @@ HLE_STDCALL(D3DDevice_DrawIndexedVerticesUP, 5) {
 }
 
 // BeginPush(dwords) hands out room for raw hardware commands, EndPush(end) runs what the title wrote there:
-// a primitive between two begin/end writes with its vertices inline, any other method as a simple state.
+// a primitive between two begin/end writes with its vertices inline, vertex shader constant loads as Walk runs them, any other
+// method as a simple state.
 HLE_STDCALL(D3DDevice_BeginPush, 1) {
     DeviceLock lock;
     g_push_begin = ScratchPush(a[0] * 4);
@@ -1717,6 +1718,9 @@ HLE_STDCALL(D3DDevice_BeginPush, 1) {
 HLE_STDCALL(D3DDevice_EndPush, 1) {
     DeviceLock lock;
     constexpr uint32_t kBeginEnd = 0x17FC, kInlineArray = 0x1818, kArrayFormat = 0x1760;  // 16 formats, 4 bytes apart
+    constexpr uint32_t kConstantLoad = 0x1EA4, kConstantData = 0x0B80;  // SET_TRANSFORM_CONSTANT_LOAD, the 32 values a load takes
+    // XBE_ENDPUSH_CONSTANTS=0: the constants dropped, as EndPush did before
+    static const bool push_constants = !std::getenv("XBE_ENDPUSH_CONSTANTS") || std::atoi(std::getenv("XBE_ENDPUSH_CONSTANTS")) != 0;
     static std::vector<uint32_t> vertices;
     uint32_t prim = 0;
     // vertex array formats the title pushed itself (count bits 4 to 7, type bits 0 to 3: the D3DVSDT code); its
@@ -1763,6 +1767,12 @@ HLE_STDCALL(D3DDevice_EndPush, 1) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
             if (m == kInlineArray) {
                 if (prim) vertices.push_back(v);
+            } else if (m == kConstantLoad && push_constants) {  // the constant the next values fill, as Walk runs it
+                d3d::g_vsc_load = v * 4;
+            } else if (m >= kConstantData && m < kConstantData + 0x80 && push_constants) {
+                if (d3d::g_vsc_load / 4 < 192) std::memcpy(&g_state.vsc[d3d::g_vsc_load / 4][d3d::g_vsc_load % 4], &v, 4);
+                d3d::g_vsc_load++;
+                LOG_FIRST(1, "d3d: EndPush loads vertex shader constants the title pushed itself");
             } else if (m >= kArrayFormat && m < kArrayFormat + 16 * 4) {
                 formats[(m - kArrayFormat) / 4] = v;
                 own_formats = true;

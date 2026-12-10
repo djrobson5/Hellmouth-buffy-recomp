@@ -155,6 +155,10 @@ What this port changed:
 - `sdk/runtime/xdk/d3d8.cpp`: `DrawIndexedVerticesUP` no longer adds the base vertex from `SetIndices`, as the XDK's own
   routine doesn't. It read vertices from the wrong memory, drawn as large flickering polygons.
 - `sdk/runtime/xdk/d3d8.cpp`: a host `D3DDevice_IsBusy`, as the library's reads GPU registers that don't exist here.
+- `sdk/runtime/xdk/d3d8.cpp`: `EndPush` runs the vertex shader constant loads (0x1EA4 and the 0x0B80 values) a title pushes itself between
+  `BeginPush` and `EndPush`, as `Walk` does; it used to store them as simple states and lose them. From Chaos Bleeds (its commit b016c02, where it
+  made the menu's particle glow show). Buffy never reaches it: its library has no `BeginPush` or `EndPush`, and its constants go through the
+  library's `SetVertexShaderConstant` into the push buffer `Walk` runs. `XBE_ENDPUSH_CONSTANTS=0` brings the old behaviour back.
 - `sdk/runtime/app/settings.cpp`, `app.h`: outside Windows, widescreen makes a 4:3 window size wide rather than turning
   itself off. `g_frame_43` lets a game show 4:3 for now, and `WideAspect` is the shape it would otherwise have.
 - `sdk/runtime/gpu/d3d12.cpp`: `ApplySettings` leaves the render targets alone while the menu holds the game (`app::Held`), as the
