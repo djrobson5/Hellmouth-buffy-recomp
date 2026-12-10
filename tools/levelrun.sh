@@ -38,11 +38,14 @@
 #                                     NAME_draws.txt (the first frame's draws); a line in frames/manifest.txt
 #   trigger FILE TEXT                 writes TEXT to the run folder's FILE (a hook build's own trigger); a plan can redefine cap
 #   frame                             the latest frame number in the log (logged once a second, so approximate)
-# Exit: 0 done, 1 the game died or a wait timed out, 2 the wrong level, 3 time limit, 4 usage, disk or lock.
+# Exit: 0 done, 1 the game died or a wait timed out, 2 the wrong level twice (a DOWN press can be lost: the first wrong pick
+# is tried once more), 3 time limit, 4 usage, disk or lock. A number's pick is learned as it came, so a lost press can
+# teach a wrong name: check a learned name fits its neighbours before moving it into tools/levelrun/levels.tsv.
 # Two runs of one plan do not reach the same frames (2026-12-09: the first capture matched with a small camera and pose
 # shift, later ones were in other rooms), so take before/after pictures in one run.
 # Every process of EXE is killed on any exit (they hold the lock, so they are this run's), and the script checks none is left.
 
+ORIG=("$@"); SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 HERE=$REPO/tools/levelrun
 NAME=""; EXE=$REPO/build/harness/Buffy; LIMIT=900; RUNS=$REPO/runs/levelrun
@@ -198,7 +201,12 @@ press A 6 4; press A 6 4; press A 6 3              # pick, Normal, start
 waitlog "Level Select picked" 20
 GOT=$(log | grep -h "Level Select picked" | head -1 | sed 's/.*Level Select picked \([^ ,]*\).*/\1/')
 echo "picked $GOT ($(date +%T))"
-if [ -n "$WANT" ] && [ "$(echo "$GOT" | tr A-Z a-z)" != "$(echo "$WANT" | tr A-Z a-z)" ]; then echo "wrong level: wanted $WANT"; exit 2; fi
+if [ -n "$WANT" ] && [ "$(echo "$GOT" | tr A-Z a-z)" != "$(echo "$WANT" | tr A-Z a-z)" ]; then
+    echo "wrong level: wanted $WANT (a DOWN press was lost)"
+    [ -n "$LEVELRUN_RETRY" ] && exit 2
+    trap - EXIT; finish; echo "trying once more"
+    exec env LEVELRUN_RETRY=1 "$SELF" "${ORIG[@]}"
+fi
 if [ -z "$WANT" ] && [ -n "$GOT" ]; then printf '%s\t%s\n' "$DOWNS" "$GOT" >> "$LEARNED"; echo "learned: $DOWNS = $GOT ($LEARNED)"; fi
 
 # the picked level runs: its start line, then three frame lines in the newest log

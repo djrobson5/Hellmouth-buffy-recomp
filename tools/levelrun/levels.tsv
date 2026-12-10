@@ -1,4 +1,10 @@
-# Level Select entries with HELLMOUTH_ALL_LEVELS: DOWN presses from the top, map name (checked in runs)
+# Level Select entries with HELLMOUTH_ALL_LEVELS: DOWN presses from the top, map name (each picked in a run)
 0	M00_SpanishMission_3
-28	HUB04
+27	HUB04
+29	M07_Docks_2
 30	M07_Docks_3
+31	M07_Docks_4
+32	M07_Docks_5
+33	M07_Docks_6
+34	HUB05
+35	M08_HighSchool_1
