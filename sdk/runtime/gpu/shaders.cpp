@@ -1,5 +1,6 @@
 #include "gpu/shaders.h"
 #include "gpu/vertex.h"
+#include "gpu/vp_decode.h"
 
 #include <algorithm>
 #include <cctype>
@@ -100,46 +101,23 @@ float fogfactor(float d) {
 }
 )";
 
-struct Tok {
-    const uint32_t* t;
-    uint32_t f(int sub, int bit, int len) const { return (t[sub] >> bit) & ((1u << len) - 1); }
-};
-
 const char* kMask[16] = {"", "w", "z", "zw", "y", "yw", "yz", "yzw", "x", "xw", "xz", "xzw", "xy", "xyw", "xyz", "xyzw"};
 const char* kLanes[5] = {"", "x", "xy", "xyz", "xyzw"};  // oFog takes one lane per mask bit, from x
-const char* kOut[16] = {"oPos", "", "", "oD0", "oD1", "oFog", "oPts", "oB0", "oB1", "oT0", "oT1", "oT2", "oT3", "", "", ""};
 
 // operand A 0, B 1, C 2
-std::string Src(const Tok& k, int which, uint16_t regs) {
-    uint32_t neg, sw[4], reg, mux;
-    if (which == 0) {
-        neg = k.f(1, 8, 1);
-        sw[0] = k.f(1, 6, 2), sw[1] = k.f(1, 4, 2), sw[2] = k.f(1, 2, 2), sw[3] = k.f(1, 0, 2);
-        reg = k.f(2, 28, 4), mux = k.f(2, 26, 2);
-    } else if (which == 1) {
-        neg = k.f(2, 25, 1);
-        sw[0] = k.f(2, 23, 2), sw[1] = k.f(2, 21, 2), sw[2] = k.f(2, 19, 2), sw[3] = k.f(2, 17, 2);
-        reg = k.f(2, 13, 4), mux = k.f(2, 11, 2);
-    } else {
-        neg = k.f(2, 10, 1);
-        sw[0] = k.f(2, 8, 2), sw[1] = k.f(2, 6, 2), sw[2] = k.f(2, 4, 2), sw[3] = k.f(2, 2, 2);
-        reg = k.f(2, 0, 2) << 2 | k.f(3, 30, 2), mux = k.f(3, 28, 2);
-        uint32_t ilu = k.f(1, 25, 3);
-        if (ilu >= 2 && ilu <= 6) sw[1] = sw[2] = sw[3] = sw[0];  // scalar ops read x
-    }
-    // mux: 1 temporary (R12 reads oPos), 2 input, 3 constant
+std::string Src(const VpTok& k, int which, uint16_t regs) {
+    VpOperand o = VpDecodeOperand(k, which);
     std::string base;
-    if (mux == 1) {
-        base = reg == 12 ? "oPos" : F("R%u", reg);
-    } else if (mux == 2) {
-        uint32_t v = k.f(1, 9, 4);
+    if (o.kind == kVpTemp) {
+        base = o.reg == 12 ? "oPos" : F("R%u", o.reg);
+    } else if (o.kind == kVpInput) {
+        uint32_t v = o.reg;
         base = (regs >> v) & 1 ? F("i.v%u", v) : (v == 3 ? "float4(1,1,1,1)" : "float4(0,0,0,1)");
     } else {
-        uint32_t cr = k.f(1, 13, 8);
-        base = k.f(3, 1, 1) ? F("c[clamp(a0 + %u, 0, 191)]", cr) : F("c[%u]", cr);
+        base = o.rel ? F("c[clamp(a0 + %u, 0, 191)]", o.cidx) : F("c[%u]", o.cidx);
     }
     const char* xyzw = "xyzw";
-    std::string s = F("(%s(%s).%c%c%c%c)", neg ? "-" : "", base.c_str(), xyzw[sw[0]], xyzw[sw[1]], xyzw[sw[2]], xyzw[sw[3]]);
+    std::string s = F("(%s(%s).%c%c%c%c)", o.neg ? "-" : "", base.c_str(), xyzw[o.sw[0]], xyzw[o.sw[1]], xyzw[o.sw[2]], xyzw[o.sw[3]]);
     return s;
 }
 
@@ -671,37 +649,32 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
     s += VsInputs(regs, decode);
     s += kVsPrologue;
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
-        Tok k{&prog[n]};
-        uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
+        VpTok k{&prog[n]};
+        VpInstr in = VpDecode(k);
+        uint32_t mac = in.mac, ilu = in.ilu;
         if (mac || ilu) {
             std::string a = Src(k, 0, regs), b = Src(k, 1, regs), c = Src(k, 2, regs);
             s += "    {\n";
             if (mac) s += "        precise float4 mr = " + MacExpr(mac, a, b, c) + ";\n";
             if (ilu) s += "        precise float4 ir = " + IluExpr(ilu, c) + ";\n";
-            uint32_t r = k.f(3, 20, 4), omask = k.f(3, 12, 4);
             if (mac == 13) {
                 s += "        a0 = mac_arl(mr.x);\n";
-            } else if (mac) {
-                uint32_t m = k.f(3, 24, 4);
-                if (ilu && r == 1) m = 0;
-                if (m && r <= 12) s += F("        %s.%s = mr.%s;\n", RegDest(r).c_str(), kMask[m], kMask[m]);
+            } else if (in.mac_mask) {
+                uint32_t m = in.mac_mask;
+                s += F("        %s.%s = mr.%s;\n", RegDest(in.mac_reg).c_str(), kMask[m], kMask[m]);
             }
-            if (ilu) {
-                uint32_t m = k.f(3, 16, 4), ir = mac ? 1 : r;
-                if (m && ir <= 12) s += F("        %s.%s = ir.%s;\n", RegDest(ir).c_str(), kMask[m], kMask[m]);
+            if (in.ilu_mask) {
+                uint32_t m = in.ilu_mask;
+                s += F("        %s.%s = ir.%s;\n", RegDest(in.ilu_reg).c_str(), kMask[m], kMask[m]);
             }
-            bool use_ilu = k.f(3, 2, 1) == 1;
-            if (omask && k.f(3, 11, 1) && ((use_ilu && ilu) || (!use_ilu && mac && mac != 13))) {
-                uint32_t o = k.f(3, 3, 8) & 0xF;
-                const char* src = use_ilu ? "ir" : "mr";
-                if (kOut[o][0]) {
-                    const char* msk = o == 5 ? kLanes[std::popcount(omask)] : kMask[omask];
-                    s += F("        %s.%s = %s.%s;\n", kOut[o], msk, src, msk);
-                }
+            if (in.writes_out) {
+                const char* src = in.use_ilu ? "ir" : "mr";
+                const char* msk = in.out == 5 ? kLanes[std::popcount(in.out_mask)] : kMask[in.out_mask];
+                s += F("        %s.%s = %s.%s;\n", kVpOut[in.out], msk, src, msk);
             }
             s += "    }\n";
         }
-        if (k.f(3, 0, 1)) break;  // last instruction
+        if (in.last) break;  // last instruction
     }
     s += kVsEpilogue;
     return s;

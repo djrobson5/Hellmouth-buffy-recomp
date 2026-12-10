@@ -345,3 +345,22 @@ What this port changed:
   with a depth range of 0 to 1, no projection came, the passes' shaders or images cannot be made, or the mask pass cannot be recorded (the
   upload ring or a descriptor pool is full: nothing has been changed by then). If a later pass cannot be recorded, that fade's shadow is lost
   for the frame (the stencil is already back to 0). `tools/check_shadow.sh` compiles the shaders to SPIR-V and validates them.
+- **The vertex program's microcode fields, in one place, and an analysis of which part of a lighting program could run for each pixel**
+  (`sdk/runtime/gpu/vp_decode.h`, `split.h`, `split.cpp`). The operand and destination fields that `VertexProgramHlsl` read inline (`Tok`, `Src`, the
+  write rules of the MAC half, the ILU half and the output) moved into `vp_decode.h` (`VpTok`, `VpDecodeOperand`, `VpDecode`), and `shaders.cpp` calls
+  them; what it writes is the same byte for byte. `SplitVertexProgram(words, regs, limits)` (no GPU, no game memory) takes the microcode and
+  the draw's `regs` and traces `oD0` back through the data flow of each lane of each half of each instruction (writes in the order the HLSL has them:
+  the MAC half's register, the ILU half's, which is R1 when there is a MAC half, then the output; every operand read before any of them). The vertex side is
+  every lane in that trace that reads an attribute present in `regs`, a constant indexed by `a0` or oPos (R12), and what those read in turn; the pixel
+  side is the rest; the cut is the lanes the pixel side reads that the vertex side defines (and an `oD0` lane the vertex side defines), counted as
+  values (a dp3, dph, dp4, rcp, rcc or rsq is one value however many lanes it writes) and as float4. It returns the cut as (register, lane, defining
+  instruction and half), the pixel halves with their lanes in program order, for each of them the outputs that also need it (`feeds`), the cut
+  registers the pixel side writes again, `seed_conflicts` (two values read through one register lane, or a pixel write to a cut lane before the last read of
+  it, which a pixel shader that seeds registers from the cut would get wrong; none in the game's programs), and whether the program qualifies: the
+  pixel side reads a constant of the caller's light ranges (`VpSplitLimits::light`; for Buffy c170 to c181 and c105 to c112), nothing only the vertex
+  has, `oB0` and `oB1` are not written, and the cut fits `max_cut_float4` (default 4); if not, the reason (`VpSplitFallback`). Nothing calls it yet. The
+  rule is the survey's (`split.py`, T119), which re-ran the pixel side from the cut for 1040 real vertices and got `oD0` bit for bit. `tools/check_split.sh`
+  (`split_check.cpp`, `split_cases.h`) checks it over made up programs and random microcode (under the address and undefined behaviour sanitizers); with
+  `SPLIT_FIXTURES=<folder of the survey's dumps>` it also compares the split of each of the game's 11 dumped programs with split.py's (`split_expect.py`
+  writes split.py's results as text under `build/split`; none of the game goes in the repository), and always that `VertexProgramHlsl` writes the same HLSL
+  as `shaders.cpp` at commit f4c2a5b (`git show`) for the made up programs, the game's own and 4000 random microcode programs (`hlsl_dump.cpp`).
