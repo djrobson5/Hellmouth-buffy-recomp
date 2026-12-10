@@ -368,3 +368,22 @@ What this port changed:
   `SPLIT_FIXTURES=<folder of the survey's dumps>` it also compares the split of each of the game's 11 dumped programs with split.py's (`split_expect.py`
   writes split.py's results as text under `build/split`; none of the game goes in the repository), and always that `VertexProgramHlsl` writes the same HLSL
   as `shaders.cpp` at commit f4c2a5b (`git show`) for the made up programs, the game's own and 4000 random microcode programs (`hlsl_dump.cpp`).
+- **A settings list that knows the game** (`sdk/runtime/app/app.h`, `settings_list.cpp`, `settings.cpp`, `overlay.cpp`, `core/settings_file.h`,
+  `sdk/harness/app_headless.cpp`). The menu, `--describe-settings` and the settings file showed every host setting to every game, so a game that did not
+  have the code behind one (Chaos Bleeds and the longer shadow distance) showed a switch that did nothing, and turned it off in a `load` hook that the
+  headless harness never ran. `GameInfo::features` now lists what the game supplies (`widescreen`, `screen_hud`, `scene_marks`, `shadow_fade`,
+  `far_shadows`, `mouse_aim`, `system_link`), and `GameInfo::checked` lists the host settings that act on any game and that it has checked
+  (`graphics.generate_mips`, `graphics.smooth_2d`). A new `cfg::Desc::feature` names the feature a host setting needs and `cfg::Desc::needs_check`
+  marks one that needs a check; `settings_list.cpp` sets them (`Needs`, `Checked`). `SettingsList()` leaves out a setting whose feature the game does not list, so
+  the menu, `--describe-settings` and the settings file lose it together. A setting that needs a check is shown, and starts off unless the game lists it. The
+  values are made at the source: `ApplyGameSettings(Settings&)` turns every such bool off in each `Get()` (the window host's in `settings.cpp`, the harness's in
+  `app_headless.cpp`) before the file is read. A hidden setting is not in the list, so no file value reaches it and an old `hud_edges = true` stays unread;
+  a checked-type setting is in the list, so the player's own value in the file still wins. `HostSettings(Settings&)` is the unfiltered list that both use.
+  Three settings follow from what `GameInfo` already has: `keyboard.mouse_menus` is there only with `in_menus` (a derived feature, not one a game can list),
+  `achievements.notify` with `achievements` or `recomp_achievements_id`, and `discord.*` with `discord_app_id` as before; `[controls]` still follows `remap_controls`.
+  `kLive`, `IsLive` and `PageOf` (which settings the in-game menu shows and on which page) moved from `overlay.cpp` into `settings_list.cpp` as `kLiveMac`,
+  `kLiveWindows`, `IsLive`, `IsLiveOn(windows, d)` and `PageOf`, so that a check can read both platforms' lists; the menu's drawing is unchanged and the
+  platform filter stays under the new one. For Hellmouth the list loses `network.join_ip` (the game does not use XNet) and `keyboard.mouse_menus` (it has no
+  `in_menus`); the Mac menu and the Mac `--describe-settings` are the same, and the Windows menu loses Mouse in the menus. `tools/check_settings_filter.sh`
+  (`settings_filter_check.cpp`, in `gates.sh`) builds the check for a game with nothing, a game with everything, one with only a Recomp Achievements id, one
+  whose `presets` and `live_settings` name settings the filter removes (they must be found), and Hellmouth's own `game_info.cpp`.

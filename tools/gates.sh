@@ -19,6 +19,9 @@
 # and tools/check_shadow.sh (the same for the soft shadow edge shaders, and the blur's taps for a range of picture heights)
 # and tools/check_key_edit.sh (the rules for changing a key from the in-game menu: moving, adding, removing, the refused hotkeys, the reset)
 # and tools/check_hud_place.sh (the rule that puts a piece of the HUD at the left or right edge of a wide frame or leaves it centred, and the HUD item's viewport)
+# and tools/check_settings_filter.sh (the game-aware settings list: which host settings a game's GameInfo declaration leaves in the menu, --describe-settings and
+# the settings file, that the ones it leaves out are off whatever a settings file says, the checked-type ones start off, presets and live_settings name nothing that is
+# left out, and Hellmouth's own list and in-game menu; needs toml++ from an earlier CMake build, as the harness does)
 # and tools/check_split.sh (the split of a vertex program into a per vertex and a per pixel part, over made up programs and random microcode, and that VertexProgramHlsl's
 # output is byte for byte what it was before the microcode decoding was shared; with SPLIT_FIXTURES=<folder> also the game's own programs against the survey's split.py).
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
@@ -86,6 +89,7 @@ counted "ao shaders" "$LOGS/check-ao.log" 'bash tools/check_ao.sh'
 counted "shadow shaders" "$LOGS/check-shadow.log" 'bash tools/check_shadow.sh'
 counted "key edit" "$LOGS/check-key-edit.log" 'bash tools/check_key_edit.sh'
 counted "hud place" "$LOGS/check-hud-place.log" 'bash tools/check_hud_place.sh'
+counted "settings filter" "$LOGS/check-settings-filter.log" 'bash tools/check_settings_filter.sh'
 counted split "$LOGS/check-split.log" 'bash tools/check_split.sh'
 
 if [ "$WIN" = 1 ]; then
