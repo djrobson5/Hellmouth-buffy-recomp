@@ -19,8 +19,9 @@
 # or right edge of a wide frame or leaves it centred, and the HUD item's viewport).
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
 # recomplauncher.json check and both audits), sim_first_start.sh.
-# Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app),
-# the game-code-dylib build with llvm-mingw (build/app-dylib), check_game_code_dylib.sh and
+# Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app) and
+# tools/check_describe_settings.sh over it (the settings the game declares, as --describe-settings lists them, against tools/describe-settings.json: what
+# the SDK's menu checks, which run over a made up game, cannot say of this game's own GameInfo; the Mac host's list, so not in a --windows run), the game-code-dylib build with llvm-mingw (build/app-dylib), check_game_code_dylib.sh and
 # tools/mac/sim_first_start_mac.sh (the Mac first start, without a window, from the disc) and keeper_check.sh over the built program, and with MAC_DEPS the same build against the
 # source-built libraries (build/app-dylib-deps), check_game_code_dylib.sh, the first start again, Buffy --check-game-code (loads the game
 # code without a window), tools/mac/check_mac_deps.sh, tools/package_mac.sh (Buffy.app and the zip, with the recomplauncher.json check and the
@@ -108,6 +109,7 @@ if [ "$MAC" = 1 ]; then
     run "mac build" "$LOGS/mac-build.log" 'env -u MAC_DEPS sdk/host/build.sh -r . -g generated/game -o build/app -n Buffy'
     [ -x build/app/Buffy ] || fail "mac build" "$LOGS/mac-build.log" "build/app/Buffy was not made"
     echo "OK mac build"
+    counted "describe settings" "$LOGS/check-describe-settings.log" 'bash tools/check_describe_settings.sh build/app/Buffy'
     run "mac dylib build" "$LOGS/mac-dylib-build.log" 'env -u MAC_DEPS sdk/host/build.sh -r . -g generated/game -o build/app-dylib -n Buffy --game-code-dylib'
     echo "OK mac dylib build"
     counted "dylib" "$LOGS/check-dylib.log" 'bash tools/check_game_code_dylib.sh build/app-dylib'
