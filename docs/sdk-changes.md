@@ -426,7 +426,8 @@ What this port changed:
   at 36 and 28 pixels; Liberation Sans stays the default font for the achievement notes, subtitles and the frame counter. `cfg::Desc` has a trailing `unit` ("%", " ms")
   the menu appends to a slider's value; `--describe-settings` is unchanged. `ach::Def` has `points` (the menu's Achievements page and `tools/check_recomp_achievements.py`
   read them), `ach::Entries()` and `ach::MenuIcon()` replace `ach::DrawList()`, and `GameInfo::menu_picture` (a PNG in the data folder and the part of it to show: Hellmouth's is all of the 256 square `Buffy.png` the first start makes) is the picture
-  beside the title; the renderer gives pictures through `app::g_ui_picture` (Vulkan has it; Direct3D 12 has none yet, so there the menu draws without the game's picture and the achievements' pictures). `tools/check_menu_paint.sh` paints every screen into draw lists and
+  beside the title; the renderers give pictures through `app::g_ui_picture` (Vulkan as before, Direct3D 12 now: `D3D12Backend::UiPicture`, a slot in `ui_heap_` after the
+  font's for each file, kept until the renderer goes, a file that cannot be read remembered as none). `tools/check_menu_paint.sh` paints every screen into draw lists and
   rasterizes them in software (no window, no graphics card), checks the glyphs, the corners, where the design's parts are and what a press says, and with a folder as its
   argument writes the screens as PNG files.
   - `XBE_MENU_OPEN=<screen>[:pad]`: a debug aid, inert when unset. A second or so into the run the menu opens by itself on that screen (`:pad` shows the controller's hints):

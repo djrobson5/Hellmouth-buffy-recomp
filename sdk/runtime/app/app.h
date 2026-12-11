@@ -428,7 +428,7 @@ void Pace();
 bool OverlayOpen();
 extern std::atomic<bool> g_ui_ready;         // not Windows: the renderer draws ImGui, so the menu can open
 // a PNG as a picture for ImGui, kept until the renderer goes: null if it can't be read. Only in the renderer's ImGui frame. The
-// pointer itself is null where the renderer has no way yet (Direct3D 12).
+// pointer itself is null before the renderer has started and after it has gone (both renderers have it).
 extern void* (*g_ui_picture)(const std::filesystem::path& png);
 void OverlayToggle();                        // not Windows, window thread: F10
 bool OverlayEscape();                        // not Windows, window thread: true if the menu took the key

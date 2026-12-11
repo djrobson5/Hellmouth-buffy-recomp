@@ -59,6 +59,8 @@ constexpr uint64_t kUploadSize = 64ull << 20;
 // a draw starting with less than this left in the frame's ring waits for the GPU and starts the ring over
 constexpr uint64_t kUploadReserve = 8ull << 20;
 constexpr uint32_t kSrvCount = 3 * 32768;
+constexpr uint32_t kUiPictures = 64;  // the pictures the menu may have (the game's, and one for each achievement)
+constexpr uint32_t kUiPictureSide = 4096;  // the largest side of one that is made
 constexpr uint32_t kSamplerCount = 2048;
 constexpr uint32_t kRtvCount = 1024;
 constexpr uint32_t kDsvCount = 256;
@@ -621,7 +623,18 @@ private:
     bool CreateTargetView(Target& t);
     // UploadTarget, then its step
     void UploadTarget(Target& t, const Surface& s);
-    ComPtr<ID3D12Resource> CreatePixelTexture(const std::vector<uint8_t>& px, uint32_t pitch, uint32_t w, uint32_t h);
+    ComPtr<ID3D12Resource> CreatePixelTexture(const std::vector<uint8_t>& px, uint32_t pitch, uint32_t w, uint32_t h,
+                                              DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM);
+    // app::g_ui_picture: a PNG as a texture ImGui can draw (its id is the GPU handle of a slot in ui_heap_ after the font's), made once for each file,
+    // kept until the renderer goes. Null for a file that cannot be read or made, which is remembered, and when the slots are used up.
+    void* UiPicture(const std::filesystem::path& file);
+    struct UiPictureEntry {
+        ComPtr<ID3D12Resource> res;
+        void* id = nullptr;  // null: this file gave none
+    };
+    std::unordered_map<std::string, UiPictureEntry> ui_pictures_;
+    uint32_t ui_inc_ = 0;
+    uint32_t ui_next_ = 1;  // the next free slot of ui_heap_ (0 is the font's)
     // Clear's arguments past the state
     struct ClearArgs {
         uint32_t count;
@@ -880,6 +893,9 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     CreateGammaLut();
     ImGui_ImplDX12_Init(dev_.Get(), kFrames, bb_fmt_, ui_heap_.Get(),
                         ui_heap_->GetCPUDescriptorHandleForHeapStart(), ui_heap_->GetGPUDescriptorHandleForHeapStart());
+    static D3D12Backend* self;
+    self = this;
+    app::g_ui_picture = [](const std::filesystem::path& file) { return self->UiPicture(file); };
     LoadSettings();
     Begin();
     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f (%.2f across)", width, height, bb_w_, bb_h_, scale_,
@@ -1064,7 +1080,7 @@ void D3D12Backend::CreateHeaps() {
     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
     rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvCount + kFrames + 2 * kMotionSlots, false, rtv_heap_);
     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
-    CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true, ui_heap_);
+    ui_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1 + kUiPictures, true, ui_heap_);
     for (uint32_t i = kRtvCount; i-- > 0;) free_rtv_.push_back(i);
     for (uint32_t i = kDsvCount; i-- > 0;) free_dsv_.push_back(i);
 }
@@ -1928,23 +1944,60 @@ std::vector<uint8_t> LatchCpuChanges(Target& t) {
 
 // BGRA pixels into a new w x h texture, left as a shader resource
 ComPtr<ID3D12Resource> D3D12Backend::CreatePixelTexture(const std::vector<uint8_t>& px, uint32_t pitch, uint32_t w,
-                                                        uint32_t h) {
+                                                        uint32_t h, DXGI_FORMAT fmt) {
     ComPtr<ID3D12Resource> tex;
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
-    D3D12_RESOURCE_DESC td = Texture2DDesc(DXGI_FORMAT_B8G8R8A8_UNORM, w, h);
-    dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                  IID_PPV_ARGS(&tex));
+    D3D12_RESOURCE_DESC td = Texture2DDesc(fmt, w, h);
+    if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                             IID_PPV_ARGS(&tex))) ||
+        !tex)
+        return nullptr;
     uint32_t row = UploadPitch(w * 4);
     Alloc a = Upload(uint64_t(row) * h, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
     for (uint32_t y = 0; y < h; y++) std::memcpy(a.cpu + size_t(y) * row, &px[size_t(y) * pitch], w * 4);
     D3D12_TEXTURE_COPY_LOCATION dst{tex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     D3D12_TEXTURE_COPY_LOCATION src{a.res, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
     src.PlacedFootprint.Offset = a.off;
-    src.PlacedFootprint.Footprint = {DXGI_FORMAT_B8G8R8A8_UNORM, w, h, 1, row};
+    src.PlacedFootprint.Footprint = {fmt, w, h, 1, row};
     cl_->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_COPY_DEST;
     Transition(tex.Get(), st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     return tex;
+}
+
+void* D3D12Backend::UiPicture(const std::filesystem::path& file) {
+    const std::string key = file.string();
+    if (const auto known = ui_pictures_.find(key); known != ui_pictures_.end()) return known->second.id;
+    UiPictureEntry& entry = ui_pictures_[key];  // a failure stays as it is: the file is not tried again every frame
+    pack::Image png;
+    if (!dev_ || !ui_heap_ || !pack::ReadPng(file, png) || png.levels.empty() || png.levels[0].empty()) {
+        LOGI("d3d12: no picture from %s", key.c_str());
+        return nullptr;
+    }
+    const uint32_t w = png.width, h = png.height;
+    if (!w || !h || w > kUiPictureSide || h > kUiPictureSide || png.levels[0].size() < size_t(w) * h * 4) {
+        LOGI("d3d12: no picture from %s (%ux%u)", key.c_str(), w, h);
+        return nullptr;
+    }
+    if (ui_next_ >= 1 + kUiPictures) {
+        LOGI("d3d12: no room for the picture %s", key.c_str());
+        return nullptr;
+    }
+    ComPtr<ID3D12Resource> tex = CreatePixelTexture(png.levels[0], w * 4, w, h, DXGI_FORMAT_R8G8B8A8_UNORM);
+    if (!tex) {
+        LOGI("d3d12: no picture from %s (the texture was not made)", key.c_str());
+        return nullptr;
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sv.Texture2D.MipLevels = 1;
+    const uint32_t slot = ui_next_++;
+    dev_->CreateShaderResourceView(tex.Get(), &sv, Cpu(ui_heap_.Get(), slot, ui_inc_));
+    entry.res = tex;
+    entry.id = reinterpret_cast<void*>(static_cast<uintptr_t>(Gpu(ui_heap_.Get(), slot, ui_inc_).ptr));  // what ImGui's backend reads back as the handle
+    return entry.id;
 }
 
 // CPU pixels of a color surface into its host target, scaled
@@ -2557,6 +2610,8 @@ void D3D12Backend::WarmUp(std::vector<PsoKey> keys) {
 }
 
 D3D12Backend::~D3D12Backend() {
+    app::g_ui_picture = nullptr;  // the menu's pictures go with the heap they are in
+    ui_pictures_.clear();
     warm_stop_ = true;
     if (warm_.joinable()) warm_.join();
     if (pso_list_) std::fclose(pso_list_);
