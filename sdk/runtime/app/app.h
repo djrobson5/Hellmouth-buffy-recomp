@@ -104,6 +104,7 @@ struct Settings {
     bool soft_shadows = false;             // [graphics] soft_shadows: the shadows' edges blurred a little (Vulkan renderer only; gpu/shadow.h)
     bool far_shadows = false;              // [graphics] far_shadows: other characters' shadows are drawn up to 1000 units from the camera, not 350 (the game's: src/game/shadows.cpp)
     uint32_t speakers = 0;                 // [audio] speakers: 0 auto (5.1 when the output device has 6 or more channels), 1 stereo, 2 5.1, 3 spatial headphones (Mac only)
+    bool menu_sounds = true;               // [audio] menu_sounds: the in-game menu's own sounds (audio/menu_sound.h), at a fixed quiet level
     // [input], as ROTK Fix's controller options; 0 deadzone and threshold leave it to the game, as on the console
     uint32_t vibration = 100;              // 0 to 100, rumble strength
     uint32_t stick_deadzone = 0;           // 0 to 50, % of a stick's travel read as centred

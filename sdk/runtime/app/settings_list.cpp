@@ -236,6 +236,7 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "in surround; music and the rest stay in front." SPEAKERS_SPATIAL,
          nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1", "headphones"}, nullptr, nullptr,
          {"Auto", "Stereo", "5.1 surround", "Spatial headphones"}, audio::OfferedSpeakerChoices(kSpatialOutput)},
+        {"audio", "menu_sounds", Type::Bool, "Menu sounds", "Sounds as you move around this menu and change settings.", &s.menu_sounds},
         Needs("system_link", {"network", "join_ip", Type::String, "Co-op host address",
          "Also looks for a co-op host at this address, past the local network. Empty searches the local network only.",
          nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"}),
@@ -355,14 +356,14 @@ const char* const kLiveMac[] = {
     "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
     "textures.replace", "textures.dump", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
     "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity",
-    "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify"};
+    "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify", "audio.menu_sounds"};
 const char* const kLiveWindows[] = {
     "display.show_fps", "display.vsync", "display.render_percent", "graphics.upscaler", "graphics.upscaler_quality", "graphics.anti_aliasing",
     "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening", "graphics.smooth_2d",
     "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges", "graphics.movie_display",
     "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.speakers", "input.vibration", "input.stick_deadzone",
     "input.trigger_threshold", "window.pause_unfocused", "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y", "keyboard.mouse_menus", "keyboard.enabled",
-    "keyboard.player", "achievements.notify", "discord.enabled"};
+    "keyboard.player", "achievements.notify", "discord.enabled", "audio.menu_sounds"};
 }  // namespace
 
 bool IsLiveOn(bool windows, const cfg::Desc& d) {

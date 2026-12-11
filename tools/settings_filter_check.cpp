@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
     Check(!Has(shown, "discord.enabled") && !Has(shown, "discord.app_id"), "bare game: no Discord settings without an application id");
     Check(!Has(shown, "controls.a"), "bare game: no [controls] without remap_controls");
     for (const char* k : {"display.mode", "display.vsync", "graphics.anti_aliasing", "graphics.brightness", "graphics.colour_look", "textures.replace",
-                          "input.vibration", "audio.speakers", "window.pause_unfocused", "keyboard.enabled", "keyboard.player"})
+                          "input.vibration", "audio.speakers", "audio.menu_sounds", "window.pause_unfocused", "keyboard.enabled", "keyboard.player"})
         Check(Has(shown, k), std::string("bare game: the general setting ") + k + " is shown");
     // a settings file from a player (or an older build) holds values for settings this game doesn't have; checked ones take the file's value
     const std::string stale =
@@ -320,6 +320,7 @@ int main(int argc, char** argv) {
           "Hellmouth: the list is every host setting but network.join_ip and keyboard.mouse_menus (left out: " + Join(removed) + ")");
     Check(Has(shown, "gameplay.mid_level_checkpoints") && Has(shown, "achievements.notify"), "Hellmouth: its own setting and the achievement notes are shown");
     Check(!Has(shown, "discord.enabled") && Has(shown, "controls.a"), "Hellmouth: no Discord (no application id), [controls] shown");
+    Check(Has(shown, "audio.menu_sounds") && s.menu_sounds && ValueIs(list, "audio.menu_sounds", "true"), "Hellmouth: Menu sounds is there, and on by default");
     // every setting it shows starts as it did before the filter, and its order is the SDK's
     bool same = true;
     {
@@ -350,6 +351,13 @@ int main(int argc, char** argv) {
             if (!Has(now, k)) gone += (gone.empty() ? "" : ", ") + k;
         const std::string want = windows ? "keyboard.mouse_menus" : "";
         Check(gone == want, std::string("Hellmouth: the ") + (windows ? "Windows" : "Mac") + " menu loses [" + gone + "], as the design says [" + want + "]");
+    }
+    // Menu sounds is on both platforms' menus, on the Game page
+    for (bool windows : {false, true}) {
+        bool on_game_page = false;
+        for (const cfg::Desc& d : list)
+            if (Key(d) == "audio.menu_sounds") on_game_page = app::IsLiveOn(windows, d) && app::PageOf(d) == 2;
+        Check(on_game_page, std::string("Hellmouth: Menu sounds is on the Game page of the ") + (windows ? "Windows" : "Mac") + " menu");
     }
     // the settings text starts the same: the hidden ones are not written
     Check(cfg::Text(list).find("join_ip") == std::string::npos && cfg::Text(list).find("mouse_menus") == std::string::npos,

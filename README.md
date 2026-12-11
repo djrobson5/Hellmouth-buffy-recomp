@@ -485,6 +485,9 @@ except where it says otherwise.
   headphones", also in its launcher) plays that 5.1 mix through Apple's spatial audio renderer for headphones and AirPods, so the sounds come
   from around you; auto never picks it, and Windows does not offer it (a settings file that says it there plays stereo). It changes while you
   play. The log's `audio: speakers` line says what is playing and why.
+- `[audio] menu_sounds` (on by default), or the menu's "Menu sounds" (F10, on the Game page), gives the F10 menu small sounds of its own as you move
+  around it, change a setting, open and close it. The program makes them itself (there are no sound files), at one quiet level, and plays them over the
+  game's sound, so the closing sound is heard as the game goes on. `false` keeps the menu silent.
 - `[graphics] renderer = 0` uses the software renderer, at a few pictures a second. The game also falls back on it if MoltenVK
   can't start.
 

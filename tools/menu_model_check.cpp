@@ -74,6 +74,7 @@ struct Rig {
     bool windows = false;
     bool keyboard = true, sounds = true;
     bool achievements = true;
+    bool sounds_from_setting = false;  // sounds_on reads [audio] menu_sounds, as the painter's does
     std::vector<cfg::Desc> made_up;  // when not empty, the settings list
     keys::Map map;
     std::vector<std::string> changed;     // the settings the menu said it changed
@@ -91,7 +92,7 @@ struct Rig {
         e.windows = windows;
         e.settings = [this] { return made_up.empty() ? app::SettingsList() : made_up; };
         e.keyboard_on = [this] { return keyboard; };
-        e.sounds_on = [this] { return sounds; };
+        e.sounds_on = [this] { return sounds_from_setting ? app::Get().menu_sounds : sounds; };
         e.achievements = [this] {
             std::vector<AchRow> v;
             if (achievements) {
@@ -433,6 +434,33 @@ int main() {
             (void)plain;
         }
         Check(few, "every live slider takes between 2 and 60 presses from end to end" + (worst.empty() ? std::string() : " (not:" + worst + ")"));
+    }
+
+    // ---- the menu sounds setting ----
+    for (bool windows : {false, true}) {
+        Rig rig;
+        rig.windows = windows;
+        rig.sounds_from_setting = true;
+        Menu m(rig.MakeEnv());
+        app::Settings& s = app::Get();
+        const std::string p = windows ? "windows: " : "mac: ";
+        Check(s.menu_sounds, p + "[audio] menu_sounds is on by default");
+        m.Open(0, Source::Key);
+        ToPage(m, 2, 0);
+        const int at = IndexOf(m, "audio.menu_sounds");
+        const Row row = at >= 0 ? m.ItemRow(at) : Row{};
+        Check(at >= 0 && row.kind == RowKind::Bool && row.label == "Menu sounds" && row.help == "Sounds as you move around this menu and change settings." && row.on,
+              p + "Menu sounds is a switch on the Game page, on, with its help");
+        FocusOn(m, at, 0);
+        Result r = m.Press(Button::Right, Source::Key, 0);
+        Check(Cue(r) == MenuCue::None && !s.menu_sounds, p + "turning menu sounds off is silent itself (it is asked after the change)");
+        Check(Cue(m.Press(Button::Up, Source::Key, 0)) == MenuCue::None && Cue(m.Press(Button::Down, Source::Key, 0)) == MenuCue::None &&
+                  Cue(m.Press(Button::PageNext, Source::Key, 0)) == MenuCue::None,
+              p + "with them off, moving and changing page make no sound");
+        m.Press(Button::PagePrev, Source::Key, 0);
+        FocusOn(m, at, 0);
+        r = m.Press(Button::Right, Source::Key, 0);
+        Check(Cue(r) == MenuCue::On && s.menu_sounds, p + "turning them on has its On sound");
     }
 
     // ---- the page change ----

@@ -31,6 +31,7 @@
 
 #include "app/app.h"
 #include "audio/audio.h"
+#include "audio/menu_sound.h"
 #include "audio/wav_dump.h"
 #include "audio/wave_format.h"
 #include "core/log.h"
@@ -55,6 +56,7 @@ std::atomic<bool> g_output{false};  // the sound thread has a device
 void StartOutput(Mixer render) {
     std::thread([render] {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        menu_sound::Init();  // the menu's sounds, made once
         IXAudio2* xa = nullptr;
         IXAudio2MasteringVoice* master = nullptr;
         IXAudio2SourceVoice* voice = nullptr;
@@ -292,6 +294,9 @@ void StartOutput(Mixer render) {
                 for (size_t i = 0; i < samples; i++) peak = std::max(peak, std::fabs(b[i]));
                 if (app::Muted()) std::fill(b, b + samples, 0.0f);
             }
+            // the menu's sounds go over whatever is there, the game's mix or the silence: held or not (the close sound plays as the game resumes), on the
+            // front pair of 5.1 and on both of stereo; after the peak above, which is the game's mix
+            menu_sound::Mix(b, kFrames, channels);
             dump.Write(b, kFrames);
             if (!voice) {
                 // without a voice the mixer still takes its time: the game waits on its sounds ending

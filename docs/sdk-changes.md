@@ -399,3 +399,14 @@ What this port changed:
   (the settings list, keys now and apply, default keys, the achievements, the change hook, whether menu sounds are on), so `harness/build.sh` builds it with `settings_list.cpp`
   (it needs nothing the harness lacks). Each event returns a `Result` with the sound cue (`audio::MenuCue`) to play and what happened (`closed`, `save`,
   `quit_game`); `HoldRepeat` turns a held direction into repeated presses as ImGui's navigation did. `overlay.cpp` is not yet drawn from it.
+- **The in-game menu's sounds** (`sdk/runtime/audio/menu_sound.h`, `menu_sound.cpp`; `app.h`, `settings_list.cpp`; `host/audio_sdl.cpp`, `audio/xaudio2.cpp`;
+  `tools/menu_sound_check.cpp`, run by `tools/check_menu_model.sh`). The twelve cues of `audio::MenuCue` are made once as the sound thread starts, from the approved mock's
+  recipes (a sine or triangle oscillator with an exponential frequency and gain, the gain 0.0001 up to its value in 8 ms and down again; band-passed white noise,
+  Q 3, with the centre frequency sweeping exponentially), using the Web Audio formulas, so no sound file ships; the noise comes from a fixed seed and the buffers are
+  the same every time. Adjust's pitch is 420 + value * 700 Hz from a table of 64. `Play(cue, value)` is lock free from any thread (a ring of 64 codes; a
+  flood loses the oldest); `Mix(out, frames, channels)` is called by both sound outputs for every piece they send, after the game's mix or its silence and
+  not tied to `app::Held()`, so the close sound plays as the game resumes: it adds the cue to the front left and right (stereo, the front pair of 5.1, and the stereo that
+  spatial headphones end as, after the spatial mixer) and leaves the rest of the piece alone, and with no cue playing does not touch it. XAudio2's `peak`
+  (the game's mix, for the report lines) and every `audio:` log line are as they were. `[audio] menu_sounds` (a switch, on by default, "Menu sounds", on the
+  Game page, in both `kLive` lists) is what the menu model's `Env::sounds_on` reads, asked after a change, so turning it off is silent and turning it on is heard.
+  Nothing plays them yet: the painter (`overlay.cpp`) calls `Play` with each event's cue.

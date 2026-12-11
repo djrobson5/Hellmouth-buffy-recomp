@@ -23,6 +23,7 @@
 
 #include "app/app.h"
 #include "audio/audio.h"
+#include "audio/menu_sound.h"
 #include "audio/wav_dump.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -40,6 +41,7 @@ const char* ModeName(Out out) { return out == Out::Spatial ? "spatial headphones
 
 void StartOutput(Mixer render) {
     std::thread([render] {
+        menu_sound::Init();  // the menu's sounds, made once
         constexpr uint32_t kFrames = kRate / 100;
         SDL_AudioSpec dev{};
         const uint32_t dev_channels = SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &dev, nullptr) ? uint32_t(dev.channels) : 2;
@@ -141,12 +143,17 @@ void StartOutput(Mixer render) {
                 }
                 if (app::Muted()) std::fill(d.begin(), d.end(), 0.0f);
             }
+            // the report's peak is the game's mix, before the menu's sounds go over it (as xaudio2.cpp has it)
+            if (log)
+                for (uint32_t i = 0; i < kFrames * out_channels; i++) peak = std::max(peak, std::fabs(d[i]));
+            // the menu's sounds go over whatever is there, the game's mix or the silence: held or not (the close sound plays as the game resumes). d is what
+            // the device gets, so this is the front pair of the 5.1 output, both of the stereo and of the spatial headphones' (which are stereo by now)
+            audio::menu_sound::Mix(d.data(), kFrames, out_channels);
             dump.Write(d.data(), kFrames);
             if (s) SDL_PutAudioStreamData(s, d.data(), int(bytes));
             // without a device the mixer still takes its time: the game waits on its sounds ending
             else std::this_thread::sleep_for(std::chrono::milliseconds(10));
             if (log) {
-                for (uint32_t i = 0; i < kFrames * out_channels; i++) peak = std::max(peak, std::fabs(d[i]));
                 if (++n % 100 == 0) {
                     LOGR("audio: %u pieces, peak %.3f, %d bytes queued", n, peak, s ? SDL_GetAudioStreamQueued(s) : 0);
                     peak = 0;
