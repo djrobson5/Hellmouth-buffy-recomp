@@ -444,3 +444,8 @@ What this port changed:
   of `Buffy.png` named in the code (the same pixels for Hellmouth, whose picture is `Buffy.png` whole); `--print-paths` names the same file on its `icon` line (and prints
   that line in a static build only for a game that sets the flag). The Windows window and shortcut icons still come from `Buffy.ico` (`window_icon.cpp`, `shortcut.cpp`).
   `tools/check_xbe_icon.sh` (in `tools/gates.sh`) decodes XPR0 resources and XBEs it makes itself and checks the pixels, the PNG and every refusal; no game data.
+
+- **The Dock icon has Apple's shape (2026-12-10).** macOS shows a window icon as it is given, so the full-square picture sat in the Dock as a
+  hard square. `SetAppIcon` (sdk/host/main.cpp) now scales the menu picture's part into a rounded square on Apple's grid (824 in 1024,
+  corners of 185, as tools/make_icon.py) with transparent space around it, 512 px, a pixel of soft edge (`AppleIconShape`).
+

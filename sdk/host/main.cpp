@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <poll.h>
 
@@ -195,6 +197,43 @@ void CloseLogOnCrash() {
 // has it made from its XBE's dashboard icon before this. It is used in an app too (the app's own icon, from bundle.sh, is what the Dock shows
 // until the window is up). A build outside an app has nothing for macOS to take an icon from, and the Dock would show a bare executable's:
 // icon.png beside it, when there is one.
+// A Mac app icon is a rounded square on Apple's grid (a shape of 824 in a 1024 canvas, corners of 185: tools/make_icon.py), with
+// transparent space around it; macOS shows a window icon as it is given, so a full-square picture would sit in the Dock as a hard
+// square. The picture's part (whole texels x0..x1, y0..y1) is scaled bilinearly into that shape, the corners with a pixel of soft edge.
+std::vector<uint8_t> AppleIconShape(const gpu::pack::Image& image, int x0, int y0, int x1, int y1, int size) {
+    std::vector<uint8_t> out(size_t(size) * size_t(size) * 4, 0);
+    const float shape = float(size) * 824.0f / 1024.0f, corner = float(size) * 185.0f / 1024.0f, edge = (float(size) - shape) / 2;
+    const int width = int(image.width);
+    const uint8_t* src = image.levels[0].data();
+    const float sw = float(x1 - x0), sh = float(y1 - y0);
+    auto texel = [&](int x, int y, int c) {
+        x = std::clamp(x, x0, x1 - 1), y = std::clamp(y, y0, y1 - 1);
+        return float(src[(size_t(y) * size_t(width) + size_t(x)) * 4 + size_t(c)]);
+    };
+    for (int py = 0; py < size; py++)
+        for (int px = 0; px < size; px++) {
+            const float fx = float(px) + 0.5f - edge, fy = float(py) + 0.5f - edge;  // in the shape
+            // distance outside the rounded square (negative inside), for a one-pixel soft edge
+            const float qx = std::max(std::fabs(fx - shape / 2) - (shape / 2 - corner), 0.0f);
+            const float qy = std::max(std::fabs(fy - shape / 2) - (shape / 2 - corner), 0.0f);
+            const float outside = std::sqrt(qx * qx + qy * qy) - corner;
+            const float flat_x = std::fabs(fx - shape / 2) - shape / 2, flat_y = std::fabs(fy - shape / 2) - shape / 2;
+            const float d = (qx > 0 && qy > 0) ? outside : std::max(flat_x, flat_y);
+            const float cover = std::clamp(0.5f - d, 0.0f, 1.0f);
+            if (cover <= 0) continue;
+            const float sx = float(x0) + fx / shape * sw - 0.5f, sy = float(y0) + fy / shape * sh - 0.5f;
+            const int ix = int(std::floor(sx)), iy = int(std::floor(sy));
+            const float ax = sx - float(ix), ay = sy - float(iy);
+            uint8_t* o = &out[(size_t(py) * size_t(size) + size_t(px)) * 4];
+            for (int c = 0; c < 4; c++) {
+                const float v = (texel(ix, iy, c) * (1 - ax) + texel(ix + 1, iy, c) * ax) * (1 - ay) +
+                                (texel(ix, iy + 1, c) * (1 - ax) + texel(ix + 1, iy + 1, c) * ax) * ay;
+                o[c] = uint8_t(std::clamp(c == 3 ? v * cover : v, 0.0f, 255.0f) + 0.5f);
+            }
+        }
+    return out;
+}
+
 void SetAppIcon(SDL_Window* window) {
     gpu::pack::Image image;
     float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
@@ -205,12 +244,13 @@ void SetAppIcon(SDL_Window* window) {
     }
     if (!read && !InApp()) read = gpu::pack::ReadPng(ExeDir() / "icon.png", image);
     if (!read) return;
-    // the part of the picture the menu shows, as whole texels (all of it for 0, 0, 1, 1): the rows are read in place with the picture's pitch
+    // the part of the picture the menu shows, as whole texels (all of it for 0, 0, 1, 1), in Apple's icon shape
     const int width = int(image.width), height = int(image.height);
     const int x0 = std::clamp(int(u0 * float(width) + 0.5f), 0, width - 1), x1 = std::clamp(int(u1 * float(width) + 0.5f), x0 + 1, width);
     const int y0 = std::clamp(int(v0 * float(height) + 0.5f), 0, height - 1), y1 = std::clamp(int(v1 * float(height) + 0.5f), y0 + 1, height);
-    if (SDL_Surface* surface = SDL_CreateSurfaceFrom(x1 - x0, y1 - y0, SDL_PIXELFORMAT_RGBA32,
-                                                     image.levels[0].data() + (size_t(y0) * size_t(width) + size_t(x0)) * 4, width * 4)) {
+    constexpr int kIconSize = 512;  // what the Dock draws at most on a Retina screen, at its largest magnification
+    std::vector<uint8_t> icon = AppleIconShape(image, x0, y0, x1, y1, kIconSize);
+    if (SDL_Surface* surface = SDL_CreateSurfaceFrom(kIconSize, kIconSize, SDL_PIXELFORMAT_RGBA32, icon.data(), kIconSize * 4)) {
         SDL_SetWindowIcon(window, surface);
         SDL_DestroySurface(surface);
     }
