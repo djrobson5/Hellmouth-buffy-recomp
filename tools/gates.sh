@@ -18,6 +18,10 @@
 # occlusion shaders compiled to SPIR-V as the Vulkan renderer compiles them, and validated; needs glslang and spirv-tools from Homebrew)
 # and tools/check_shadow.sh (the same for the soft shadow edge shaders, and the blur's taps for a range of picture heights)
 # and tools/check_key_edit.sh (the rules for changing a key from the in-game menu: moving, adding, removing, the refused hotkeys, the reset)
+# and tools/check_menu_model.sh (the in-game menu's model with no drawing in it: pages and rows from the settings list on both platforms, focus and the window of nine
+# rows, value steps and their ends, the page change round the pages there are, the keyboard keys screen with its five second wait, binding, moving, refusing, removing and
+# resetting, the two questions, the hints that follow the last input, the 150 ms transition, the sound each event calls for, and the held direction's repeat; needs toml++
+# from an earlier CMake build, as the settings filter check does)
 # and tools/check_hud_place.sh (the rule that puts a piece of the HUD at the left or right edge of a wide frame or leaves it centred, and the HUD item's viewport)
 # and tools/check_settings_filter.sh (the game-aware settings list: which host settings a game's GameInfo declaration leaves in the menu, --describe-settings and
 # the settings file, that the ones it leaves out are off whatever a settings file says, the checked-type ones start off, presets and live_settings name nothing that is
@@ -88,6 +92,7 @@ counted mips "$LOGS/check-mips.log" 'bash tools/check_mips.sh'
 counted "ao shaders" "$LOGS/check-ao.log" 'bash tools/check_ao.sh'
 counted "shadow shaders" "$LOGS/check-shadow.log" 'bash tools/check_shadow.sh'
 counted "key edit" "$LOGS/check-key-edit.log" 'bash tools/check_key_edit.sh'
+counted "menu model" "$LOGS/check-menu-model.log" 'bash tools/check_menu_model.sh'
 counted "hud place" "$LOGS/check-hud-place.log" 'bash tools/check_hud_place.sh'
 counted "settings filter" "$LOGS/check-settings-filter.log" 'bash tools/check_settings_filter.sh'
 counted split "$LOGS/check-split.log" 'bash tools/check_split.sh'

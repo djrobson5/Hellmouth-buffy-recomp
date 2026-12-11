@@ -1,0 +1,260 @@
+#pragma once
+// The in-game menu's state and rules, with no drawing in it: the pages and their rows (from the settings list, as the menu shows it
+// on this platform), which row has the focus and the window of rows showing, a value changed with the arrows, the keyboard keys
+// screen (a row for each action, its keys and a slot for one more, waiting for a key, binding, taking a key away, putting them all back),
+// the quit and reset questions, which button hints to show (what the player last used), the open and close transition, and which
+// sound each event calls for. A painter (app/overlay.cpp) turns buttons and keys into events and paints what is asked of it; the
+// model never reads a clock, a window or a setting by itself: time comes in with each event, the rest through Env.
+//
+// Not here: reading the controller and the window's messages, the keys held down since the menu opened (the painter's masks), the
+// pointer, saving the settings (the model says when: Result::save), and drawing.
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "app/app.h"
+#include "audio/menu_cue.h"
+#include "core/key_edit.h"
+
+namespace app::menu {
+
+constexpr int kVisibleRows = 9;            // rows showing at once, on a page and in the key list
+constexpr double kCaptureSeconds = 5;      // a wait for a key ends after this long
+constexpr double kNoteSeconds = 6;         // a note stays this long
+constexpr double kTransitionSeconds = 0.15;  // fully closed to fully open (Q377)
+constexpr double kBindGuardSeconds = 0.4;  // a click this soon after a key was bound is the one that bound it
+
+// the sound an event calls for. Adjust: value 0..1 is where the slider or choice now stands.
+struct Sound {
+    audio::MenuCue cue = audio::MenuCue::None;
+    float value = 0;
+};
+
+// where an input came from: the hints and the key names follow the last of these (Q378)
+enum class Source : uint8_t { Pad, Key, Mouse };
+
+// The buttons the menu knows, whatever pressed them: Accept is Enter, Space or A; Back is Esc, Backspace or B; Remove is X or Delete;
+// Quit is Y; PagePrev and PageNext are Q and E, Page Up and Down, LB and RB; Menu is F10 or Start.
+enum class Button : uint8_t { Up, Down, Left, Right, Accept, Back, Remove, Quit, PagePrev, PageNext, Menu };
+
+// What an event did, besides the sound.
+struct Result {
+    Sound sound;
+    bool consumed = false;  // KeyDown: the press was the menu's (only while it waits for a key)
+    bool opened = false;    // the menu opened (the painter masks what is held, and the game stands still)
+    bool closed = false;    // the menu closed (the painter masks what is held and the game goes on)
+    bool quit_game = false; // the quit question was answered yes: the painter saves if `save`, and ends the program. The menu stays up.
+    bool save = false;      // settings changed since the last save: the painter saves them now (the menu closed, or the game quits)
+};
+
+// a row of the Achievements page, as the painter's achievements code gives it
+struct AchRow {
+    std::string title, desc;
+    bool earned = false;
+    std::string when;  // when it was earned, as the list shows it
+};
+
+// Everything the model needs from outside. Left null, a function does nothing (and a list is empty).
+struct Env {
+    bool windows = false;  // which platform's menu: kLiveWindows or kLiveMac, and which hotkeys the key list refuses
+    std::function<std::vector<cfg::Desc>()> settings;      // SettingsList()
+    std::function<bool()> keyboard_on;                      // [keyboard] enabled: the key list is there only then
+    std::function<bool()> sounds_on;                        // [audio] menu_sounds; asked after a change, so turning it off is silent
+    std::function<std::vector<AchRow>()> achievements;      // the Achievements page (none: no page)
+    std::function<keys::Map()> keys_now;                    // keys::Current
+    std::function<std::string(uint32_t)> default_keys;      // DefaultKeys: an action's keys as the settings file has them by default
+    std::function<void(const keys::Map&, const keys::Outcome&)> keys_apply;  // make these the keys (keys::Apply with the touched actions) and log
+    std::function<void(const cfg::Desc&)> setting_changed;  // the menu changed this setting (the value is already set)
+};
+
+enum class RowKind : uint8_t { Bool, Slider, Choice, Link, Achievement };
+enum class Dialog : uint8_t { None, Quit, Reset };
+
+// one row as the painter shows it, made from the settings' values as they are now
+struct Row {
+    RowKind kind = RowKind::Bool;
+    std::string label, help;
+    std::string value;    // "ON" / "OFF", the number, the choice's name, an achievement's date
+    bool on = false;      // Bool
+    float fraction = 0;   // Slider: where the value is in its range; Choice: its place in the offered choices (0 to 1)
+    int choice = 0, choices = 0;    // Choice: the current one (-1 for none of them) and how many are offered
+    bool can_prev = false, can_next = false;  // Choice: the arrows to draw
+    bool earned = false;            // Achievement
+    const cfg::Desc* desc = nullptr;  // the setting (valid until the next Refresh)
+};
+
+struct KeyRowView {
+    std::string label;
+    std::vector<std::string> keys;  // the names of the action's keys; the slot after them adds one
+    bool reset = false;             // the last row: "Reset keys to defaults" (one slot)
+};
+
+// the waiting for a key
+struct CaptureView {
+    bool on = false;
+    int row = 0, slot = 0;  // slot is keys.size() for the + slot
+    int seconds_left = 0;   // as the label shows it: 5, 4, ... 1
+};
+
+struct Hint {
+    std::string glyph, text;  // ("A", "Select"), ("Esc", "Back to the game")
+};
+
+// the side panel: the focused row's name and help, and the two lines around it
+struct Panel {
+    std::string label, help, kicker, foot;
+};
+
+struct PageView {
+    int id = 0;               // 0 picture, 1 controls, 2 game, 3 achievements
+    const char* name = "";    // "PICTURE"
+};
+
+class Menu {
+public:
+    explicit Menu(Env env) : env_(std::move(env)) {}
+
+    // ---- lifecycle ----
+    // Opens: rebuilds the pages from the settings, keeps the page and row from last time. `how` is what pressed the opening button.
+    Result Open(double now, Source how);
+    Result Close(double now);                       // closes from outside (the painter's own triggers); with the sound
+    Result Toggle(double now, Source how) { return open_ ? Close(now) : Open(now, how); }
+    bool IsOpen() const { return open_; }
+    // The transition clock: 0 shut, 1 fully open, moving at 1 / kTransitionSeconds. A change of direction (F10 during the transition) turns
+    // at once from where it is. Visible: the menu is open or still fading out.
+    float Transition(double now) const;
+    bool Visible(double now) const { return open_ || Transition(now) > 0; }
+
+    // ---- input ----
+    Result Press(Button b, Source s, double now);
+    // A key or mouse button went down (vk as keys::kKeys has it; 256 for one the game has no code for). Consumed only while waiting.
+    Result KeyDown(uint32_t vk, bool repeat, double now);
+    Result Tick(double now);                        // the wait for a key running out
+    void PointerMoved() { source_ = Source::Mouse; }  // the hints become key names
+    // the mouse
+    Result PickRow(int item, double now);           // a click: focus it, or activate it when it has the focus (a slider only takes the focus)
+    Result DragSlider(int item, float fraction, double now);  // 0..1 along the slider's width; focuses it
+    Result PickPage(int page_id, double now);       // a tab
+    Result PickSlot(int row, int slot, double now); // a click on a key (or +) of the key list, or the reset row
+    Result PickDialog(bool yes, double now);
+
+    // Rebuild the rows from the settings now (the painter may do this each frame; Open and every change do it).
+    void Refresh();
+
+    // ---- what to paint ----
+    const std::vector<PageView>& Pages() const { return pages_; }
+    int PageId() const { return page_; }
+    int ItemCount() const;
+    Row ItemRow(int item) const;
+    int Focus() const { return focus_; }
+    int Scroll() const { return scroll_; }
+    bool MoreAbove() const { return (keys_screen_ ? kscroll_ : scroll_) > 0; }
+    bool MoreBelow() const { return (keys_screen_ ? kscroll_ : scroll_) + kVisibleRows < (keys_screen_ ? KeyRowCount() : ItemCount()); }
+
+    bool KeysScreen() const { return keys_screen_; }
+    int KeyRowCount() const { return int(keys::kCount) + 1; }
+    KeyRowView KeyRowAt(int row) const;
+    int KeyFocusRow() const { return krow_; }
+    int KeyFocusSlot() const { return kslot_; }
+    int KeyScroll() const { return kscroll_; }
+    CaptureView Capture(double now) const;
+    bool Capturing() const { return cap_.on; }
+
+    Dialog CurrentDialog() const { return dialog_; }
+    int DialogSelection() const { return dialog_sel_; }  // 0 the yes button (Quit, Reset), 1 the other: it starts there
+
+    std::string Note(double now) const;             // the line about what moved or why a key was refused; empty when none (or past kNoteSeconds)
+    bool NoteBad() const { return note_bad_; }
+    std::vector<Hint> Hints() const;                // the button hints for the state, by the last input
+    Panel Info() const;
+    Source LastSource() const { return source_; }
+    bool Dirty() const { return dirty_; }           // a setting or key changed since the last save
+
+private:
+    struct Item {
+        RowKind kind;
+        size_t desc = 0;   // index in list_ (Bool, Slider, Choice)
+        size_t ach = 0;    // index in ach_ (Achievement)
+    };
+    struct Cap {
+        bool on = false;
+        uint32_t action = 0;
+        int slot = 0;
+        double since = 0;
+    };
+
+    Sound S(audio::MenuCue cue, float value = 0) const;
+    Result R(audio::MenuCue cue, float value = 0) const { Result r; r.sound = S(cue, value); return r; }
+    void SetNote(const std::string& text, bool bad, double now);
+    void ClearNote();
+    const std::vector<Item>& Items() const { return items_[page_]; }
+    void ClampFocus();
+    void ScrollTo(int& scroll, int index) const;
+    void StopCapture() { cap_.on = false; }
+    Result FinishClose(double now);
+    Result MoveFocus(int to);
+    bool TakeDirty() { bool d = dirty_; dirty_ = false; return d; }
+    int Slots(int row) const;
+    Result Change(int dir);
+    Result Activate();
+    Result SetFraction(int item, float f);
+    Result GoPage(int delta);
+    Result GoPageId(int id);
+    Result KeysPress(Button b, double now);
+    Result KeyRow(int to);
+    Result KeySlot(int to);
+    Result KeyActivate(double now);
+    Result KeyRemove(double now);
+    Result StartCapture(int row, int slot, double now);
+    Result AnswerDialog(bool yes, double now);
+    Result ListPress(Button b, double now);
+    void SetBool(const cfg::Desc& d, bool v);
+    void NotifyChanged(const cfg::Desc& d);
+    int ChoiceIndex(const cfg::Desc& d) const;
+    void SetChoice(const cfg::Desc& d, int i);
+
+    Env env_;
+    std::vector<cfg::Desc> list_;
+    std::vector<AchRow> ach_;
+    std::vector<Item> items_[4];
+    std::vector<PageView> pages_;
+    bool open_ = false;
+    int page_ = 0, focus_ = 0, scroll_ = 0;
+    bool keys_screen_ = false;
+    int krow_ = 0, kslot_ = 0, kscroll_ = 0;
+    Cap cap_;
+    Dialog dialog_ = Dialog::None;
+    int dialog_sel_ = 1;
+    std::string note_;
+    bool note_bad_ = false;
+    double note_until_ = 0;
+    double last_bind_ = -1e9;
+    Source source_ = Source::Key;
+    bool dirty_ = false;
+    // the transition: where it was when the direction last changed, and when
+    float from_ = 0;
+    double from_at_ = 0;
+};
+
+// A slider's step with the arrows. cfg::Desc has no step, so it follows the range (Float ranges are in hundredths): up to 50 wide 1, to 100
+// 5, to 200 10, wider 25.
+int64_t SliderStep(int64_t min, int64_t max);
+
+// the actions' names as the menu shows them: the game's own for the buttons it names
+void ActionLabels(const char* out[keys::kCount]);
+
+// A held direction becoming repeated presses: one at once, then after kRepeatDelay one every kRepeatRate (as ImGui's navigation did).
+// The painter keeps one for each of up, down, left and right and calls Update with the button's state each frame it has one.
+class HoldRepeat {
+public:
+    static constexpr double kRepeatDelay = 0.275, kRepeatRate = 0.05;
+    // true when a press is due now
+    bool Update(bool held, double now);
+
+private:
+    bool held_ = false;
+    double next_ = 0;
+};
+
+}  // namespace app::menu

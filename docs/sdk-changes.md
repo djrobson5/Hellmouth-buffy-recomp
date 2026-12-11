@@ -387,3 +387,15 @@ What this port changed:
   `in_menus`); the Mac menu and the Mac `--describe-settings` are the same, and the Windows menu loses Mouse in the menus. `tools/check_settings_filter.sh`
   (`settings_filter_check.cpp`, in `gates.sh`) builds the check for a game with nothing, a game with everything, one with only a Recomp Achievements id, one
   whose `presets` and `live_settings` name settings the filter removes (they must be found), and Hellmouth's own `game_info.cpp`.
+- **The in-game menu's model** (`sdk/runtime/app/menu_model.h`, `menu_model.cpp`, `audio/menu_cue.h`; `tools/check_menu_model.sh`, `menu_model_check.cpp`, in `gates.sh`).
+  The menu's state and rules with no ImGui, window, clock or setting of their own, so a painter can draw them and a check can drive them: `app::menu::Menu`
+  builds the pages (Picture, Controls, Game, Achievements) from `SettingsList()` with `IsLiveOn` and `PageOf`, with the Keyboard keys door under Keyboard player when
+  the keyboard is on and a page only when it has rows; it keeps the focus and the window of nine rows, steps a setting with the arrows by its type (a switch toggles; a
+  slider steps by its range, 1 to 50 wide, 5 to 100, 10 to 200, 25 beyond, because `cfg::Desc` has no step; a choice by flag, word, number or text, stopping at
+  `cfg::Offered`, a value the build does not offer shown as it is with a note), goes round the pages that exist, and runs the key screen (a row for each action with its
+  keys and a slot for one more, waiting for a key for 5 seconds, `keys::Bind`, `Remove` and `Reset` of `core/key_edit.h` with their lines, the refused hotkeys, a click
+  0.4 s after a bind ignored), the quit and reset questions, the hints (pad glyphs after the last pad press, key names after a key or the pointer, Q378), the panel's
+  text, and the open and close transition (`Transition(now)`, 150 ms, turning round at once). Time comes in with every event; the outside comes in through `Env`
+  (the settings list, keys now and apply, default keys, the achievements, the change hook, whether menu sounds are on), so `harness/build.sh` builds it with `settings_list.cpp`
+  (it needs nothing the harness lacks). Each event returns a `Result` with the sound cue (`audio::MenuCue`) to play and what happened (`closed`, `save`,
+  `quit_game`); `HoldRepeat` turns a held direction into repeated presses as ImGui's navigation did. `overlay.cpp` is not yet drawn from it.
