@@ -12,26 +12,11 @@
 # against the source-built libraries; without it that part is skipped and says so.
 #
 # Both: tools/check_recomp_achievements.py (the list RecompLauncher hosts for Recomp Achievements against src/common/game_info.cpp, nothing built),
-# tools/check_surround.sh (the 5.1 pan gains, no build of the game needed), tools/check_vk_reuse.sh (the Vulkan renderer's reuse
-# of the draw before: its decisions over made up draws and events, and that every function of vk.cpp that records a command says so)
-# tools/check_mips.sh (the generated mip chains: sizes, alpha coverage, which textures qualify, the cost) and tools/check_ao.sh (the ambient
-# occlusion shaders compiled to SPIR-V as the Vulkan renderer compiles them, and validated; needs glslang and spirv-tools from Homebrew)
-# and tools/check_shadow.sh (the same for the soft shadow edge shaders, and the blur's taps for a range of picture heights)
-# and tools/check_key_edit.sh (the rules for changing a key from the in-game menu: moving, adding, removing, the refused hotkeys, the reset)
-# and tools/check_menu_model.sh (the in-game menu's model with no drawing in it: pages and rows from the settings list on both platforms, focus and the window of nine
-# rows, value steps and their ends, the page change round the pages there are, the keyboard keys screen with its five second wait, binding, moving, refusing, removing and
-# resetting, the two questions, the hints that follow the last input, the 150 ms transition, the sound each event calls for, and the held direction's repeat; needs toml++
-# from an earlier CMake build, as the settings filter check does)
-# and tools/check_menu_paint.sh (the in-game menu's look: each screen painted into ImGui's draw lists and rasterized in software, the fonts and their glyphs, that the backdrop fills the window,
-# where the mock has the design's parts, that no vertex is off, and that a press on the menu says what the model should be told; needs toml++ and Dear ImGui from an earlier build)
-# and tools/check_hud_place.sh (the rule that puts a piece of the HUD at the left or right edge of a wide frame or leaves it centred, and the HUD item's viewport)
-# and tools/check_settings_filter.sh (the game-aware settings list: which host settings a game's GameInfo declaration leaves in the menu, --describe-settings and
-# the settings file, that the ones it leaves out are off whatever a settings file says, the checked-type ones start off, presets and live_settings name nothing that is
-# left out, and Hellmouth's own list and in-game menu; needs toml++ from an earlier CMake build, as the harness does)
-# and tools/check_split.sh (the split of a vertex program into a per vertex and a per pixel part, over made up programs and random microcode, and that VertexProgramHlsl's
-# output is byte for byte what it was before the microcode decoding was shared; with SPLIT_FIXTURES=<folder> also the game's own programs against the survey's split.py).
-# and tools/check_xbe_icon.sh (the XBE's dashboard icon, $$XTIMAGE, as a game's menu picture and window icon: small XPR0 resources and XBEs made by the tool, the DXT1 and DXT3 pixels in a
-# picture that is not square, the PNG written, and every refusal; no game data)
+# sdk/tools/gates_sdk.sh (Greenlight's own checks of the SDK, each printing its line: the 5.1 pan gains, the Vulkan renderer's reuse, the generated mips,
+# the shaders compiled to SPIR-V and validated (needs glslang and spirv-tools from Homebrew), the menu's key rules, model and look, the settings list, the
+# vertex program split and VertexProgramHlsl's stored output, the XBE's dashboard icon and the render state headers; for each XDK where that matters; see
+# sdk/tools/gates_sdk.sh for what it needs, toml++ and Dear ImGui among it) and tools/check_hud_place.sh (the rule that puts a piece of the HUD at the left
+# or right edge of a wide frame or leaves it centred, and the HUD item's viewport).
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
 # recomplauncher.json check and both audits), sim_first_start.sh.
 # Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app),
@@ -90,18 +75,9 @@ counted() {
 }
 
 counted "recomp achievements" "$LOGS/check-recomp-achievements.log" 'python3 -I tools/check_recomp_achievements.py'
-counted surround "$LOGS/check-surround.log" 'bash tools/check_surround.sh'
-counted "vk reuse" "$LOGS/check-vk-reuse.log" 'bash tools/check_vk_reuse.sh'
-counted mips "$LOGS/check-mips.log" 'bash tools/check_mips.sh'
-counted "ao shaders" "$LOGS/check-ao.log" 'bash tools/check_ao.sh'
-counted "shadow shaders" "$LOGS/check-shadow.log" 'bash tools/check_shadow.sh'
-counted "key edit" "$LOGS/check-key-edit.log" 'bash tools/check_key_edit.sh'
-counted "menu model" "$LOGS/check-menu-model.log" 'bash tools/check_menu_model.sh'
-counted "menu paint" "$LOGS/check-menu-paint.log" 'bash tools/check_menu_paint.sh'
+# Greenlight's own checks: all of them run, each prints its line, and a failure stops here
+bash sdk/tools/gates_sdk.sh --logs "$LOGS/sdk" || { echo "FAIL SDK checks (logs in $LOGS/sdk)" >&2; exit 1; }
 counted "hud place" "$LOGS/check-hud-place.log" 'bash tools/check_hud_place.sh'
-counted "settings filter" "$LOGS/check-settings-filter.log" 'bash tools/check_settings_filter.sh'
-counted split "$LOGS/check-split.log" 'bash tools/check_split.sh'
-counted "xbe icon" "$LOGS/check-xbe-icon.log" 'bash tools/check_xbe_icon.sh'
 
 if [ "$WIN" = 1 ]; then
     run "win build" "$LOGS/win-build.log" \
