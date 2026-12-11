@@ -92,3 +92,51 @@ thud, open/close swell), with a menu-sounds switch. No console maker's logos, fo
 - Corner: the game's own picture from its disc (the dashboard image the first start already extracts for the icon) beside
   SETTINGS. Box art can't ship in public releases (user, 2026-12-10). No SDK or project name in the menu.
 - The SDK's own repo will be called **Greenlight** (user, 2026-12-10; T123).
+
+## Building the look (T124)
+
+Facts: while the menu is open, both sound feeders (`sdk/host/audio_sdl.cpp`, `sdk/runtime/audio/xaudio2.cpp`) write silence
+(`app::Held`), so the menu's sounds are mixed in there. Pictures reach the menu through `g_ui_picture`, which only the Vulkan renderer
+has. The sounds are the mock's recipes, synthesized in C++ at start; no sound files ship.
+
+- **Q374** Menu-sound controls? **A "Menu sounds" on/off switch on the Game page, on by default, at a fixed quiet level** (user,
+  2026-12-10). No volume slider.
+- **Q375** The keyboard key page: mock it first, or build it in the page style? **Mock it first** (user, 2026-12-10). Added to the
+  mock as Controls > Keyboard keys: a row per action with its keys as capsules and a dashed +, a yellow "PRESS A KEY… 5" wait
+  (any key or mouse button binds; F10 cancels; 5 s timeout), X removes, refused hotkeys and moved keys explained in a note box in
+  the side panel, "Reset keys to defaults" as the last row with a confirm dialog. "Menu sounds" added to the Game page (Q374).
+- **Q376** Behind the menu: the paused game darkened and tinted, or the mock's solid backdrop? **The solid backdrop, as in the mock**
+  (user, 2026-12-10): the menu covers the game completely.
+- **Q377** Opening and closing: instant, or a short transition? **A quick ~150 ms transition** (user, 2026-12-10): the backdrop fades in
+  while the panels slide up a little and brighten; the reverse on close. F10 during the transition acts at once.
+- **Q378** Button hints for keyboard players: **follow the last input** (user, 2026-12-10): pad glyphs after a pad press, key names
+  after a key press or mouse move (Enter Select · Esc Back · Q / E Pages · X Remove). The mouse keeps today's use: click rows,
+  drag sliders both ways, click tabs.
+- **Q379** Pictures on Direct3D 12: **add picture drawing to the D3D12 renderer** (user, 2026-12-10), so the disc picture and the
+  achievement icons show on both renderers. Untestable on the Mac: rides the next release's laptop test.
+
+### Build plan (T124)
+
+The spec is the mock's source, kept at ~/Projects/Buffy-steps/menu-look/spec/mock.dc.html (sizes, colours, fonts, sound recipes).
+The design is 1280×720; other windows scale it uniformly to fit and the backdrop fills the rest (4:3, 21:9, small windows).
+It is a re-skin: every behaviour of today's overlay.cpp stays (key capture and its timeout, binding rules in key_edit.h, pad
+masking, save on close, setting_changed, the key list only with the keyboard on, achievements list, the Windows message path).
+
+1. **Menu model**: pages, focus, scrolling, value steps, the key screen's states, which hints show (last input), the open/close
+   transition clock, all with no ImGui in it; a gate check in the style of check_key_edit.sh.
+2. **Sounds**: the mock's recipes synthesized once at start (seeded noise), mixed after the silence fill in both feeders
+   (stereo, 5.1 and spatial paths), not tied to the held state (the close sound plays as the game resumes), no `audio:` lines;
+   `menu_sounds` on the Game page, on by default, in both live lists; a check of the buffers.
+3. **Drawing**: Exo 2 + Share Tech Mono (OFL, static weights, licences added to both package audits), the look, the 150 ms
+   transition, a GameInfo field for the disc picture (cropped with UVs: Buffy.png is also the app icon), a debug switch that
+   opens the menu at start on a named page so a window test can screenshot each screen, glyphs checked against the fonts.
+4. **D3D12 pictures**: g_ui_picture for the D3D12 renderer.
+
+Then a reviewer agent, the gates, and a Mac window test with the user's go-ahead.
+
+### As built (T124, 2026-12-10)
+
+Steps 1–4 built by agents, reviewed (two fixes: the disc picture is the data folder's full-square 256 px Buffy.png, UV 0..1;
+mouse wheel + clickable MORE + a × on a hovered key capsule), gates passed (menu model 389, menu paint 123). Patches:
+~/Projects/Buffy-steps/menu-look/step1–4. Mac window test 2026-12-10: user "feels good" (buffy_092.log: menu open, speakers
+5.1 → auto, settings saved, closed). Owed: the Windows laptop test (T125: D3D12 pictures, both renderers, sounds, key hints).
