@@ -26,7 +26,7 @@ Settings& Get() {
 void Load() {
     std::string error;
     if (!cfg::Read(SettingsFile().string(), SettingsList(), error)) LOGE("settings: %s", error.c_str());
-    const char* high = std::getenv("BUFFY_HIGH_FRAME_RATE");
+    const char* high = Supports("high_frame_rate") ? std::getenv("BUFFY_HIGH_FRAME_RATE") : nullptr;  // only a game made ready for 120
     g_high_frame_rate = high ? high[0] == '1' : Get().high_frame_rate;
 }
 void Save() {}

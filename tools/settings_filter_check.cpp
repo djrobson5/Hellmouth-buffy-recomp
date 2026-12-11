@@ -50,7 +50,7 @@ const app::GameInfo app::kGame = {
     .presets = {{"wide", {{"graphics.widescreen", "true"}, {"display.vsync", "true"}, {"graphics.nothing", "1"}}}},
 #endif
 #if defined(VARIANT_FULL)
-    .features = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim", "system_link"},
+    .features = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim", "system_link", "high_frame_rate"},
     .checked = {"graphics.generate_mips", "graphics.smooth_2d"},
 #endif
 #if !defined(VARIANT_FULL)
@@ -138,6 +138,7 @@ const std::vector<FeatureSettings>& Features() {
         {"far_shadows", {"graphics.far_shadows"}},
         {"mouse_aim", {"keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y"}},
         {"system_link", {"network.join_ip"}},
+        {"high_frame_rate", {"display.high_frame_rate"}},
     };
     return f;
 }
@@ -231,7 +232,7 @@ int main(int argc, char** argv) {
             if (d.feature && std::strcmp(d.feature, "in_menus") != 0 && !table.count(Key(d))) covered = false;
             if (table.count(Key(d)) && !d.feature) derived_only = false;
         }
-        Check(all && app::KnownFeatures().size() == Features().size(), "the SDK's feature names are the seven of the design");
+        Check(all && app::KnownFeatures().size() == Features().size(), "the SDK's feature names are the eight of the design (high_frame_rate added by Q382)");
         Check(covered && derived_only, "every setting with a feature is in the check's table, under that feature");
         bool needs = true;
         for (const cfg::Desc& d : Everything())

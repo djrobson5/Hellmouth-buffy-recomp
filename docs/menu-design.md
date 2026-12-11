@@ -140,3 +140,9 @@ Steps 1–4 built by agents, reviewed (two fixes: the disc picture is the data f
 mouse wheel + clickable MORE + a × on a hovered key capsule), gates passed (menu model 389, menu paint 123). Patches:
 ~/Projects/Buffy-steps/menu-look/step1–4. Mac window test 2026-12-10: user "feels good" (buffy_092.log: menu open, speakers
 5.1 → auto, settings saved, closed). Owed: the Windows laptop test (T125: D3D12 pictures, both renderers, sounds, key hints).
+
+### 120 frames a second is a feature (Q382, 2026-12-10)
+
+In Chaos Bleeds' window test the "120 frames a second" setting doubled the game's speed: its game code was never made ready (the
+camera120 work is parked). The user: 120 fps is something a game has to declare. Feature `high_frame_rate` gates
+display.high_frame_rate (hidden and forced off when undeclared), F6, and the BUFFY_HIGH_FRAME_RATE carry-over; Hellmouth declares it.

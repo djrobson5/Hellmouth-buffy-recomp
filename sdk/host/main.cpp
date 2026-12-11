@@ -716,7 +716,7 @@ void Event(const SDL_Event& e, bool& redraw) {
         case SDL_EVENT_KEY_DOWN:
             if (e.key.repeat) break;
             if (e.key.scancode == SDL_SCANCODE_F6) {
-                SetHighFrameRate(!app::g_high_frame_rate);
+                if (app::Supports("high_frame_rate")) SetHighFrameRate(!app::g_high_frame_rate);  // a game not made ready for 120 has no F6
                 break;
             }
             if (e.key.scancode == SDL_SCANCODE_F7) {
@@ -1053,7 +1053,7 @@ int main() {
 
     Load();
     const char* high_frame_rate = std::getenv("BUFFY_HIGH_FRAME_RATE");
-    if (high_frame_rate) SetHighFrameRate(high_frame_rate[0] == '1');
+    if (high_frame_rate && app::Supports("high_frame_rate")) SetHighFrameRate(high_frame_rate[0] == '1');
     else g_high_frame_rate = Get().high_frame_rate;
     ach::Start();
     if (kGame.init) kGame.init();

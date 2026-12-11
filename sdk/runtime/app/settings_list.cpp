@@ -88,9 +88,10 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
         {"display", "vsync", Type::Bool, "V-Sync",
          "Prevents tearing. The frame rate can't go above the screen's refresh rate.", &s.vsync, nullptr, nullptr, 0, 0,
          {}, "vsync"},
-        {"display", "high_frame_rate", Type::Bool, "120 frames a second",
+        // a game made ready for 120 (its timing, camera and animation run at the new rate) says so: elsewhere it only runs the game twice as fast
+        Needs("high_frame_rate", {"display", "high_frame_rate", Type::Bool, "120 frames a second",
          "Off keeps the original game's 60. Needs a screen that shows 120. F6 changes it while playing.",
-         &s.high_frame_rate},
+         &s.high_frame_rate}),
         {"display", "show_fps", Type::Bool, "Frame rate counter",
          "Shows the frames per second in the top right corner of the screen.", &s.show_fps},
         {"display", "render_percent", Type::Choice, "Render resolution",
@@ -326,7 +327,7 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
 }
 
 const std::vector<const char*>& KnownFeatures() {
-    static const std::vector<const char*> k = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim", "system_link"};
+    static const std::vector<const char*> k = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim", "system_link", "high_frame_rate"};
     return k;
 }
 

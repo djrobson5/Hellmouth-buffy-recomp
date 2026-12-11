@@ -32,7 +32,7 @@ const app::GameInfo app::kGame = {
     // what the host's settings need of the game (GameInfo::features): src/game/widescreen.cpp, the pieces marked with d3d::SetScreenHud,
     // the end of the 3D scene marked, d3d::ShadowFade, src/game/shadows.cpp and keyboard.cpp's mouse aim (the left trigger held). Not
     // system_link: the game doesn't use XNet. Mouse in the menus (in_menus) is not declared: the game has no hook for it.
-    .features = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim"},
+    .features = {"widescreen", "screen_hud", "scene_marks", "shadow_fade", "far_shadows", "mouse_aim", "high_frame_rate"},
     // host settings that act on any game, checked on this one: they keep the SDK's default (on)
     .checked = {"graphics.generate_mips", "graphics.smooth_2d"},
     .init = GameInit,

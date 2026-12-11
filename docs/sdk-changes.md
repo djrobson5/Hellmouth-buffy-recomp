@@ -449,3 +449,7 @@ What this port changed:
   hard square. `SetAppIcon` (sdk/host/main.cpp) now scales the menu picture's part into a rounded square on Apple's grid (824 in 1024,
   corners of 185, as tools/make_icon.py) with transparent space around it, 512 px, a pixel of soft edge (`AppleIconShape`).
 
+- **120 frames a second is a declared feature (Q382, 2026-12-10).** `display.high_frame_rate` is behind the feature `high_frame_rate`
+  (settings_list.cpp `Needs`, and `KnownFeatures`): a game that doesn't list it doesn't show the setting, has it forced off, and its F6
+  (sdk/host/main.cpp) and the `BUFFY_HIGH_FRAME_RATE` carry-over (host and harness) do nothing. A game not made ready for 120 only ran twice as
+  fast (Chaos Bleeds' window test). Hellmouth lists it. tools/settings_filter_check.cpp has it in its table.
