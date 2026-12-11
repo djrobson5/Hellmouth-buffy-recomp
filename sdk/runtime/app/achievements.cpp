@@ -437,26 +437,18 @@ void DrawNotes(float scale) {
 }
 
 // the in-game menu's Achievements page
-void DrawList() {
+std::vector<Entry> Entries() {
     std::lock_guard lock(g_lock);
     Load();
-    const auto& all = app::kGame.achievements;
-    ImGui::Text("%zu of %zu earned", g_unlocked.size(), all.size());
-    ImGui::Separator();
-    for (const Def& d : all) {
-        auto it = g_unlocked.find(d.id);
-        bool got = it != g_unlocked.end();
-        ImGui::TextColored(got ? ImVec4(0.95f, 0.80f, 0.45f, 1.0f) : ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "%s  %s",
-                           got ? "+" : "-", d.title);
-        if (got) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("  %s", it->second.c_str());
-        }
-        ImGui::Indent();
-        ImGui::TextDisabled("%s", d.desc);
-        ImGui::Unindent();
+    std::vector<Entry> out;
+    for (const Def& d : app::kGame.achievements) {
+        const auto it = g_unlocked.find(d.id);
+        out.push_back({d.id, d.title, d.desc, it != g_unlocked.end() ? it->second : std::string(), d.points, it != g_unlocked.end()});
     }
+    return out;
 }
+
+void* MenuIcon(const std::string& id) { return Icon(id); }
 
 // ---- deeds every game shares, Fate, the records of level runs
 bool Fate() {

@@ -40,7 +40,7 @@ for f in "$B/Buffy" "$B/Frameworks/libSDL3.0.dylib" "$B/Frameworks/libMoltenVK.d
          "$B/compiler/clang" "$B/compiler/ld64.lld" "$B/compiler/xbe_recomp" "$B/compiler/buffy_config" "$B/compiler/sdk_names.txt" \
          "$B/compiler/overrides.txt" "$B/compiler/include/cpu/x86_ops.h" "$B/compiler/include/cpu/x86_context.h" \
          "$B/compiler/xdk/4432/layout.toml" "$REPO/assets/Default.xbe" LICENSE sdk/LICENSE sdk/ATHELAS-LICENSE sdk/THIRD_PARTY.txt \
-         sdk/licenses/LiberationSans-OFL.txt sdk/runtime/third_party/smaa/LICENSE.txt \
+         sdk/licenses/LiberationSans-OFL.txt sdk/licenses/Exo2-OFL.txt sdk/licenses/ShareTechMono-OFL.txt sdk/runtime/third_party/smaa/LICENSE.txt \
          third_party/rl-achievements/LICENSE third_party/rl-achievements/sdk/third_party/rcheevos/LICENSE third_party/rl-achievements/sdk/third_party/cjson/LICENSE; do need "$f"; done
 # only the program and the libraries a release holds are built against the source-built libraries; one from Homebrew would not run elsewhere
 "$REPO/tools/mac/check_mac_deps.sh" "$B" > /dev/null || { echo "tools/mac/check_mac_deps.sh fails on $B: build it with MAC_DEPS set"; exit 1; }
@@ -101,7 +101,7 @@ plutil -lint -s "$C/Info.plist"
 
 # Licences: derived from what is linked or shipped. tools/mac/build_libs.sh and build_toolchain.sh left each of their components' licences
 # and a SOURCE.txt (version, commit) in $MAC_DEPS/licenses; Zydis and Zycore (inside xbe_recomp) come from the sources the tools were built
-# from; the rest (Dear ImGui, toml++, stb, Liberation Sans, SMAA) are in the SDK's THIRD_PARTY.txt, whose Windows only parts (the FSR and DLSS headers,
+# from; the rest (Dear ImGui, toml++, stb, Liberation Sans, Exo 2, Share Tech Mono, SMAA) are in the SDK's THIRD_PARTY.txt, whose Windows only parts (the FSR and DLSS headers,
 # llvm-mingw) are left out here. No file of the SDK's list is needed for a component that is not linked on the Mac.
 L=$C/Resources/licenses
 for c in sdl3 moltenvk glslang spirv-tools spirv-headers vulkan-headers llvm; do
@@ -124,6 +124,8 @@ cp LICENSE "$L/Hellmouth-LICENSE.txt"
 cp sdk/LICENSE "$L/XboxXBERecomp-LICENSE.txt"
 cp sdk/ATHELAS-LICENSE "$L/Athelas-LICENSE.txt"
 cp sdk/licenses/LiberationSans-OFL.txt "$L/LiberationSans-OFL.txt"
+cp sdk/licenses/Exo2-OFL.txt "$L/Exo2-OFL.txt"
+cp sdk/licenses/ShareTechMono-OFL.txt "$L/ShareTechMono-OFL.txt"
 cp sdk/runtime/third_party/smaa/LICENSE.txt "$L/SMAA-LICENSE.txt"
 # Recomp Achievements (third_party/rl-achievements) is linked into Contents/MacOS/Buffy: its licence and the two it carries
 RLA=third_party/rl-achievements
@@ -143,7 +145,7 @@ cp "$RLA/sdk/third_party/cjson/LICENSE" "$L/cJSON-LICENSE.txt"
     echo "their licences are in licenses/moltenvk/. glslang and SPIRV-Tools are linked into Contents/MacOS/Buffy, and the Vulkan and SPIR-V headers are what"
     echo "it is compiled against. LLVM (clang, lld) is Contents/Resources/compiler/clang and ld64.lld, built from source with AArch64 only and no library of"
     echo "its own. Zydis and Zycore are linked into compiler/xbe_recomp. Apache License v2.0 with LLVM Exceptions applies to LLVM."
-    echo "Dear ImGui, toml++, stb, Liberation Sans, SMAA and Recomp Achievements (with rcheevos and cJSON, linked into Contents/MacOS/Buffy) are above."
+    echo "Dear ImGui, toml++, stb, Liberation Sans, Exo 2, Share Tech Mono, SMAA and Recomp Achievements (with rcheevos and cJSON, linked into Contents/MacOS/Buffy) are above."
     echo "The Xbox SDK this project is based on (XboxXBERecomp by TGP482, and Athelas by Shagg), MIT: XboxXBERecomp-LICENSE.txt, Athelas-LICENSE.txt."
 } > "$L/THIRD_PARTY.txt"
 # the player's README, and RecompLauncher's file: how it sets the game up from the player's disc, builds it (--prepare), starts it and shows its

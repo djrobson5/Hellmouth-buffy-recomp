@@ -398,7 +398,7 @@ What this port changed:
   text, and the open and close transition (`Transition(now)`, 150 ms, turning round at once). Time comes in with every event; the outside comes in through `Env`
   (the settings list, keys now and apply, default keys, the achievements, the change hook, whether menu sounds are on), so `harness/build.sh` builds it with `settings_list.cpp`
   (it needs nothing the harness lacks). Each event returns a `Result` with the sound cue (`audio::MenuCue`) to play and what happened (`closed`, `save`,
-  `quit_game`); `HoldRepeat` turns a held direction into repeated presses as ImGui's navigation did. `overlay.cpp` is not yet drawn from it.
+  `quit_game`); `HoldRepeat` turns a held direction into repeated presses as ImGui's navigation did. `overlay.cpp` is drawn from it (the next entry).
 - **The in-game menu's sounds** (`sdk/runtime/audio/menu_sound.h`, `menu_sound.cpp`; `app.h`, `settings_list.cpp`; `host/audio_sdl.cpp`, `audio/xaudio2.cpp`;
   `tools/menu_sound_check.cpp`, run by `tools/check_menu_model.sh`). The twelve cues of `audio::MenuCue` are made once as the sound thread starts, from the approved mock's
   recipes (a sine or triangle oscillator with an exponential frequency and gain, the gain 0.0001 up to its value in 8 ms and down again; band-passed white noise,
@@ -409,4 +409,26 @@ What this port changed:
   spatial headphones end as, after the spatial mixer) and leaves the rest of the piece alone, and with no cue playing does not touch it. XAudio2's `peak`
   (the game's mix, for the report lines) and every `audio:` log line are as they were. `[audio] menu_sounds` (a switch, on by default, "Menu sounds", on the
   Game page, in both `kLive` lists) is what the menu model's `Env::sounds_on` reads, asked after a change, so turning it off is silent and turning it on is heard.
-  Nothing plays them yet: the painter (`overlay.cpp`) calls `Play` with each event's cue.
+  The painter (`overlay.cpp`) calls `Play` with each event's cue.
+- **The in-game menu's look** (`sdk/runtime/app/menu_paint.h`, `menu_paint.cpp`, `menu_fonts.h`, `menu_fonts.cpp`, `menu_font_*.h`, `overlay.cpp`, `licenses/Exo2-OFL.txt`,
+  `ShareTechMono-OFL.txt`; `tools/check_menu_paint.sh`, `menu_paint_check.cpp`, in `gates.sh`). `overlay.cpp` no longer builds an ImGui window: `Menu` (above) is the state, the
+  `Painter` draws it into the background draw list in the approved mock's 1280 x 720 design, scaled uniformly to fit and centred, over a backdrop (a radial gradient
+  as a 48 x 27 vertex coloured mesh, 4 px scanlines, two rings) that fills the whole window, and `overlay.cpp` is the glue: it turns keys (ImGui's key state, polled: arrows,
+  Enter, Space, Backspace, X, Delete, Y, Q, E, Page Up and Down; Esc and F10 stay with the window's own code, the key waited for with `KeyCaptureDown`), the pointer
+  (a press on a row, a tab, a key or its +, the little × a key shows under the pointer or when focused, a MORE mark, a question's button, the sounds button; a slider dragged both ways, also past its ends; the wheel, a row a notch, with the focus kept in sight: `Menu::Scroll`, `Menu::RemoveSlot`) and the controllers (edges, the stick's 0.3
+  deadzone, `HoldRepeat`) into the model's events, plays each `Result`'s cue with `audio::menu_sound::Play`, saves when it says `save`, posts the quit, and masks what is held
+  as it opens and closes as before. The model is not thread safe: every call is made with `UiLock` held (the window thread's F10, Esc and key capture, the pad thread's
+  stick click combination, the title thread's `Hold` and the renderer's frame), and `g_open` stays an atomic mirror for the threads that only ask. The menu is drawn while
+  it is open and while it fades out (150 ms), when the game has already gone on. Per corner radii are polygons, a CSS box shadow is rings of falling alpha drawn outside
+  or inside a shape, a text shadow is offset copies, and the characters neither font has (the triangles, the check mark, the arrows) are drawn as shapes; all of it is
+  ImGui draw list calls, so Vulkan and Direct3D 12 draw it alike. The fonts are Exo 2 at 400, 600 and 700 (static instances of the variable font, cut to the characters the menu
+  draws, so that ImGui's rasterizer can take them) and Share Tech Mono (as it is, as its licence names a Reserved Font Name), compressed arrays in `app/menu_font_*.h`, baked
+  at 36 and 28 pixels; Liberation Sans stays the default font for the achievement notes, subtitles and the frame counter. `cfg::Desc` has a trailing `unit` ("%", " ms")
+  the menu appends to a slider's value; `--describe-settings` is unchanged. `ach::Def` has `points` (the menu's Achievements page and `tools/check_recomp_achievements.py`
+  read them), `ach::Entries()` and `ach::MenuIcon()` replace `ach::DrawList()`, and `GameInfo::menu_picture` (a PNG in the data folder and the part of it to show: Hellmouth's is all of the 256 square `Buffy.png` the first start makes) is the picture
+  beside the title; the renderer gives pictures through `app::g_ui_picture` (Vulkan has it; Direct3D 12 has none yet, so there the menu draws without the game's picture and the achievements' pictures). `tools/check_menu_paint.sh` paints every screen into draw lists and
+  rasterizes them in software (no window, no graphics card), checks the glyphs, the corners, where the design's parts are and what a press says, and with a folder as its
+  argument writes the screens as PNG files.
+  - `XBE_MENU_OPEN=<screen>[:pad]`: a debug aid, inert when unset. A second or so into the run the menu opens by itself on that screen (`:pad` shows the controller's hints):
+    `picture`, `picture-scrolled`, `controls`, `game`, `achievements`, `keys`, `keys-end`, `capture` (waiting for a key), `refused` (a key the menu refuses, F6), `quit`, `reset`. A
+    screen that binds a key is not offered: it would change the player's keys.

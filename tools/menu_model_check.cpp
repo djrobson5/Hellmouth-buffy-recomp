@@ -96,9 +96,9 @@ struct Rig {
         e.achievements = [this] {
             std::vector<AchRow> v;
             if (achievements) {
-                v.push_back({"First", "Do the first thing.", true, "2026-12-01"});
-                v.push_back({"Second", "Do the second thing.", false, ""});
-                v.push_back({"Third", "Do the third thing.", false, ""});
+                v.push_back({"First", "Do the first thing.", true, "2026-12-01", "first", 10});
+                v.push_back({"Second", "Do the second thing.", false, "", "second", 25});
+                v.push_back({"Third", "Do the third thing.", false, "", "third", 0});
             }
             return v;
         };
@@ -223,7 +223,13 @@ int main() {
               p + "the achievements page has a row for each, earned or not");
         Check(m.Info().kicker == "1 OF 3 EARNED" && m.Info().foot.find("2026-12-01") != std::string::npos, p + "the panel says 1 OF 3 EARNED and when");
         m.Press(Button::Down, Source::Key, 0);
-        Check(m.Info().foot == "NOT EARNED YET" && m.Info().help == "Do the second thing.", p + "a row not earned says so, with its description");
+        Check(m.Info().foot == "NOT EARNED YET  \xC2\xB7  25 POINTS" && m.Info().help == "Do the second thing.", p + "a row not earned says so, with its description and what it is worth");
+        Check(m.ItemRow(1).id == "second" && m.ItemRow(1).points == 25 && m.ItemRow(0).points == 10, p + "an achievement's row has its id (for its picture) and its points");
+        m.Press(Button::Down, Source::Key, 0);
+        Check(m.Info().foot == "NOT EARNED YET", p + "an achievement worth nothing says no points");
+        m.Press(Button::Up, Source::Key, 0);
+        m.Press(Button::Up, Source::Key, 0);
+        Check(m.Info().foot.find("EARNED  \xC2\xB7  10 POINTS  \xC2\xB7  2026-12-01") == 0, p + "an earned row says so, its points and when");
     }
     {
         Rig rig;
@@ -306,8 +312,8 @@ int main() {
         r = m.Press(Button::Left, Source::Key, 0);
         Check(Cue(r) == MenuCue::Edge && s.sharpening == 0, "a slider at its low end: left is refused, nothing changes");
         r = m.Press(Button::Right, Source::Key, 0);
-        Check(Cue(r) == MenuCue::Adjust && s.sharpening == 5 && SameFloat(r.sound.value, 0.05f) && m.ItemRow(m.Focus()).value == "5",
-              "a slider: right steps by 5 over a range of 100, the sound's pitch value is where it stands (0.05)");
+        Check(Cue(r) == MenuCue::Adjust && s.sharpening == 5 && SameFloat(r.sound.value, 0.05f) && m.ItemRow(m.Focus()).value == "5%",
+              "a slider: right steps by 5 over a range of 100 (shown with its unit, 5%), the sound's pitch value is where it stands (0.05)");
         for (int i = 0; i < 40; i++) m.Press(Button::Right, Source::Key, 0);
         Check(s.sharpening == 100 && SameFloat(m.ItemRow(m.Focus()).fraction, 1.0f), "a slider runs to its high end and stops there");
         r = m.Press(Button::Right, Source::Key, 0);
@@ -461,6 +467,17 @@ int main() {
         FocusOn(m, at, 0);
         r = m.Press(Button::Right, Source::Key, 0);
         Check(Cue(r) == MenuCue::On && s.menu_sounds, p + "turning them on has its On sound");
+        // the hint row's button does the same, from the mouse
+        Check(m.HasSoundsSwitch() && m.SoundsOn(), p + "the sounds button is there and says on");
+        r = m.ToggleSounds(1);
+        Check(Cue(r) == MenuCue::None && !s.menu_sounds && !m.SoundsOn() && m.ItemRow(at).on == false, p + "the sounds button turns them off, silently, and the switch follows");
+        r = m.ToggleSounds(2);
+        Check(Cue(r) == MenuCue::On && s.menu_sounds && m.SoundsOn() && m.Dirty() && m.LastSource() == Source::Mouse, p + "and on again with the On sound; the settings are to be saved");
+        m.Press(Button::Quit, Source::Key, 3);
+        Check(m.ToggleSounds(3).sound.cue == MenuCue::None && s.menu_sounds, p + "with a question up the button does nothing");
+        m.Press(Button::Back, Source::Key, 3);
+        Menu closed(rig.MakeEnv());
+        Check(closed.ToggleSounds(0).sound.cue == MenuCue::None && s.menu_sounds, p + "a closed menu takes no click on it");
     }
 
     // ---- the page change ----
@@ -697,6 +714,65 @@ int main() {
         Check(m.PickSlot(6, 0, 51).sound.cue == MenuCue::None, p + "a click while waiting does nothing");
         m.Press(Button::Back, Source::Pad, 51);
         Check(m.PickSlot(9, 99, 60).sound.cue == MenuCue::None && m.PickSlot(30, 0, 60).sound.cue == MenuCue::None, p + "a click on a slot there is none of does nothing");
+    }
+
+    // ---- the wheel, the MORE marks, and the × of a key ----
+    {
+        Rig rig;
+        Menu m(rig.MakeEnv());
+        Check(m.Scroll(1, 0).sound.cue == MenuCue::None && m.RemoveSlot(0, 0, 0).sound.cue == MenuCue::None, "the wheel and the × do nothing while the menu is shut");
+        m.Open(0, Source::Key);
+        const int n = m.ItemCount();
+        auto in_sight = [&](int focus, int scroll) { return focus >= scroll && focus < scroll + kVisibleRows; };
+        Result r = m.Scroll(1, 1);
+        Check(Cue(r) == MenuCue::Move && m.Scroll() == 1 && m.Focus() == 1 && m.LastSource() == Source::Mouse, "wheel down: the window moves a row, and the focus, left above it, goes to the first row showing");
+        m.Press(Button::Down, Source::Key, 1);
+        r = m.Scroll(-1, 1);
+        Check(Cue(r) == MenuCue::Move && m.Scroll() == 0 && m.Focus() == 2, "wheel up: the window moves back, the focus stays where it was while it is in sight");
+        r = m.Scroll(-1, 1);
+        Check(r.sound.cue == MenuCue::None && m.Scroll() == 0, "wheel up at the top: nothing, and no sound");
+        r = m.Scroll(kVisibleRows - 1, 1);
+        Check(Cue(r) == MenuCue::Move && m.Scroll() == kVisibleRows - 1 && in_sight(m.Focus(), m.Scroll()) && m.MoreAbove(), "the MORE mark below: a page less a row at once, the focus in sight");
+        r = m.Scroll(1000, 1);
+        Check(m.Scroll() == n - kVisibleRows && m.Focus() == n - kVisibleRows && !m.MoreBelow() && m.MoreAbove(), "scrolled as far as it goes: the last window, the focus on its first row");
+        r = m.Scroll(1, 1);
+        Check(r.sound.cue == MenuCue::None && m.Scroll() == n - kVisibleRows, "wheel down at the end: nothing");
+        r = m.Scroll(-(kVisibleRows - 1), 1);
+        Check(Cue(r) == MenuCue::Move && m.Scroll() == n - kVisibleRows - (kVisibleRows - 1) && in_sight(m.Focus(), m.Scroll()), "the MORE mark above: a page less a row back, the focus in sight");
+        Check(Cue(m.Press(Button::Down, Source::Key, 1)) == MenuCue::Move && in_sight(m.Focus(), m.Scroll()), "the arrows go on from where the wheel left the focus");
+        // not while a question is up
+        m.Press(Button::Quit, Source::Key, 1);
+        const int was = m.Scroll();
+        Check(m.Scroll(1, 1).sound.cue == MenuCue::None && m.Scroll() == was, "the wheel does nothing with a question up");
+        m.Press(Button::Back, Source::Key, 1);
+        // the key list
+        ToKeysScreen(m, 2);
+        Check(m.KeyScroll() == 0 && m.KeyRowCount() > kVisibleRows, "the key list has more rows than fit");
+        r = m.Scroll(3, 2);
+        Check(Cue(r) == MenuCue::Move && m.KeyScroll() == 3 && m.KeyFocusRow() == 3, "the wheel on the key list moves its window, the focus to the first row showing");
+        m.Scroll(1000, 2);
+        Check(m.KeyScroll() == m.KeyRowCount() - kVisibleRows && m.KeyFocusRow() >= m.KeyScroll() && !m.MoreBelow(), "the key list scrolls to its end");
+        m.Scroll(-1000, 2);
+        Check(m.KeyScroll() == 0 && m.KeyFocusRow() == 8 && m.KeyFocusSlot() >= 0, "and back to the top, the focus on the last row showing");
+        // the ×
+        r = m.RemoveSlot(0, 0, 3);
+        Check(Cue(r) == MenuCue::Off && rig.map.vk[0].empty() && m.KeyFocusRow() == 0, "the × of a key takes that key away, with the remove sound");
+        Check(m.Note(3).find("no longer presses") != std::string::npos, "and says so");
+        Check(m.RemoveSlot(0, 0, 3).sound.cue == MenuCue::None && m.RemoveSlot(0, 1, 3).sound.cue == MenuCue::None, "a + has no ×");
+        Check(m.RemoveSlot(int(keys::kCount), 0, 3).sound.cue == MenuCue::None && m.RemoveSlot(-1, 0, 3).sound.cue == MenuCue::None && m.RemoveSlot(99, 0, 3).sound.cue == MenuCue::None,
+              "no × for the reset row or for a row there is none of");
+        // the × of the second of two keys, not the first
+        const size_t before = rig.map.vk[5].size();
+        const uint32_t second = before > 1 ? rig.map.vk[5][1] : 0;
+        if (before > 1) {
+            r = m.RemoveSlot(5, 1, 3);
+            Check(Cue(r) == MenuCue::Off && rig.map.vk[5].size() == before - 1 && rig.map.vk[5][0] != second, "the × of a key takes that one, not the focused one");
+        }
+        // while waiting for a key, and right after a bind
+        m.PickSlot(2, 0, 4);
+        Check(m.Capturing() && m.RemoveSlot(3, 0, 4).sound.cue == MenuCue::None && m.Scroll(1, 4).sound.cue == MenuCue::None, "while waiting for a key the × and the wheel do nothing");
+        m.KeyDown(Vk("G"), false, 50);
+        Check(m.RemoveSlot(4, 0, 50.1).sound.cue == MenuCue::None, "a × 0.1 s after a bind is ignored, as a click on a key is");
     }
 
     // ---- the questions ----

@@ -43,6 +43,7 @@ ALLOWED = [
 REQUIRED = [
     "Buffy.exe", "README.txt", "LICENSE", "THIRD_PARTY.txt", "recomplauncher.json", "licenses/LLVM-LICENSE.txt",
     "licenses/RecompAchievements-LICENSE.txt", "licenses/rcheevos-LICENSE.txt", "licenses/cJSON-LICENSE.txt",
+    "licenses/LiberationSans-OFL.txt", "licenses/Exo2-OFL.txt", "licenses/ShareTechMono-OFL.txt",
     "compiler/clang.exe", "compiler/lld-link.exe", "compiler/xbe_recomp.exe", "compiler/buffy_config.exe",
     "compiler/libLLVM-23.dll", "compiler/libclang-cpp.dll", "compiler/libc++.dll", "compiler/libunwind.dll",
     "compiler/sdk_names.txt", "compiler/Buffy.lib", "compiler/LLVM-LICENSE.txt",

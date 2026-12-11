@@ -38,11 +38,12 @@ def unescape(literal):
 
 def game_info(path):
     """(the entries of `.achievements` in order, each its strings [id, title, description] with adjacent literals joined,
-    `.recomp_achievements_id` and the version after the last space of `.version`) of src/common/game_info.cpp"""
+    `.recomp_achievements_id`, the version after the last space of `.version`, and each entry's points: the number after its strings, or
+    None) of src/common/game_info.cpp"""
     with open(path, encoding="utf-8") as f:
         text = f.read()
     start = text.index(".achievements = {") + len(".achievements = ")
-    entries, depth, at, last_string_end = [], 0, start, None
+    entries, depth, at, last_string_end, points = [], 0, start, None, []
     while True:
         c = text[at]
         if c == '"':
@@ -65,20 +66,28 @@ def game_info(path):
             depth += 1
             if depth == 2:
                 entries.append([])
+                points.append(None)
+        if depth == 2 and c.isdigit() and not text[at - 1].isalnum():  # the entry's points
+            end = at
+            while text[end].isdigit():
+                end += 1
+            points[-1] = int(text[at:end])
+            at = end
+            continue
         depth -= c == "}"
         at += 1
         if depth == 0:
             break
     match = re.search(r'\.recomp_achievements_id\s*=\s*"([^"]*)"', text)
     version = re.search(r'\.version\s*=\s*"([^"]*)"', text)
-    return entries, match.group(1) if match else None, version.group(1).split(" ")[-1] if version else None
+    return entries, match.group(1) if match else None, version.group(1).split(" ")[-1] if version else None, points
 
 
 def version_tuple(v):
     return tuple(int(x) for x in v.split("."))
 
 
-entries, game, version = game_info(os.path.join(ROOT, "src", "common", "game_info.cpp"))
+entries, game, version, game_points = game_info(os.path.join(ROOT, "src", "common", "game_info.cpp"))
 ids = [e[0] for e in entries]
 with open(os.path.join(ROOT, "tools", "recomp-achievements.json"), encoding="utf-8") as f:
     data = json.load(f)
@@ -109,6 +118,9 @@ bad = [a.get("id") for a in achievements if a.get("event") in by_id and len(by_i
        and (by_id[a["event"]][1], by_id[a["event"]][2]) != (a.get("title"), a.get("description"))]
 bad += [a.get("id") for a in achievements if a.get("event") in by_id and len(by_id[a["event"]]) < 3]
 check(not bad, "every title and description is the game's own (game_info.cpp)", "ids %s" % bad)
+by_points = dict(zip(ids, game_points))
+bad = [a.get("id") for a in achievements if a.get("event") in by_points and by_points[a["event"]] != a.get("points")]
+check(not bad, "every achievement's points in game_info.cpp (the in-game menu shows them) are the list's", "ids %s" % bad)
 versions = data.get("versions", "")
 m = re.fullmatch(r">=\s*(\d+(?:\.\d+)*)", versions or "")
 check(version is not None and m is not None and version_tuple(m.group(1)) <= version_tuple(version),

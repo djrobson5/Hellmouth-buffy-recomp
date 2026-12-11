@@ -191,6 +191,8 @@ Row Menu::ItemRow(int item) const {
             const AchRow& a = ach_[it.ach];
             r.label = a.title;
             r.help = a.desc;
+            r.id = a.id;
+            r.points = a.points;
             r.earned = a.earned;
             r.value = a.earned ? a.when : std::string();
             return r;
@@ -214,7 +216,7 @@ Row Menu::ItemRow(int item) const {
                 std::snprintf(b, sizeof b, "%.2f", double(v) / 100.0);
                 r.value = b;
             } else {
-                r.value = std::to_string(v);
+                r.value = std::to_string(v) + (d.unit ? d.unit : "");
             }
             break;
         }
@@ -627,11 +629,70 @@ Result Menu::PickSlot(int row, int slot, double now) {
     return KeyActivate(now);
 }
 
+Result Menu::Scroll(int rows, double now) {
+    (void)now;
+    if (!open_ || cap_.on || dialog_ != Dialog::None || rows == 0) return {};
+    source_ = Source::Mouse;
+    int& scroll = keys_screen_ ? kscroll_ : scroll_;
+    const int count = keys_screen_ ? KeyRowCount() : ItemCount();
+    const int to = std::clamp(scroll + rows, 0, std::max(0, count - kVisibleRows));
+    if (to == scroll) return {};
+    scroll = to;
+    if (keys_screen_) {
+        krow_ = std::clamp(krow_, scroll, scroll + kVisibleRows - 1);
+        kslot_ = std::min(kslot_, Slots(krow_) - 1);
+    } else {
+        focus_ = std::clamp(focus_, scroll, scroll + kVisibleRows - 1);
+    }
+    return R(audio::MenuCue::Move);
+}
+
+Result Menu::RemoveSlot(int row, int slot, double now) {
+    if (!open_ || !keys_screen_ || cap_.on || dialog_ != Dialog::None) return {};
+    source_ = Source::Mouse;
+    if (now - last_bind_ < kBindGuardSeconds) return {};
+    if (row < 0 || row >= int(keys::kCount) || slot < 0 || slot >= Slots(row) - 1) return {};  // the last slot is the +
+    krow_ = row;
+    kslot_ = slot;
+    ScrollTo(kscroll_, row);
+    return KeyRemove(now);
+}
+
 Result Menu::PickDialog(bool yes, double now) {
     if (!open_ || dialog_ == Dialog::None) return {};
     source_ = Source::Mouse;
     dialog_sel_ = yes ? 0 : 1;
     return AnswerDialog(yes, now);
+}
+
+// ---- the sounds button ----
+
+namespace {
+const cfg::Desc* SoundsDesc(const std::vector<cfg::Desc>& list) {
+    for (const cfg::Desc& d : list)
+        if (d.flag && d.type == cfg::Type::Bool && std::strcmp(d.section, "audio") == 0 && std::strcmp(d.key, "menu_sounds") == 0) return &d;
+    return nullptr;
+}
+}  // namespace
+
+bool Menu::HasSoundsSwitch() const { return SoundsDesc(list_) != nullptr; }
+
+bool Menu::SoundsOn() const {
+    const cfg::Desc* d = SoundsDesc(list_);
+    return d && *d->flag;
+}
+
+Result Menu::ToggleSounds(double now) {
+    (void)now;
+    if (!open_ || dialog_ != Dialog::None) return {};
+    const cfg::Desc* found = SoundsDesc(list_);
+    if (!found) return {};
+    source_ = Source::Mouse;
+    const cfg::Desc d = *found;  // a copy: Refresh replaces the list
+    *d.flag = !*d.flag;
+    NotifyChanged(d);
+    Refresh();
+    return R(*d.flag ? audio::MenuCue::On : audio::MenuCue::Off);  // R asks the setting as it is now: turned off, it is silent
 }
 
 // ---- hints and the side panel ----
@@ -682,7 +743,8 @@ Panel Menu::Info() const {
         int earned = 0;
         for (const AchRow& a : ach_) earned += a.earned;
         p.kicker = std::to_string(earned) + " OF " + std::to_string(ach_.size()) + " EARNED";
-        p.foot = r.earned ? "EARNED" + (r.value.empty() ? std::string() : "  \xC2\xB7  " + r.value) : "NOT EARNED YET";
+        const std::string points = r.points ? "  \xC2\xB7  " + std::to_string(r.points) + (r.points == 1 ? " POINT" : " POINTS") : std::string();
+        p.foot = r.earned ? "EARNED" + points + (r.value.empty() ? std::string() : "  \xC2\xB7  " + r.value) : "NOT EARNED YET" + points;
         return p;
     }
     p.kicker = std::string(kPageNames[page_]) + "  \xC2\xB7  " + std::to_string(focus_ + 1) + " OF " + std::to_string(ItemCount());

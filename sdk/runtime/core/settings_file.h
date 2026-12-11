@@ -39,6 +39,9 @@ struct Desc {
     // lists it as checked (GameInfo::checked); a value the settings file holds still wins.
     const char* feature = nullptr;
     bool needs_check = false;
+    // Int: what follows the number where the in-game menu shows it ("%" for a share, " ms"); null shows the bare number. The menu's alone:
+    // --describe-settings and the settings file do not have it.
+    const char* unit = nullptr;
 };
 // the choices a menu or launcher shows
 inline size_t Offered(const Desc& d) { return d.offered && d.offered < d.choices.size() ? d.offered : d.choices.size(); }

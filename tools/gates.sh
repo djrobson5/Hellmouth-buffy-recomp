@@ -22,6 +22,8 @@
 # rows, value steps and their ends, the page change round the pages there are, the keyboard keys screen with its five second wait, binding, moving, refusing, removing and
 # resetting, the two questions, the hints that follow the last input, the 150 ms transition, the sound each event calls for, and the held direction's repeat; needs toml++
 # from an earlier CMake build, as the settings filter check does)
+# and tools/check_menu_paint.sh (the in-game menu's look: each screen painted into ImGui's draw lists and rasterized in software, the fonts and their glyphs, that the backdrop fills the window,
+# where the mock has the design's parts, that no vertex is off, and that a press on the menu says what the model should be told; needs toml++ and Dear ImGui from an earlier build)
 # and tools/check_hud_place.sh (the rule that puts a piece of the HUD at the left or right edge of a wide frame or leaves it centred, and the HUD item's viewport)
 # and tools/check_settings_filter.sh (the game-aware settings list: which host settings a game's GameInfo declaration leaves in the menu, --describe-settings and
 # the settings file, that the ones it leaves out are off whatever a settings file says, the checked-type ones start off, presets and live_settings name nothing that is
@@ -93,6 +95,7 @@ counted "ao shaders" "$LOGS/check-ao.log" 'bash tools/check_ao.sh'
 counted "shadow shaders" "$LOGS/check-shadow.log" 'bash tools/check_shadow.sh'
 counted "key edit" "$LOGS/check-key-edit.log" 'bash tools/check_key_edit.sh'
 counted "menu model" "$LOGS/check-menu-model.log" 'bash tools/check_menu_model.sh'
+counted "menu paint" "$LOGS/check-menu-paint.log" 'bash tools/check_menu_paint.sh'
 counted "hud place" "$LOGS/check-hud-place.log" 'bash tools/check_hud_place.sh'
 counted "settings filter" "$LOGS/check-settings-filter.log" 'bash tools/check_settings_filter.sh'
 counted split "$LOGS/check-split.log" 'bash tools/check_split.sh'

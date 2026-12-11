@@ -21,6 +21,7 @@ struct Def {
     const char* id;     // kept in achievements.txt; never changed once released
     const char* title;
     const char* desc;
+    uint32_t points = 0;  // what it is worth, as the game's list for RecompLauncher says (tools/recomp-achievements.json); 0: none, the menu shows no points
 };
 void Start();                                 // at start: what's earned so far, and the list for the launcher
 // Recomp Achievements (RecompLauncher's, third_party/rl-achievements; built in with XBE_RL_ACHIEVEMENTS, else these do nothing). Only
@@ -36,7 +37,14 @@ uint64_t Add(const char* name, uint64_t n);   // adds and returns the new total
 void Flush();                                 // write what's not written yet (at exit and before a level restart)
 std::filesystem::path SavedFile();            // achievements.txt: where what is earned is kept
 void DrawNotes(float scale);                  // the renderer's ImGui frame: "Achievement earned" in the corner
-void DrawList();                              // the in-game menu's page
+// the in-game menu's Achievements page: each of the game's achievements, in its order, with what is earned (when, as achievements.txt has it)
+struct Entry {
+    std::string id, title, desc, when;
+    uint32_t points = 0;
+    bool earned = false;
+};
+std::vector<Entry> Entries();
+void* MenuIcon(const std::string& id);        // the achievement's <id>.png as g_ui_picture gives it; null if there is none or no way to draw it. The renderer's ImGui frame
 // Virtues (opt-in, the launcher's Journey page): ATHELAS_VIRTUES=<dealt>,<taken>, percents the launcher works out
 // from the deeds earned and sets for the game it starts. 100 each when it isn't set.
 uint32_t VirtueDealt();                       // the damage the player's hits do, percent
@@ -402,6 +410,14 @@ struct GameInfo {
     const char* discord_app_id = nullptr;
     std::string (*activity)() = nullptr;        // "Helm's Deep"
     std::string (*activity_state)() = nullptr;  // "As Gandalf", "Co-op"
+    // The in-game menu's picture, beside its title: a PNG in the data folder, and the part of it to show (u0, v0, u1, v1, fractions of the file, to leave out a margin
+    // a file may have; 0, 0, 1, 1 for all of it). No file: the menu's header has the title alone. Only with a renderer that draws
+    // pictures (g_ui_picture).
+    struct MenuPicture {
+        const char* file = nullptr;
+        float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+    };
+    MenuPicture menu_picture;
 };
 extern const GameInfo kGame;
 

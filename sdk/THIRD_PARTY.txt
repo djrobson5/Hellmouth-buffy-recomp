@@ -97,6 +97,16 @@ This Font Software is licensed under the SIL Open Font License, Version 1.1. The
 https://openfontlicense.org and in licenses/LiberationSans-OFL.txt.
 
 
+Exo 2 (https://github.com/googlefonts/Exo-2.0), the in-game settings menu's text (runtime/app/menu_font_exo2_*.h: the static instances at weights 400, 600 and
+700 of the variable font, cut to the characters the menu draws and compressed)
+Copyright 2013 The Exo 2 Project Authors. SIL Open Font License, Version 1.1, in licenses/Exo2-OFL.txt (the font has no Reserved Font Name).
+
+
+Share Tech Mono (https://fonts.google.com/specimen/Share+Tech+Mono), the in-game settings menu's numbers, key names and small print
+(runtime/app/menu_font_mono.h: the font as it is, compressed, not modified)
+Copyright (c) 2012, Carrois Type Design, Ralph du Carrois, with Reserved Font Name 'Share'. SIL Open Font License, Version 1.1, in licenses/ShareTechMono-OFL.txt.
+
+
 SMAA (https://github.com/iryoku/smaa), the area and search textures (runtime/third_party/smaa)
 
 Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez. MIT licence, in

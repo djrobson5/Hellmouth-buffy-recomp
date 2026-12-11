@@ -30,6 +30,11 @@ ImGuiKey Key(SDL_Scancode sc) {
         case SDL_SCANCODE_END: return ImGuiKey_End;
         case SDL_SCANCODE_BACKSPACE: return ImGuiKey_Backspace;
         case SDL_SCANCODE_DELETE: return ImGuiKey_Delete;
+        // the menu's page, remove and quit buttons (app/overlay.cpp PollKeys)
+        case SDL_SCANCODE_Q: return ImGuiKey_Q;
+        case SDL_SCANCODE_E: return ImGuiKey_E;
+        case SDL_SCANCODE_X: return ImGuiKey_X;
+        case SDL_SCANCODE_Y: return ImGuiKey_Y;
         default: return ImGuiKey_None;
     }
 }
@@ -77,7 +82,8 @@ void UiEvent(const SDL_Event& e) {
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             if (e.key.scancode == SDL_SCANCODE_LSHIFT || e.key.scancode == SDL_SCANCODE_RSHIFT) io.AddKeyEvent(ImGuiMod_Shift, e.key.down);
-            if (const ImGuiKey k = Key(e.key.scancode); k != ImGuiKey_None) io.AddKeyEvent(k, e.key.down);
+            // a repeat of a key ImGui does not hold down is a key held from before the menu opened (Enter or Space with F10): not a press
+            if (const ImGuiKey k = Key(e.key.scancode); k != ImGuiKey_None && !(e.key.down && e.key.repeat && !ImGui::IsKeyDown(k))) io.AddKeyEvent(k, e.key.down);
             // Enter on a slider asks for a number
             if (e.key.down && ((e.key.key >= '0' && e.key.key <= '9') || e.key.key == '.' || e.key.key == '-')) io.AddInputCharacter(e.key.key);
             break;

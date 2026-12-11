@@ -53,6 +53,8 @@ struct AchRow {
     std::string title, desc;
     bool earned = false;
     std::string when;  // when it was earned, as the list shows it
+    std::string id;    // the achievement's id: its picture is <id>.png
+    uint32_t points = 0;  // what it is worth (0: the game gives none)
 };
 
 // Everything the model needs from outside. Left null, a function does nothing (and a list is empty).
@@ -75,12 +77,14 @@ enum class Dialog : uint8_t { None, Quit, Reset };
 struct Row {
     RowKind kind = RowKind::Bool;
     std::string label, help;
-    std::string value;    // "ON" / "OFF", the number, the choice's name, an achievement's date
+    std::string value;    // "ON" / "OFF", the number with its unit ("50%"), the choice's name, an achievement's date
     bool on = false;      // Bool
     float fraction = 0;   // Slider: where the value is in its range; Choice: its place in the offered choices (0 to 1)
     int choice = 0, choices = 0;    // Choice: the current one (-1 for none of them) and how many are offered
     bool can_prev = false, can_next = false;  // Choice: the arrows to draw
     bool earned = false;            // Achievement
+    std::string id;                 // Achievement: its id (for its picture)
+    uint32_t points = 0;            // Achievement
     const cfg::Desc* desc = nullptr;  // the setting (valid until the next Refresh)
 };
 
@@ -138,6 +142,17 @@ public:
     Result PickPage(int page_id, double now);       // a tab
     Result PickSlot(int row, int slot, double now); // a click on a key (or +) of the key list, or the reset row
     Result PickDialog(bool yes, double now);
+    // The wheel, and the MORE marks: the window of rows moves by `rows` (negative: up), on the list or the key list, as far as there are rows; the focus follows
+    // when it is left outside, to the nearest row showing, so it stays in sight. Nothing at either end (and nothing sounding), while waiting for a key, or with a
+    // question up.
+    Result Scroll(int rows, double now);
+    // The × of a key on the key list: that key (row, slot) is taken away, as Remove does for the focused one (the focus goes to it first).
+    Result RemoveSlot(int row, int slot, double now);
+    // The "menu sounds" button of the hint row: the setting [audio] menu_sounds, as the Game page's switch has it (the button is there only when
+    // the list has the setting). Turning it off is silent.
+    bool HasSoundsSwitch() const;
+    bool SoundsOn() const;
+    Result ToggleSounds(double now);
 
     // Rebuild the rows from the settings now (the painter may do this each frame; Open and every change do it).
     void Refresh();

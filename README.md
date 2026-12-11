@@ -404,9 +404,9 @@ Hard, and a few jokes. They are part of the game and need nothing else installed
 
 - **When you earn one,** a note appears in the bottom right corner for six seconds, with a picture cut from your own disc.
   `[achievements] notify = false` in the settings file turns the note off.
-- **The list** is on the Achievements page of the in-game menu: press F10 (fn+F10 on a Mac keyboard), then Page Up and Page
-  Down, or a controller's shoulder buttons. Descriptions name places rather than bosses, so it's safe to read, and it shows the
-  time you earned each one.
+- **The list** is on the Achievements page of the in-game menu: press F10 (fn+F10 on a Mac keyboard), then Q and E (or Page Up
+  and Page Down), a controller's shoulder buttons, or click the page's name. Descriptions name places rather than bosses, so it's safe to
+  read, and it shows what each is worth and the time you earned it.
 - **Your progress** is a plain text file, `~/Library/Application Support/Buffy/logs/achievements.txt` for the app, or
   `achievements.txt` beside the executable when it's run on its own.
 - **In RecompLauncher** the game supports Recomp Achievements: what you earn here is sent to the launcher too (`tools/recomp-achievements.json` is its list).
@@ -449,7 +449,11 @@ key, `×` takes one away; F6, F7, F8, `[`, `]`, `\` and `'` below are not offere
 | `'` | Turn contact shading off and on, when it is set on (Vulkan renderer) |
 | `]` | Step through the colour looks |
 
-The menu holds the settings that take effect at once, and saves them on closing. The frame rate counter reads 0 while the game
+The menu holds the settings that take effect at once, and saves them on closing. It has Picture, Controls, Game and Achievements pages, in green on black
+with the game's picture beside its title, a side panel that says what the setting under the cursor does, and the buttons to press along the bottom (a
+controller's after you last used one, the keyboard's after a key or the mouse). Click a row to select it and again to change it, drag a slider, scroll the list with the wheel or the MORE marks, click a key
+to change it and its × to take it away; Enter or A selects, Esc or B goes back, X or Delete takes a key away, Y quits the game. It fades in and out in a sixth of a second, over the
+game, which stands still while it is up. The frame rate counter reads 0 while the game
 stands still, and movies show their own rate of about 30.
 
 ## Settings
@@ -607,7 +611,8 @@ Arts published it. The achievement names borrow from the show's episode titles a
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | The Vulkan API | Apache 2.0 or MIT |
 | [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez | Anti-aliasing | MIT |
 | [stb](https://github.com/nothings/stb) by Sean Barrett | Reading and writing PNG files | MIT or public domain |
-| [Liberation Fonts](https://github.com/liberationfonts/liberation-fonts) | The menu's font | SIL OFL 1.1 |
+| [Liberation Fonts](https://github.com/liberationfonts/liberation-fonts) | The achievement notes' and subtitles' font | SIL OFL 1.1 |
+| [Exo 2](https://github.com/googlefonts/Exo-2.0) and [Share Tech Mono](https://fonts.google.com/specimen/Share+Tech+Mono) | The menu's fonts | SIL OFL 1.1 |
 | [FFmpeg](https://ffmpeg.org) | Making the Dock icon, as a command-line tool | LGPL/GPL |
 | [Homebrew](https://brew.sh) | Installing the libraries | BSD 2-clause |
 

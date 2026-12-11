@@ -2,6 +2,10 @@
 // holds the settings that take effect at once; the rest stay in the launcher. Also [window] pause_unfocused and
 // mute_unfocused: the same standstill, or silence, while another window has the focus.
 //
+// What the menu is and does is app/menu_model.h (no drawing, no clock); how it looks is app/menu_paint.h. This file joins them to the rest of the
+// program: it turns the keyboard, the pointer, the controllers and the window's messages into the model's events, plays the sound each event calls
+// for, saves and quits when the model says, masks what is held from the game as the menu opens and closes, and holds the game still.
+//
 // Standing still: the title's thread waits in Hold at its next Swap (xdk/d3d8.cpp), the last picture shown again
 // with the menu over it; the guest's clocks stop (kernel::Freeze) and the sound output stops taking samples, so
 // nothing in the game moves on, and it carries on from the same moment.
@@ -31,7 +35,11 @@
 #include <imgui.h>
 
 #include "app/app.h"
+#include "app/menu_fonts.h"
+#include "app/menu_model.h"
+#include "app/menu_paint.h"
 #include "app/overlay_font.h"
+#include "audio/menu_sound.h"
 #include "core/input.h"
 #include "core/key_edit.h"
 #include "core/keys.h"
@@ -48,7 +56,6 @@ namespace app {
 namespace {
 
 std::atomic<bool> g_open{false}, g_focus{true}, g_held{false};
-std::atomic<bool> g_dirty{false};
 // controller buttons held as the menu opened or closed, kept from the game until released: buttons, analog
 std::atomic<uint16_t> g_mask_buttons[4];
 std::atomic<uint8_t> g_mask_analog[4];
@@ -57,31 +64,13 @@ std::atomic<bool> g_pads_fresh{false};  // the menu just opened: what's held now
 ImFont* g_font = nullptr;
 constexpr float kFontPixels = 48.0f;  // the atlas size; drawn smaller with UiScale
 
-// Changing a key (Keyboard and mouse): the button that was clicked waits for a key or mouse button. All of this is read and
-// written with UiLock held: the menu's frame, the controller's B, and the window thread's key presses (KeyCaptureDown).
 using Clock = std::chrono::steady_clock;
-constexpr int kCaptureSeconds = 5;  // nothing pressed by then: the wait ends
-struct Capture {
-    bool on = false;
-    uint32_t action = 0;  // keys::Action
-    int slot = -1;        // the key it replaces, or -1 for one more
-    Clock::time_point since;
-} g_cap;
-std::string g_key_note;  // the line under the list: what moved, or why a key was refused
-bool g_key_note_bad = false;
-Clock::time_point g_key_note_until;
 
 #ifdef _WIN32
 constexpr bool kMacHost = false;
 #else
 constexpr bool kMacHost = true;
 #endif
-
-void KeyNote(const std::string& text, bool bad) {
-    g_key_note = text;
-    g_key_note_bad = bad;
-    g_key_note_until = Clock::now() + std::chrono::seconds(6);
-}
 
 void MaskHeld() {
     for (int port = 0; port < 4; port++) {
@@ -97,250 +86,118 @@ void MaskHeld() {
     keys::Swallow();
 }
 
-void Open() {
+// the model's clock: seconds since the first call
+double Now() {
+    static const Clock::time_point start = Clock::now();
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+menu::Painter g_painter;
+
+void SaveSettings() {
+    if (kGame.save_settings) kGame.save_settings();
+    else Save();
+    LOGR("menu: settings saved");
+}
+
+void PostQuit() {
+#ifdef _WIN32
+    PostMessageW(static_cast<HWND>(Window()), WM_CLOSE, 0, 0);
+#else
+    SDL_Event quit{};
+    quit.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&quit);
+#endif
+}
+
+// `m` is the keys now: make them the keys the game reads (the model saves the settings when the menu closes)
+void ApplyKeys(const keys::Map& m, const keys::Outcome& o) {
+    if (!o.touched) return;
+    keys::Apply(m, o.touched);
+    for (uint32_t a = 0; a < keys::kCount; a++)
+        if (o.touched & (1u << a)) LOGR("menu: keyboard.%s = %s", keys::kSettingKeys[a], keys::ListText(m.vk[a]).c_str());
+}
+
+// the model, made at the first use (every call into it is made with UiLock held: it is not thread safe)
+menu::Menu& Model() {
+    static menu::Menu model([] {
+        menu::Env e;
+        e.windows = !kMacHost;
+        e.settings = [] { return SettingsList(); };
+        e.keyboard_on = [] { return Get().keyboard; };
+        e.sounds_on = [] { return Get().menu_sounds; };
+        e.achievements = [] {
+            std::vector<menu::AchRow> rows;
+            for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points});
+            return rows;
+        };
+        e.keys_now = [] { return keys::Current(); };
+        e.default_keys = [](uint32_t a) { return DefaultKeys(a); };
+        e.keys_apply = ApplyKeys;
+        e.setting_changed = [](const cfg::Desc& d) {
+            const std::string k = std::string(d.section) + "." + d.key;
+            if (k == "graphics.colour_look") gpu::g_colour_look = std::min(Get().colour_look, gpu::kColourLooks - 1);
+            if (kGame.setting_changed) kGame.setting_changed(d);
+            LOGR("menu: %s = %s", k.c_str(), cfg::ValueText(d).c_str());
+        };
+        return e;
+    }());
+    return model;
+}
+
+// what an event did, besides its sound: the menu opening or closing (what is held is kept from the game), the settings saved, the game quit
+void Apply(const menu::Result& r) {
+    audio::menu_sound::Play(r.sound.cue, r.sound.value);
+    if (r.opened) {
+        g_open = true;
+        MaskHeld();
+        g_pads_fresh = true;
+        LOGR("menu: open");
+    }
+    if (r.closed) {
+        MaskHeld();
+        if (r.save) SaveSettings();
+        g_open = false;
+        g_painter.EndDrag();
+        LOGR("menu: closed");
+    }
+    if (r.quit_game) {
+        if (r.save) SaveSettings();
+        PostQuit();
+    }
+}
+
+void Open(menu::Source how) {
 #ifndef _WIN32
     if (!g_ui_ready) return;  // the picture from the CPU has no menu to draw, and the game would stand still for nothing
 #endif
     std::lock_guard lock(UiLock());
-    if (g_open.exchange(true)) return;
-    g_cap.on = false;
-    g_key_note.clear();
-    MaskHeld();
-    g_pads_fresh = true;
-    LOGR("menu: open");
+    if (g_open.load()) return;
+    Apply(Model().Open(Now(), how));
 }
 
 void Close() {
     std::lock_guard lock(UiLock());  // the keys are saved as they stand: not while a key is being changed
     if (!g_open.load()) return;
-    g_cap.on = false;
-    MaskHeld();
-    if (g_dirty.exchange(false)) {
-        if (kGame.save_settings) kGame.save_settings();
-        else Save();
-        LOGR("menu: settings saved");
-    }
-    g_open = false;
-    LOGR("menu: closed");
+    Apply(Model().Close(Now()));
 }
 
-void Toggle() {
+void Toggle(menu::Source how) {
     if (g_open) Close();
-    else Open();
+    else Open(how);
 }
 
 // the host's settings the menu shows (IsLive) and the page each goes on (PageOf) are in settings_list.cpp
 
 const char* const kPages[4] = {"Picture", "Controls", "Game", "Achievements"};
 
-bool NumberChoices(const cfg::Desc& d) {
-    for (const char* c : d.choices) {
-        char* end = nullptr;
-        std::strtol(c, &end, 10);
-        if (!*c || *end) return false;
-    }
-    return !d.choices.empty();
-}
-
-// one setting's control; true when it changed
-bool Control(const cfg::Desc& d) {
-    ImGui::PushID(d.key);
-    ImGui::PushID(d.section);
-    bool changed = false;
-    float w = ImGui::GetContentRegionAvail().x;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(d.label);
-    if (d.help && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d.help);
-    ImGui::SameLine(w * 0.45f);
-    ImGui::SetNextItemWidth(w * 0.55f);
-    switch (d.type) {
-        case cfg::Type::Bool:
-            if (d.flag) changed = ImGui::Checkbox("##v", d.flag);
-            break;
-        case cfg::Type::Int:
-            if (d.value) {
-                int v = int(*d.value);
-                if (ImGui::SliderInt("##v", &v, int(d.min), int(d.max))) {
-                    *d.value = uint32_t(std::clamp<int64_t>(v, d.min, d.max));
-                    changed = true;
-                }
-            }
-            break;
-        case cfg::Type::Float:
-            if (d.real) {
-                float v = *d.real;
-                if (ImGui::SliderFloat("##v", &v, float(d.min) / 100.0f, float(d.max) / 100.0f, "%.2f")) {
-                    *d.real = std::round(v * 100.0f) / 100.0f;
-                    changed = true;
-                }
-            }
-            break;
-        case cfg::Type::Choice: {
-            int cur = -1;
-            bool numbers = NumberChoices(d);
-            for (size_t i = 0; i < d.choices.size(); i++) {
-                if (d.flag) {
-                    if (int(*d.flag) == int(i)) cur = int(i);
-                } else if (d.value) {
-                    uint32_t want = numbers ? uint32_t(std::atoi(d.choices[i])) : uint32_t(i);
-                    if (*d.value == want) cur = int(i);
-                }
-            }
-            auto label = [&](int i) { return size_t(i) < d.labels.size() ? d.labels[size_t(i)] : d.choices[size_t(i)]; };
-            // a value this build does not offer (a settings file from another system) shows as it is, with a note
-            const int offered = int(cfg::Offered(d));
-            const std::string unoffered = cur >= offered ? std::string(label(cur)) + " (not available here)" : std::string();
-            if (ImGui::BeginCombo("##v", cur >= offered ? unoffered.c_str() : cur >= 0 ? label(cur) : "")) {
-                for (int i = 0; i < offered; i++) {
-                    if (ImGui::Selectable(label(i), i == cur) && i != cur) {
-                        if (d.flag) *d.flag = i != 0;
-                        else if (d.value) *d.value = numbers ? uint32_t(std::atoi(d.choices[size_t(i)])) : uint32_t(i);
-                        changed = true;
-                    }
-                    if (i == cur) ImGui::SetItemDefaultFocus();
-                }
-                ImGui::EndCombo();
-            }
-            break;
-        }
-        case cfg::Type::String: break;
-    }
-    ImGui::PopID();
-    ImGui::PopID();
-    if (changed) {
-        std::string k = std::string(d.section) + "." + d.key;
-        if (k == "graphics.colour_look") gpu::g_colour_look = std::min(Get().colour_look, gpu::kColourLooks - 1);
-        if (kGame.setting_changed) kGame.setting_changed(d);
-        LOGR("menu: %s = %s", k.c_str(), cfg::ValueText(d).c_str());
-    }
-    return changed;
-}
-
-// the actions' names as the menu shows them: the game's own for the buttons it names
-void ActionLabels(const char* out[keys::kCount]) {
-    for (uint32_t i = 0; i < keys::kCount; i++) {
-        out[i] = keys::kLabels[i];
-        if (i >= keys::kA && i <= keys::kRightTrigger && size_t(i - keys::kA) < kGame.button_actions.size() &&
-            kGame.button_actions[i - keys::kA])
-            out[i] = kGame.button_actions[i - keys::kA];
-    }
-}
-
-// `m` is the keys now: make them the keys the game reads, and the settings (saved when the menu closes)
-void ApplyKeys(const keys::Map& m, const keys::Outcome& o) {
-    if (!o.touched) return;
-    keys::Apply(m, o.touched);
-    g_dirty = true;
-    for (uint32_t a = 0; a < keys::kCount; a++)
-        if (o.touched & (1u << a)) LOGR("menu: keyboard.%s = %s", keys::kSettingKeys[a], keys::ListText(m.vk[a]).c_str());
-}
-
-void KeyList() {
-    const Settings& s = Get();
-    if (!s.keyboard) return;
-    ImGui::SeparatorText("Keyboard and mouse");
-    const char* labels[keys::kCount];
-    ActionLabels(labels);
-    const keys::Map map = keys::Current();
-    const ImGuiStyle& st = ImGui::GetStyle();
-    const auto now = Clock::now();
-    char waiting[48];
-    {
-        double left = kCaptureSeconds - std::chrono::duration<double>(now - g_cap.since).count();
-        std::snprintf(waiting, sizeof waiting, "Press a key... %d", std::max(1, int(std::ceil(left))));
-    }
-    const float times = ImGui::CalcTextSize("\xC3\x97").x + st.FramePadding.x * 2;
-    if (ImGui::BeginTable("##keys", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthStretch, 0.32f);
-        ImGui::TableSetupColumn("##keys", ImGuiTableColumnFlags_WidthStretch, 0.68f);
-        for (uint32_t a = 0; a < keys::kCount; a++) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(labels[a]);
-            ImGui::TableNextColumn();
-            ImGui::PushID(int(a));
-            const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-            bool first = true;
-            // the next button of this action beside the last when it fits, else on the line below
-            auto place = [&](float width) {
-                if (!first && ImGui::GetItemRectMax().x + st.ItemSpacing.x + width <= right) ImGui::SameLine();
-                first = false;
-            };
-            auto waiting_style = [&](bool here) {
-                if (here) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.52f, 0.40f, 0.20f, 1.0f));
-            };
-            for (size_t i = 0; i < map.vk[a].size(); i++) {
-                ImGui::PushID(int(i));
-                const bool here = g_cap.on && g_cap.action == a && g_cap.slot == int(i);
-                const std::string text = here ? waiting : keys::NameOf(map.vk[a][i]);
-                place(ImGui::CalcTextSize(text.c_str()).x + st.FramePadding.x * 2 + 2 + times);
-                waiting_style(here);
-                if (ImGui::Button((text + "###key").c_str())) {
-                    g_cap = Capture{true, a, int(i), now};
-                    g_key_note.clear();
-                }
-                if (here) ImGui::PopStyleColor();
-                ImGui::SameLine(0, 2);
-                if (ImGui::SmallButton("\xC3\x97###remove")) {
-                    keys::Map m = map;
-                    ApplyKeys(m, keys::Remove(m, keys::Action(a), int(i)));
-                    if (g_cap.on) g_cap.on = false;
-                }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take this key away");
-                ImGui::PopID();
-            }
-            {
-                ImGui::PushID(1000);
-                const bool here = g_cap.on && g_cap.action == a && g_cap.slot == -1;
-                const std::string text = here ? waiting : "+";
-                place(ImGui::CalcTextSize(text.c_str()).x + st.FramePadding.x * 2);
-                waiting_style(here);
-                if (ImGui::Button((text + "###add").c_str())) {
-                    g_cap = Capture{true, a, -1, now};
-                    g_key_note.clear();
-                }
-                if (here) ImGui::PopStyleColor();
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add another key");
-                ImGui::PopID();
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
-    // the line under the list
-    if (g_cap.on) {
-        ImGui::TextDisabled("Press the key or mouse button to use. F10 or B cancels.");
-    } else if (!g_key_note.empty() && now < g_key_note_until) {
-        ImGui::PushStyleColor(ImGuiCol_Text, g_key_note_bad ? ImVec4(1.0f, 0.65f, 0.35f, 1.0f) : ImVec4(0.55f, 0.90f, 0.55f, 1.0f));
-        ImGui::TextWrapped("%s", g_key_note.c_str());
-        ImGui::PopStyleColor();
-    } else {
-        ImGui::TextDisabled("Click a key to change it, + adds another, %s takes one away.", "\xC3\x97");
-    }
-    if (ImGui::Button("Reset keys to defaults")) ImGui::OpenPopup("##resetkeys");
-    if (ImGui::BeginPopupModal("##resetkeys", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::SetWindowFontScale(UiScale());
-        ImGui::TextUnformatted("Put every key back to the defaults?");
-        if (ImGui::Button("Yes")) {
-            std::string defaults[keys::kCount];
-            for (uint32_t a = 0; a < keys::kCount; a++) defaults[a] = DefaultKeys(a);
-            keys::Map m = map;
-            const keys::Outcome o = keys::Reset(m, defaults);
-            ApplyKeys(m, o);
-            g_cap.on = false;
-            KeyNote(o.message, false);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-}
-
-// the controllers while the menu is open, into ImGui's gamepad keys (the game reads none of it)
+// the controllers while the menu is open, as the model's buttons: the buttons and the sticks that went down since the last look, the directions
+// repeating while held. B while a key is waited for ends the wait (the model's Back); Start and both stick clicks again go back to the game.
 void FeedPads() {
+    using menu::Button;
     static input::Pad last{};
+    static menu::HoldRepeat repeat[4];
+    static bool let_go[4];  // a direction held as the menu opened (running, then both stick clicks) does nothing until it has been let go
     input::Pad p{};
     for (int port = 0; port < 4; port++) {
         input::Pad q = input::Raw(port);
@@ -350,39 +207,121 @@ void FeedPads() {
         if (std::abs(q.lx) > std::abs(p.lx)) p.lx = q.lx;
         if (std::abs(q.ly) > std::abs(p.ly)) p.ly = q.ly;
     }
-    if (g_pads_fresh.exchange(false)) last = p;
+    if (g_pads_fresh.exchange(false)) {
+        last = p;
+        for (menu::HoldRepeat& r : repeat) r = menu::HoldRepeat();
+        for (bool& l : let_go) l = true;
+    }
     auto pressed = [&](uint16_t bit) { return (p.buttons & bit) && !(last.buttons & bit); };
-    bool b_now = p.analog[1] > 30, b_was = last.analog[1] > 30;
-    bool both = (p.buttons & 0xC0) == 0xC0, both_was = (last.buttons & 0xC0) == 0xC0;
+    auto analog_pressed = [&](int i) { return p.analog[i] > 30 && !(last.analog[i] > 30); };
+    const bool both = (p.buttons & 0xC0) == 0xC0, both_was = (last.buttons & 0xC0) == 0xC0;
+    constexpr int kDead = int(0.3f * 32767.0f);
     {
         std::lock_guard lock(UiLock());
-        ImGuiIO& io = ImGui::GetIO();
-        io.AddKeyEvent(ImGuiKey_GamepadDpadUp, p.buttons & 0x01);
-        io.AddKeyEvent(ImGuiKey_GamepadDpadDown, p.buttons & 0x02);
-        io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, p.buttons & 0x04);
-        io.AddKeyEvent(ImGuiKey_GamepadDpadRight, p.buttons & 0x08);
-        io.AddKeyEvent(ImGuiKey_GamepadFaceDown, p.analog[0] > 30);
-        io.AddKeyEvent(ImGuiKey_GamepadFaceRight, b_now);
-        io.AddKeyEvent(ImGuiKey_GamepadFaceLeft, p.analog[2] > 30);
-        io.AddKeyEvent(ImGuiKey_GamepadFaceUp, p.analog[3] > 30);
-        auto stick = [&](ImGuiKey neg, ImGuiKey pos, int v) {
-            float f = std::clamp(v / 32767.0f, -1.0f, 1.0f);
-            f = std::fabs(f) < 0.3f ? 0.0f : f;
-            io.AddKeyAnalogEvent(neg, f < 0, f < 0 ? -f : 0.0f);
-            io.AddKeyAnalogEvent(pos, f > 0, f > 0 ? f : 0.0f);
-        };
-        stick(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, p.lx);
-        stick(ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickUp, p.ly);
-        // B while a key is waited for: the wait ends. B with nothing open in the menu, Start, or both stick clicks again: back to the game
-        const bool b_press = b_now && !b_was;
-        if (b_press && g_cap.on) {
-            g_cap.on = false;
-            g_key_note.clear();
-        } else if (pressed(0x10) || (both && !both_was) || (b_press && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))) {
-            Close();
+        if (g_open.load()) {
+            menu::Menu& m = Model();
+            const double now = Now();
+            const bool held[4] = {(p.buttons & 0x01) != 0 || p.ly > kDead, (p.buttons & 0x02) != 0 || p.ly < -kDead, (p.buttons & 0x04) != 0 || p.lx < -kDead,
+                                  (p.buttons & 0x08) != 0 || p.lx > kDead};
+            static const Button dirs[4] = {Button::Up, Button::Down, Button::Left, Button::Right};
+            for (int i = 0; i < 4 && g_open.load(); i++) {
+                if (let_go[i]) {
+                    if (held[i]) continue;
+                    let_go[i] = false;
+                }
+                if (repeat[i].Update(held[i], now)) Apply(m.Press(dirs[i], menu::Source::Pad, now));
+            }
+            struct Face {
+                int analog;
+                Button button;
+            };
+            static const Face faces[] = {{0, Button::Accept}, {1, Button::Back}, {2, Button::Remove}, {3, Button::Quit}, {5, Button::PagePrev}, {4, Button::PageNext}};
+            for (const Face& f : faces)
+                if (g_open.load() && analog_pressed(f.analog)) Apply(m.Press(f.button, menu::Source::Pad, now));
+            if (g_open.load() && (pressed(0x10) || (both && !both_was))) Apply(m.Press(Button::Menu, menu::Source::Pad, now));
         }
     }
     last = p;
+}
+
+// the keyboard while the menu is open, as the model's buttons (Esc and F10 come from the window's own code, the key waited for from KeyCaptureDown).
+// ImGui has the keys: the host's events (Mac) or its Windows backend feed it, and it repeats a held one as the controller's directions do.
+void PollKeys(menu::Menu& m, double now) {
+    using menu::Button;
+    // the key that ends a wait was the model's; ImGui saw it too, and must not take it as a press for the menu
+    static bool was_capturing = false;
+    const bool capturing = m.Capturing();
+    const bool skip = capturing || was_capturing;
+    was_capturing = capturing;
+    if (skip) return;
+    struct Binding {
+        ImGuiKey key;
+        Button button;
+        bool repeat;
+    };
+    static const Binding kBindings[] = {
+        {ImGuiKey_UpArrow, Button::Up, true},       {ImGuiKey_DownArrow, Button::Down, true},       {ImGuiKey_LeftArrow, Button::Left, true},
+        {ImGuiKey_RightArrow, Button::Right, true}, {ImGuiKey_Enter, Button::Accept, false},       {ImGuiKey_KeypadEnter, Button::Accept, false},
+        {ImGuiKey_Space, Button::Accept, false},    {ImGuiKey_Backspace, Button::Back, false},     {ImGuiKey_X, Button::Remove, false},
+        {ImGuiKey_Delete, Button::Remove, false},   {ImGuiKey_Y, Button::Quit, false},             {ImGuiKey_Q, Button::PagePrev, false},
+        {ImGuiKey_PageUp, Button::PagePrev, false}, {ImGuiKey_E, Button::PageNext, false},         {ImGuiKey_PageDown, Button::PageNext, false},
+    };
+    for (const Binding& b : kBindings)
+        if (g_open.load() && ImGui::IsKeyPressed(b.key, b.repeat)) Apply(m.Press(b.button, menu::Source::Key, now));
+}
+
+// XBE_MENU_OPEN=<screen>[:pad], for looking at the menu without pressing anything (screenshots, the draws' checks): a second or so into the run the
+// menu opens on that screen, with the keyboard's hints, or with the controller's after ":pad". Screens: picture, picture-scrolled, controls, game,
+// achievements, keys, keys-end, capture (waiting for a key), refused (a key the menu refuses, F6), quit, reset. Unset or empty: this does nothing.
+void DebugOpen(double now) {
+    static const char* const env = std::getenv("XBE_MENU_OPEN");
+    static bool done = !env || !*env;
+    static int frames = 0;
+    if (done || ++frames < 90) return;  // the game shows a picture first
+    done = true;
+    std::string screen = env;
+    menu::Source how = menu::Source::Key;
+    if (const size_t colon = screen.find(':'); colon != std::string::npos) {
+        if (screen.substr(colon + 1) == "pad") how = menu::Source::Pad;
+        screen.resize(colon);
+    }
+    Open(how);
+    menu::Menu& m = Model();
+    if (!m.IsOpen()) return;
+    using menu::Button;
+    auto to_keys = [&] {
+        m.PickPage(1, now);
+        for (int i = 0; i < m.ItemCount(); i++)
+            if (m.ItemRow(i).kind == menu::RowKind::Link) {
+                m.PickRow(i, now);
+                m.PickRow(i, now);
+                break;
+            }
+    };
+    if (screen == "picture-scrolled") {
+        for (int i = 0; i < 12; i++) m.Press(Button::Down, how, now);
+    } else if (screen == "controls") {
+        m.PickPage(1, now);
+    } else if (screen == "game") {
+        m.PickPage(2, now);
+    } else if (screen == "achievements") {
+        m.PickPage(3, now);
+        m.Press(Button::Down, how, now);
+    } else if (screen == "keys" || screen == "keys-end" || screen == "capture" || screen == "refused") {
+        to_keys();
+        if (screen == "keys-end")
+            for (int i = 0; i < 21; i++) m.Press(Button::Down, how, now);
+        if (screen == "capture" || screen == "refused") m.Press(Button::Accept, how, now);
+        if (screen == "refused") m.KeyDown(0x75, false, now);
+    } else if (screen == "quit") {
+        m.Press(Button::Quit, how, now);
+    } else if (screen == "reset") {
+        to_keys();
+        for (int i = 0; i < 21; i++) m.Press(Button::Down, how, now);
+        m.Press(Button::Accept, how, now);
+    } else if (screen != "picture") {
+        LOGR("menu: XBE_MENU_OPEN: no screen called '%s'", screen.c_str());
+    }
 }
 
 }  // namespace
@@ -409,28 +348,13 @@ bool OverlayOpen() { return g_open.load(); }
 bool KeyCaptureDown(uint32_t vk, bool repeat) {
     if (!g_open.load()) return false;
     std::lock_guard lock(UiLock());
-    if (!g_cap.on || !g_open.load()) return false;  // not waiting: the press is the menu's and the game's as ever
-    if (repeat) return true;                        // a key held down since before the wait, or since the press
-    if (vk == 0x79) {                               // F10 cancels, and does not also close the menu
-        g_cap.on = false;
-        g_key_note.clear();
-        return true;
-    }
-    const char* labels[keys::kCount];
-    ActionLabels(labels);
-    keys::Map map = keys::Current();
-    const keys::Action action = keys::Action(g_cap.action);
-    const keys::Outcome o = keys::Bind(map, action, g_cap.slot, vk, labels, kMacHost);
-    g_cap.on = false;
-    if (!o.ok) {
-        KeyNote(o.message, true);
-        LOGR("menu: key refused: %s", o.message.c_str());
-        return true;
-    }
-    ApplyKeys(map, o);
-    if (o.message.empty()) g_key_note.clear();
-    else KeyNote(o.message, false);
-    return true;
+    menu::Menu& m = Model();
+    if (!g_open.load() || !m.Capturing()) return false;  // not waiting: the press is the menu's and the game's as ever
+    const double now = Now();
+    const menu::Result r = m.KeyDown(vk, repeat, now);
+    Apply(r);
+    if (r.consumed && !repeat && m.NoteBad() && !m.Note(now).empty()) LOGR("menu: key refused: %s", m.Note(now).c_str());
+    return r.consumed;
 }
 bool Paused() { return g_open.load() || (Get().pause_unfocused && !g_focus.load()); }
 bool Held() { return g_held.load(); }
@@ -467,7 +391,7 @@ void OverlayPad(int port, input::Pad& p) {
     if (port < 0 || port > 3) return;
     bool both = (p.buttons & 0xC0) == 0xC0;
     if (both && !g_combo[port].exchange(true)) {
-        Open();
+        Open(menu::Source::Pad);
         g_mask_buttons[port] = uint16_t(g_mask_buttons[port] | 0xC0);
     }
     if (!both) g_combo[port] = false;
@@ -496,16 +420,12 @@ void OverlayPad(int port, input::Pad& p) {
 }
 
 #ifndef _WIN32
-void OverlayToggle() { Toggle(); }
+void OverlayToggle() { Toggle(menu::Source::Key); }
 
 bool OverlayEscape() {
     if (!g_open) return false;
-    bool popup;
-    {
-        std::lock_guard lock(UiLock());
-        popup = ImGui::GetCurrentContext() && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    }
-    if (!popup) Close();
+    std::lock_guard lock(UiLock());
+    if (g_open.load()) Apply(Model().Press(menu::Button::Back, menu::Source::Key, Now()));  // back out of a question, the keys, or the menu
     return true;
 }
 #else
@@ -558,17 +478,15 @@ bool OverlayMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_
         case WM_SYSKEYDOWN:
         case WM_KEYDOWN:
             if (wp == VK_F10) {  // a system key: also keeps Windows from starting menu mode
-                if (!repeat) Toggle();
+                if (!repeat) Toggle(menu::Source::Key);
                 *result = 0;
                 return true;
             }
             if (wp == VK_ESCAPE && g_open) {
-                bool popup;
-                {
+                if (!repeat) {
                     std::lock_guard lock(UiLock());
-                    popup = ImGui::GetCurrentContext() && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+                    if (g_open.load()) Apply(Model().Press(menu::Button::Back, menu::Source::Key, Now()));  // back out of a question, the keys, or the menu
                 }
-                if (!popup && !repeat) Close();
                 *result = 0;
                 return true;
             }
@@ -611,7 +529,8 @@ void OverlayInit() {
     g_font = io.Fonts->AddFontFromMemoryCompressedTTF(overlay_font_compressed_data, int(overlay_font_compressed_size),
                                                       kFontPixels, &fc, kRanges);
     io.FontDefault = g_font;
-    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;  // FeedPads; the Win32 backend's XInput reading is compiled out
+    if (!menu::LoadFonts(io)) LOGR("menu: its fonts did not load, the menu is drawn in the default font");
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;  // the controllers come from the menu's own reading (FeedPads, as buttons for the model); the Win32 backend's XInput reading is compiled out
     ImGuiStyle& st = ImGui::GetStyle();
     ImGui::StyleColorsDark(&st);
     st.WindowRounding = 6;
@@ -639,13 +558,12 @@ float UiScale() {
     return std::max(16.0f, h / 720.0f * 20.0f) / kFontPixels;
 }
 
-void DrawOverlay(double) {
+void DrawOverlay(double fps) {
     ImGuiIO& io = ImGui::GetIO();
     // the game's own pointer is hidden; ImGui's shows with the menu
     if (g_open) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    static bool shown = false;  // drawn last frame: a new opening takes the keyboard and controller focus
-    ach::Frame();               // once per presented frame, whatever is up: RecompLauncher's messages (that it shows the notes) are read here
+    ach::Frame();  // once per presented frame, whatever is up: RecompLauncher's messages (that it shows the notes) are read here
     ach::DrawNotes(UiScale());
     if (gpu::g_pack_off) {  // F8: a reminder in the corner (screenshots are taken before it is drawn)
         const ImGuiViewport* v = ImGui::GetMainViewport();
@@ -654,86 +572,90 @@ void DrawOverlay(double) {
                                                 "Texture packs off (F8)");
     }
     DrawSubtitles(UiScale());
-    if (!g_open) {
-        shown = false;
+
+    menu::Menu& m = Model();
+    const double now = Now();
+    DebugOpen(now);
+    // the menu is drawn while it is open and while it fades out (the game goes on behind the fade)
+    if (!m.Visible(now)) {
+        g_painter.EndDrag();
         return;
     }
-    if (g_cap.on && Clock::now() - g_cap.since >= std::chrono::seconds(kCaptureSeconds)) g_cap.on = false;  // nothing pressed
+    if (g_open) {
+        Apply(m.Tick(now));  // the wait for a key running out
+        if (g_open) PollKeys(m, now);
+    }
+
+    // the frame rate the game ran at before it stood still (the rate of the picture shown again with the menu over it means nothing)
+    static float running_fps = 0;
+    if (!g_held && fps > 0) running_fps = float(fps);
+
+    // the game's picture beside the title, from the data folder like the app's icon
+    // (the file is looked for once; the renderer keeps the picture and says null while it cannot make it yet, so it is asked each frame)
+    static std::filesystem::path disc_file;
+    static bool disc_looked = false;
+    if (!disc_looked && kGame.menu_picture.file) {
+        disc_looked = true;
+        std::error_code error;
+        for (const std::filesystem::path& place : {DataDir(), ExeDir(), ExeDir().parent_path() / "Resources"}) {
+            const std::filesystem::path file = place / kGame.menu_picture.file;
+            if (std::filesystem::exists(file, error)) {
+                disc_file = file;
+                break;
+            }
+        }
+    }
+    void* disc = g_ui_picture && !disc_file.empty() ? g_ui_picture(disc_file) : nullptr;
+
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    float scale = UiScale();
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x / 2, vp->Pos.y + vp->Size.y / 2), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(vp->Size.x * 0.9f, kFontPixels * scale * 34), vp->Size.y * 0.8f), ImGuiCond_Always);
-    if (!shown) ImGui::SetNextWindowFocus();
-    ImGui::Begin("Settings  -  F10, Esc or B to go back to the game", nullptr,
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-    shown = true;
-    ImGui::SetWindowFontScale(scale);
-    std::vector<cfg::Desc> list = SettingsList();
-    bool has[4] = {false, Get().keyboard, false, !kGame.achievements.empty()};
-    for (const cfg::Desc& d : list)
-        if (IsLive(d)) has[PageOf(d)] = true;
-    // the controller's shoulder buttons, or Page Up and Down, step through the pages there are
-    static int page = 0, want = -1;
-    static bool lb = false, rb = false;
-    {
-        input::Pad p = input::Raw(0);
-        bool l = p.analog[5] > 30, r = p.analog[4] > 30;
-        int step = ((l && !lb) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) ? 3
-                 : ((r && !rb) || ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) ? 1 : 0;
-        if (step) {
-            g_cap.on = false;  // a key is not bound on a page that is no longer showing
-            want = page;
-            do want = (want + step) % 4;
-            while (!has[want] && want != page);
-        }
-        lb = l;
-        rb = r;
+    menu::PaintIn in;
+    in.menu = &m;
+    in.now = now;
+    in.draw = ImGui::GetBackgroundDrawList();
+    in.pos = vp->Pos;
+    in.size = vp->Size;
+    in.fps = running_fps;
+    in.disc = {disc, kGame.menu_picture.u0, kGame.menu_picture.v0, kGame.menu_picture.u1, kGame.menu_picture.v1};
+    in.icon = [](const std::string& id) { return ach::MenuIcon(id); };
+    // the pointer: the move that goes with the menu opening (the position it was left at, a few events queued) is not the player's; the hints become
+    // key names only when the pointer moves after that, or a button goes down
+    static bool pointer_ready = false;
+    static float wheel = 0;
+    if (!g_open) {
+        pointer_ready = false;
+        wheel = 0;
+    } else if (ImGui::IsMousePosValid()) {
+        in.mouse = io.MousePos;
+        in.mouse_down = io.MouseDown[0];
+        in.mouse_clicked = io.MouseClicked[0];
+        if ((pointer_ready && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) || io.MouseClicked[0]) m.PointerMoved();
+        pointer_ready = true;
     }
-    if (ImGui::BeginTabBar("##pages")) {
-        for (int i = 0; i < 4; i++) {
-            if (!has[i]) continue;
-            ImGuiTabItemFlags f = want == i ? ImGuiTabItemFlags_SetSelected : 0;
-            if (ImGui::BeginTabItem(kPages[i], nullptr, f)) {
-                page = i;
-                ImGui::BeginChild("##list", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.4f), ImGuiChildFlags_NavFlattened);
-                for (const cfg::Desc& d : list)
-                    if (IsLive(d) && PageOf(d) == i && Control(d)) g_dirty = true;
-                if (i == 1) KeyList();
-                if (i == 3) ach::DrawList();
-                ImGui::EndChild();
-                ImGui::EndTabItem();
-            }
+    // the wheel: a row for each notch (a trackpad's fractions add up to one)
+    if (g_open) {
+        wheel += io.MouseWheel;
+        const int notches = int(wheel);
+        if (notches) {
+            wheel -= float(notches);
+            Apply(m.Scroll(-notches, now));
         }
-        want = -1;
-        ImGui::EndTabBar();
     }
-    ImGui::Separator();
-    if (ImGui::Button("Back to the game")) Close();
-    ImGui::SameLine();
-    ImGui::TextDisabled("LB / RB or Page Up / Down: pages");
-    ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("Quit the game").x - ImGui::GetStyle().FramePadding.x * 2);
-    if (ImGui::Button("Quit the game")) ImGui::OpenPopup("##quit");
-    if (ImGui::BeginPopupModal("##quit", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::SetWindowFontScale(scale);
-        ImGui::TextUnformatted("Quit the game? Progress since the last save is lost.");
-        if (ImGui::Button("Quit")) {
-            if (g_dirty.exchange(false)) {
-                if (kGame.save_settings) kGame.save_settings();
-                else Save();
-            }
-#ifdef _WIN32
-            PostMessageW(static_cast<HWND>(Window()), WM_CLOSE, 0, 0);
-#else
-            SDL_Event quit{};
-            quit.type = SDL_EVENT_QUIT;
-            SDL_PushEvent(&quit);
-#endif
+    std::vector<menu::Click> clicks;
+    g_painter.Paint(in, clicks);
+    for (const menu::Click& c : clicks) {
+        if (!g_open) break;
+        using menu::Click;
+        switch (c.kind) {
+            case Click::Row: Apply(m.PickRow(c.a, now)); break;
+            case Click::Slider: Apply(m.DragSlider(c.a, c.fraction, now)); break;
+            case Click::Page: Apply(m.PickPage(c.a, now)); break;
+            case Click::Slot: Apply(m.PickSlot(c.a, c.b, now)); break;
+            case Click::Dialog: Apply(m.PickDialog(c.yes, now)); break;
+            case Click::Sounds: Apply(m.ToggleSounds(now)); break;
+            case Click::Scroll: Apply(m.Scroll(c.a, now)); break;
+            case Click::Remove: Apply(m.RemoveSlot(c.a, c.b, now)); break;
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
     }
-    ImGui::End();
 }
 
 }  // namespace app

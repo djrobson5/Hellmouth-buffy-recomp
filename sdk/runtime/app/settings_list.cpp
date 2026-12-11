@@ -42,6 +42,11 @@ cfg::Desc Checked(cfg::Desc d) {
     d.needs_check = true;
     return d;
 }
+// what the in-game menu shows after the number of a whole slider (cfg::Desc::unit)
+cfg::Desc Unit(const char* unit, cfg::Desc d) {
+    d.unit = unit;
+    return d;
+}
 
 bool Listed(const std::vector<const char*>& names, const char* name) {
     for (const char* n : names)
@@ -132,9 +137,9 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "as they recede. This makes the copies when the texture loads. Menus and the HUD are not changed. "
          "Off: as the game draws them.",
          &s.generate_mips}),
-        {"graphics", "sharpening", Type::Int, "Sharpening",
+        Unit("%", {"graphics", "sharpening", Type::Int, "Sharpening",
          "Crisper picture. 0 turns it off. While playing, [ switches it on and off to compare.", nullptr, &s.sharpening,
-         nullptr, 0, 100},
+         nullptr, 0, 100}),
         Checked({"graphics", "smooth_2d", Type::Bool, "Smooth menus and HUD",
          "Menu pictures, icons and text that the game draws unfiltered are upscaled smoothly instead of turning into "
          "blocks at higher render resolutions. Off: as the game draws them.",
@@ -144,15 +149,15 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "colour.\nDark fantasy: cooler and moodier, with less colour.\nWhile playing, ] switches between them.",
          nullptr, &s.colour_look, nullptr, 0, 0, {"original", "film", "vivid", "dark"}, nullptr, nullptr,
          {"Original", "Film", "Vivid", "Dark fantasy"}},
-        {"graphics", "look_strength", Type::Int, "Look strength", "How strongly the colour look is applied.", nullptr,
-         &s.look_strength, nullptr, 0, 100},
+        Unit("%", {"graphics", "look_strength", Type::Int, "Look strength", "How strongly the colour look is applied.", nullptr,
+         &s.look_strength, nullptr, 0, 100}),
         Needs("scene_marks", {"graphics", "ambient_occlusion", Type::Bool, "Contact shading",
          "Darkens the 3D scene a little where surfaces meet: wall bases, under props, around a character's feet. "
          "A short reach, not whole rooms. Needs the Vulkan renderer: with Direct3D 12 it does nothing. While playing, ' "
          "switches it on and off to compare.",
          &s.ambient_occlusion}),
-        Needs("scene_marks", {"graphics", "ao_strength", Type::Int, "Contact shading strength",
-         "How dark the shading is at its darkest. 0 shows no shading.", nullptr, &s.ao_strength, nullptr, 0, 100}),
+        Needs("scene_marks", Unit("%", {"graphics", "ao_strength", Type::Int, "Contact shading strength",
+         "How dark the shading is at its darkest. 0 shows no shading.", nullptr, &s.ao_strength, nullptr, 0, 100})),
         Needs("far_shadows", {"graphics", "far_shadows", Type::Bool, "Longer shadow distance",
          "The game draws the shadows of characters other than Buffy only within about 9 metres (350 units) of the camera, so an enemy "
          "gets its shadow when it is close. On draws them out to about 25 metres (1000 units). Off is the game's own distance. It takes "
@@ -203,14 +208,14 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "Subtitles for the film clips, from subtitle files (.srt) in the subtitles folder beside the game, named as "
          "the movie (the log names each movie as it starts). The games have none of their own.",
          &s.movie_subtitles},
-        {"graphics", "movie_sharpening", Type::Int, "Sharper cutscenes",
+        Unit("%", {"graphics", "movie_sharpening", Type::Int, "Sharper cutscenes",
          "The movies are only 640 x 480. This sharpens them at their own pixel size before they are stretched to your "
          "screen, so faces and edges look crisper. 0 shows them as the game always did.",
-         nullptr, &s.movie_sharpening, nullptr, 0, 100},
-        {"graphics", "cutscene_audio_delay", Type::Int, "Cutscene sound delay",
+         nullptr, &s.movie_sharpening, nullptr, 0, 100}),
+        Unit(" ms", {"graphics", "cutscene_audio_delay", Type::Int, "Cutscene sound delay",
          "Bluetooth speakers and headphones play sound late. This holds the movie picture back to match (150-300 ms is "
          "typical). 0 = off.",
-         nullptr, &s.movie_delay, nullptr, 0, 500},
+         nullptr, &s.movie_delay, nullptr, 0, 500}),
         {"textures", "replace", Type::Bool, "Use texture packs",
          "Shows sharper or remade pictures from texture packs. A pack goes in its own folder inside " PACK_DIR("replace") "; "
          "remove the folder to go back to the original pictures.",
@@ -219,17 +224,17 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "For making texture packs: every picture the game uses is saved as a PNG in " PACK_DIR("dump") " as you play. Levels "
          "load a little slower the first time. Turn it off when you have what you need.",
          &s.texture_dump, nullptr, nullptr, 0, 0, {}, "texture_dump"},
-        {"input", "vibration", Type::Int, "Vibration",
-         "Controller rumble from the original Xbox version. 0 turns it off.", nullptr, &s.vibration, nullptr, 0, 100},
-        {"input", "stick_deadzone", Type::Int, "Stick deadzone",
+        Unit("%", {"input", "vibration", Type::Int, "Vibration",
+         "Controller rumble from the original Xbox version. 0 turns it off.", nullptr, &s.vibration, nullptr, 0, 100}),
+        Unit("%", {"input", "stick_deadzone", Type::Int, "Stick deadzone",
          "How far a stick must move before it counts, in % of its travel. 0 leaves it to the game, as on the Xbox. "
          "Where the game's own is known, any other value replaces it, so a lower one makes the sticks quicker to "
          "answer; raise it if your character drifts.",
-         nullptr, &s.stick_deadzone, nullptr, 0, 50},
-        {"input", "trigger_threshold", Type::Int, "Trigger sensitivity",
+         nullptr, &s.stick_deadzone, nullptr, 0, 50}),
+        Unit("%", {"input", "trigger_threshold", Type::Int, "Trigger sensitivity",
          "How far the triggers must be pulled to count as pressed, in % of their travel. 0 leaves it to the game, as "
          "on the Xbox.",
-         nullptr, &s.trigger_threshold, nullptr, 0, 90},
+         nullptr, &s.trigger_threshold, nullptr, 0, 90}),
         {"audio", "speakers", Type::Choice, "Speakers",
          "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels " SPEAKERS_AUTO ", stereo otherwise. "
          "In 5.1 the sounds that come from a place in the game move between the front and the back speakers as it did on the Xbox "
@@ -296,9 +301,9 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
     l.push_back(Needs("mouse_aim", {"keyboard", "mouse_aim", Type::Bool, "Mouse aiming",
                  "While the ranged attack is held, moving the mouse aims, as the left stick does on a controller.",
                  &s.mouse_aim}));
-    l.push_back(Needs("mouse_aim", {"keyboard", "mouse_sensitivity", Type::Int, "Mouse sensitivity",
+    l.push_back(Needs("mouse_aim", Unit("%", {"keyboard", "mouse_sensitivity", Type::Int, "Mouse sensitivity",
                  "How far a mouse movement turns the aim, in % (100 is the default).", nullptr, &s.mouse_sensitivity,
-                 nullptr, 10, 400}));
+                 nullptr, 10, 400})));
     l.push_back(Needs("mouse_aim", {"keyboard", "mouse_invert_y", Type::Bool, "Invert mouse aiming",
                  "Reverses up and down for aiming with the mouse while the ranged attack is held: moving the mouse forward "
                  "aims down. The controller and the camera have their own invert settings in the game's Options > Camera.",
