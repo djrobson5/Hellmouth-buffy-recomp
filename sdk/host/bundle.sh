@@ -11,6 +11,8 @@ if [ ! -f "$EXE" ] || [[ "$APP" != *.app ]]; then sed -n 2,6p "$0"; exit 2; fi
 BREW=$(brew --prefix)
 NAME=$(basename "$EXE")
 VERSION=$("$EXE" --version | awk '{print $NF}')
+{ read -r DISPLAY_NAME; read -r SHORT_NAME; } < <("$EXE" --titles)
+[ -n "$SHORT_NAME" ] || { echo "$EXE gave no titles" >&2; exit 1; }
 BUNDLE_ID=org.xboxsdk.$("$EXE" --title-id)  # the same for every build of a game, so a launcher can find it
 [[ "$BUNDLE_ID" =~ ^org\.xboxsdk\.[0-9a-f]{8}$ ]] || { echo "$EXE gave no title ID: $BUNDLE_ID" >&2; exit 1; }
 
@@ -88,12 +90,12 @@ cat > "$TMP/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>Buffy the Vampire Slayer</string>
+    <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
     <key>CFBundleExecutable</key><string>$NAME</string>
     $ICON_KEY
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>Buffy</string>
+    <key>CFBundleName</key><string>$SHORT_NAME</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$VERSION</string>

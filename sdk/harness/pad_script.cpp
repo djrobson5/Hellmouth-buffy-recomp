@@ -1,10 +1,11 @@
-// pad 0 from a script (SCRIPT), pad 1 from a second one (SCRIPT2: plugged in only then), then GameInfo::pad as on
+// pad 0 from a script (SCRIPT), pads 1 to 3 from SCRIPT2 to SCRIPT4 (plugged in only then), then GameInfo::pad as on
 // Windows
 // SCRIPT file: lines of "frame buttons [frames held]", held 8 frames by default, # comments; buttons joined by +:
 // UP DOWN LEFT RIGHT START BACK A B X Y BLACK WHITE LT RT LS LSD LSL LSR (left stick up, down, left, right)
-// RSU RSD RSL RSR (right stick up, down, left, right)
+// RSU RSD RSL RSR (right stick up, down, left, right), LX:n LY:n RX:n RY:n (a stick axis at n, -32768 to 32767)
 // cmd in the run folder: "buttons [frames held]" pressed once from the frame it is read, then removed
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -68,17 +69,23 @@ void Apply(const std::string& s, Pad& p) {
         else if (b == "RSD") p.ry = -32767;
         else if (b == "RSL") p.rx = -32767;
         else if (b == "RSR") p.rx = 32767;
+        else if (b.rfind("LX:", 0) == 0) p.lx = int16_t(std::atoi(b.c_str() + 3));
+        else if (b.rfind("LY:", 0) == 0) p.ly = int16_t(std::atoi(b.c_str() + 3));
+        else if (b.rfind("RX:", 0) == 0) p.rx = int16_t(std::atoi(b.c_str() + 3));
+        else if (b.rfind("RY:", 0) == 0) p.ry = int16_t(std::atoi(b.c_str() + 3));
     }
 }
 
 }  // namespace
 
 Pad Poll(int port) {
-    static const std::vector<Press> script = LoadScript("SCRIPT"), script2 = LoadScript("SCRIPT2");
-    static const bool second = std::getenv("SCRIPT2") != nullptr;
+    static const std::vector<Press> script = LoadScript("SCRIPT"), script2 = LoadScript("SCRIPT2"),
+                                    script3 = LoadScript("SCRIPT3"), script4 = LoadScript("SCRIPT4");
+    static const bool others[3] = {std::getenv("SCRIPT2") != nullptr, std::getenv("SCRIPT3") != nullptr,
+                                   std::getenv("SCRIPT4") != nullptr};
     static Press live{-1, "", 0};
     Pad p;
-    p.connected = port == 0 || (port == 1 && second);
+    p.connected = port == 0 || (port >= 1 && port <= 3 && others[port - 1]);
     double t = double(harness::g_frames.load());
     if (port == 0) {
         std::string cmd = (app::ExeDir() / "cmd").string();
@@ -92,8 +99,9 @@ Pad Poll(int port) {
         for (const Press& s : script)
             if (t >= s.at && t <= s.at + s.len) Apply(s.buttons, p);
         if (live.at >= 0 && t >= live.at && t <= live.at + live.len) Apply(live.buttons, p);
-    } else if (port == 1 && second) {
-        for (const Press& s : script2)
+    } else if (p.connected) {
+        const std::vector<Press>& other = port == 1 ? script2 : port == 2 ? script3 : script4;
+        for (const Press& s : other)
             if (t >= s.at && t <= s.at + s.len) Apply(s.buttons, p);
     }
     if (app::kGame.pad) app::kGame.pad(port, p);

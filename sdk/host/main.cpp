@@ -154,12 +154,12 @@ bool InApp() {
     return in;
 }
 
-// the app's settings, hard disk and logs
+// the app's settings, hard disk and logs, in a folder named by GameInfo::name so that each game keeps its own
 std::filesystem::path AppData() {
     const char* home = std::getenv("HOME");
     if (!home || !*home)
         if (const passwd* user = getpwuid(getuid())) home = user->pw_dir;
-    return std::filesystem::path(home ? home : "/tmp") / "Library" / "Application Support" / "Buffy";
+    return std::filesystem::path(home ? home : "/tmp") / "Library" / "Application Support" / kGame.name;
 }
 
 CommandLine g_args;
@@ -169,6 +169,7 @@ bool g_print_paths = false;     // --print-paths: where everything is and goes, 
 std::filesystem::path g_game_code;  // --game-code <dylib>: the recompiled game code, instead of <data>/build/<library>
 bool g_check_game_code = false;     // --check-game-code: load it, say what it holds, and exit (no window, no game files)
 #endif
+bool g_print_titles = false;    // --titles, the same: the app's display name and its short name, a line each
 
 // A crash closes the log with "Exit (signal N)", the way every other end closes it: a launcher reading the log can then
 // tell it from a force quit, which can write nothing. Only async-signal-safe calls in here.
@@ -292,6 +293,7 @@ const CommandLine& Args() {
             else if (a == "--version") c.version = true;
             else if (a == "--title-id") g_print_title_id = true;
             else if (a == "--print-paths") g_print_paths = true;
+            else if (a == "--titles") g_print_titles = true;
             else if (a == "--describe-settings") c.describe = true;
             else if (a == "--prepare") c.prepare = true;
             else if (a == "--relaunched") c.relaunched = true;
@@ -605,7 +607,10 @@ void Pace() {
     auto period = std::chrono::nanoseconds(1000000000ull / cap);
     next += period;
     if (next < now - period) next = now;
-    std::this_thread::sleep_until(next);
+    // macOS wakes a sleeping thread up to about 3.4 ms late, which the next frame then makes up, so a third of frames came
+    // over 1 ms off. Sleep most of the way and wait out the rest.
+    std::this_thread::sleep_until(next - std::chrono::milliseconds(3));
+    while (clock::now() < next) {}
 }
 
 }  // namespace app
@@ -865,7 +870,8 @@ std::filesystem::path PickGame() {
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, const_cast<SDL_DialogFileFilter*>(&filter));
     SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
-    SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Choose your Buffy the Vampire Slayer disc image");
+    static const std::string prompt = "Choose your " + std::filesystem::path(app::kGame.title).string() + " disc image";
+    SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, prompt.c_str());
     SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_ACCEPT_STRING, "Play");
     SDL_ShowFileDialogWithProperties(
         SDL_FILEDIALOG_OPENFILE,
@@ -1012,6 +1018,10 @@ int main() {
         std::printf("%08x\n", kGame.title_id);
         return kExitOk;
     }
+    if (g_print_titles) {
+        std::printf("%s\n%s\n", std::filesystem::path(kGame.title).string().c_str(), std::filesystem::path(kGame.short_title).string().c_str());
+        return kExitOk;
+    }
     if (Args().describe) {  // bundle.sh keeps this in the app for a launcher: only what this host acts on
         std::vector<cfg::Desc> list;
         for (const cfg::Desc& d : SettingsList())
@@ -1040,7 +1050,7 @@ int main() {
 #endif
     }
 
-    SDL_SetHint(SDL_HINT_APP_NAME, "Buffy the Vampire Slayer");
+    SDL_SetHint(SDL_HINT_APP_NAME, std::filesystem::path(kGame.title).string().c_str());
     // Full screen is a window over the whole screen, not a Space of its own: macOS's animation into a Space would play at
     // every level restart, as the new instance's window can't be in the old one's Space. Losing the focus to the next
     // instance mustn't minimize it either.

@@ -1,4 +1,4 @@
-// The in-game menu's state and rules (menu_model.h). No window, no ImGui, no clock: the check (tools/menu_model_check.cpp) drives it with
+// The in-game menu's state and rules (menu_model.h). No window, no ImGui, no clock: the check (tools/checks/menu_model_check.cpp) drives it with
 // scripted events and times. The behaviour is that of the approved mock's script (~/Projects/Buffy-steps/menu-look/spec/mock.dc.html);
 // where the game's own code differs from the mock (key rules, the settings' types and ranges), the game's wins.
 #include "app/menu_model.h"

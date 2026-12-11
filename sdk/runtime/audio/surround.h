@@ -1,5 +1,5 @@
 #pragma once
-// The 5.1 mix's speaker gains, with no platform code so that tools/surround_check.cpp can run them on their own.
+// The 5.1 mix's speaker gains, with no platform code so that tools/checks/surround_check.cpp can run them on their own.
 // Speaker order is the output's: front left, front right, centre, LFE, back left, back right (SDL's and XAudio2's).
 #include <algorithm>
 #include <cmath>

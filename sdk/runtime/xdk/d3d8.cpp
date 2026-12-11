@@ -13,12 +13,14 @@
 #include <mutex>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "app/app.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
+#include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 #include "xdk/rewind.h"
@@ -152,9 +154,27 @@ std::unordered_map<uint32_t, std::shared_ptr<gpu::VertexShader>> g_vs;
 struct LoadedProgram {
     std::vector<uint32_t> program;  // 4 dwords per instruction, from the address to the program's end
     uint32_t type = 0;
+    uint64_t hash = 0;
 };
 std::map<uint32_t, LoadedProgram> g_vs_memory;  // by start address
-std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<gpu::VertexShader>> g_vs_selected;  // (declaration, address)
+// What the GPU runs is its declaration (the shader's, or the attribute format of SetVertexShaderInput) with the program
+// at its start address, composed by ComposeVertexShader at every change. The composed shaders are kept and never changed,
+// since the renderer tells shaders apart by pointer: (declaration, program's hash, instructions skipped into it).
+std::map<std::tuple<uint64_t, uint64_t, uint32_t>, std::shared_ptr<gpu::VertexShader>> g_vs_selected;
+std::shared_ptr<gpu::VertexShader> g_vs_chosen;  // the shader SetVertexShader or SelectVertexShader named
+uint32_t g_vs_chosen_handle = 0;
+uint32_t g_program_start = 0;
+bool g_program_from_memory = false;  // the program at the start address has replaced the chosen shader's own
+// SetVertexShaderInput's attribute format and vertex buffers, in place of the declaration and the stream sources
+struct VertexInput {
+    bool on = false;
+    std::array<gpu::VertexShader::Input, 16> inputs{};
+    std::array<uint32_t, 16> strides{};
+    uint64_t hash = 0;
+    std::array<uint32_t, 16> held{};  // the vertex buffers it holds a reference on
+    uint32_t held_count = 0;
+};
+VertexInput g_vs_input;
 std::unordered_map<uint32_t, std::shared_ptr<gpu::PixelShader>> g_ps;
 std::array<uint32_t, 3> g_buffers{};  // front, back surfaces
 uint32_t g_buffer_count = 2;
@@ -335,6 +355,7 @@ void UpdateViewportConstants() {
 }
 
 void SetComplex(uint32_t rs, uint32_t v) {
+    if (rs >= gpu::kRsMax) return;  // a state this XDK lacks (gpu::kRsAbsent) has no slot
     g_state.rs[rs] = v;
     W32(kRenderState + rs * 4, v);
 }
@@ -1013,7 +1034,7 @@ HLE_STDCALL(D3DDevice_SetStreamSource, 3) {
     W32(kStreams + n * kStreamSize + XDK_Stream_Stride, stride);
     W32(kStreams + n * kStreamSize + XDK_Stream_Buffer, vb);
     Release(ctx, old);
-    g_state.streams[n] = {vb, stride};
+    if (!g_vs_input.on) g_state.streams[n] = {vb, stride};
     return 0;
 }
 
@@ -1070,7 +1091,7 @@ HLE_STDCALL(D3DDevice_DeleteVertexShader, 1) {
         mem::FreeSystem(a[0] & ~1u);
         g_vs.erase(it);
         for (auto sel = g_vs_selected.begin(); sel != g_vs_selected.end();)
-            sel = sel->first.first == a[0] ? g_vs_selected.erase(sel) : std::next(sel);
+            sel = std::get<0>(sel->first) == a[0] ? g_vs_selected.erase(sel) : std::next(sel);
     }
     return 0;
 }
@@ -1089,15 +1110,30 @@ HLE_STDCALL(D3DDevice_GetVertexShaderFunction, 3) {
     return 0;
 }
 
+// forward: vertex program memory is below
+namespace d3d {
+namespace {
+void LoadProgram(uint32_t address, const gpu::VertexShader& vs);
+void ComposeVertexShader();
+}
+}  // namespace d3d
+
 HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
     DeviceLock lock;
     uint32_t h = a[0];
-    g_state.vs_handle = h;
-    g_state.vs = nullptr;
+    g_vs_chosen_handle = h;
+    g_vs_chosen = nullptr;
+    g_program_from_memory = false;
     if (h & 1) {
         auto it = g_vs.find(h);
         if (it != g_vs.end()) {
-            g_state.vs = it->second;
+            g_vs_chosen = it->second;
+            // the library's SetVertexShader loads a programmed shader at 0 and selects it there, so a program loaded at
+            // 0 later replaces it (XDK 5455: 0x1380F2; a title may draw its meshes with only LoadVertexShader)
+            if (!it->second->program.empty()) {
+                d3d::LoadProgram(0, *it->second);
+                g_program_start = 0;
+            }
             // constants declared with the shader load when it is selected
             for (auto& [reg, v] : it->second->constants)
                 if (reg < 192) g_state.vsc[reg] = v;
@@ -1105,6 +1141,7 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
             LOG_FIRST(8, "d3d: SetVertexShader with unknown handle %08X", h);
         }
     }
+    d3d::ComposeVertexShader();
     return 0;
 }
 
@@ -1142,46 +1179,148 @@ HLE_FASTCALL(D3DDevice_SetVertexShaderConstantNotInlineFast, 1) {
 namespace d3d {
 namespace {
 
+void LoadProgram(uint32_t address, const gpu::VertexShader& vs) {
+    uint32_t n = uint32_t(vs.program.size() / 4);
+    // programs the new one overwrites go
+    for (auto m = g_vs_memory.begin(); m != g_vs_memory.end();)
+        m = m->first < address + n && address < m->first + m->second.program.size() / 4 ? g_vs_memory.erase(m) : std::next(m);
+    g_vs_memory[address] = {vs.program, vs.program_type, gpu::Hash(vs.program.data(), vs.program.size() * 4)};
+}
+
 void SelectVertexShader(uint32_t h, uint32_t address) {
     std::shared_ptr<gpu::VertexShader> decl;
     if (h & 1) {
         auto it = g_vs.find(h);
         if (it != g_vs.end()) decl = it->second;
     } else if (!h) {
-        decl = g_state.vs;
+        decl = g_vs_chosen;
     }
     if (!decl) {
         LOG_FIRST(8, "d3d: SelectVertexShader with unknown handle %08X", h);
         return;
     }
-    auto key = std::make_pair(decl->handle, address);
+    g_vs_chosen = decl;
+    g_vs_chosen_handle = decl->handle;
+    g_program_start = address;
+    g_program_from_memory = true;
+    for (auto& [reg, v] : decl->constants)
+        if (reg < 192) g_state.vsc[reg] = v;
+    ComposeVertexShader();
+}
+
+// the shader draws use, from the calls that decide it
+void ComposeVertexShader() {
+    const auto& chosen = g_vs_chosen;
+    if (!g_vs_input.on && !g_program_from_memory) {
+        g_state.vs = chosen;
+        g_state.vs_handle = g_vs_chosen_handle;
+        return;
+    }
+    // the program at the start address, or the tail of one loaded below it
+    const LoadedProgram* lp = nullptr;
+    uint32_t skip = 0;
+    if (g_program_from_memory || (g_vs_input.on && !chosen))
+        for (auto& [at, p] : g_vs_memory)
+            if (at <= g_program_start && g_program_start < at + p.program.size() / 4) {
+                lp = &p;
+                skip = g_program_start - at;
+            }
+    if (g_program_from_memory && !lp) LOG_FIRST(8, "d3d: vertex shader at %u: nothing loaded there", g_program_start);
+    if (!chosen && !g_vs_input.on) return;
+    uint64_t program = lp ? lp->hash : !g_program_from_memory && chosen ? uint64_t(chosen->handle) : 0;
+    auto key = std::make_tuple(g_vs_input.on ? g_vs_input.hash : uint64_t(chosen->handle), program, skip);
     auto sit = g_vs_selected.find(key);
     if (sit == g_vs_selected.end()) {
-        // the program loaded at the address, or the tail of one loaded below it
-        const LoadedProgram* lp = nullptr;
-        uint32_t skip = 0;
-        for (auto& [at, p] : g_vs_memory)
-            if (at <= address && address < at + p.program.size() / 4) {
-                lp = &p;
-                skip = address - at;
-            }
-        auto vs = std::make_shared<gpu::VertexShader>(*decl);
+        auto vs = chosen ? std::make_shared<gpu::VertexShader>(*chosen) : std::make_shared<gpu::VertexShader>();
         vs->hash = 0;
+        if (g_vs_input.on) {
+            vs->inputs = g_vs_input.inputs;
+            vs->stream_stride = g_vs_input.strides;
+        }
         if (lp) {
             vs->program.assign(lp->program.begin() + skip * 4, lp->program.end());
             vs->program_type = lp->type;
-        } else {
-            LOG_FIRST(8, "d3d: SelectVertexShader %08X at %u: nothing loaded there", h, address);
+        } else if (g_program_from_memory) {
+            vs->program.clear();
         }
         sit = g_vs_selected.emplace(key, vs).first;
     }
     g_state.vs = sit->second;
-    g_state.vs_handle = decl->handle;
-    for (auto& [reg, v] : decl->constants)
-        if (reg < 192) g_state.vsc[reg] = v;
+    g_state.vs_handle = chosen ? chosen->handle : 1;
+}
+
+// (attribute format or null, stream count, stream inputs {buffer, stride, offset}): the draws until it is cleared read
+// these buffers with this layout, whatever the shader declares and the stream sources say. Holds a reference on each
+// buffer as the library does. A title may lay out every mesh this way.
+void SetVertexInput(X86Context& ctx, bool on, const std::array<gpu::VertexShader::Input, 16>& inputs, uint32_t count, uint32_t streams) {
+    std::array<uint32_t, 16> held{};
+    uint32_t held_count = on ? std::min(count, 16u) : 0;
+    for (uint32_t i = 0; i < held_count; i++) {
+        held[i] = R32(streams + i * 12);
+        AddRef(ctx, held[i]);
+    }
+    for (uint32_t i = 0; i < g_vs_input.held_count; i++) Release(ctx, g_vs_input.held[i]);
+    g_vs_input.held = held;
+    g_vs_input.held_count = held_count;
+    g_vs_input.on = on;
+    if (!on) {
+        for (uint32_t n = 0; n < 16; n++)
+            g_state.streams[n] = {R32(kStreams + n * kStreamSize + XDK_Stream_Buffer), R32(kStreams + n * kStreamSize + XDK_Stream_Stride)};
+        ComposeVertexShader();
+        return;
+    }
+    g_vs_input.inputs = {};
+    g_vs_input.strides = {};
+    for (auto& st : g_state.streams) st = {};
+    for (int r = 0; r < 16; r++) {
+        auto in = inputs[size_t(r)];
+        if (in.stream < 0 || in.stream >= 16 || in.type == 0x02) continue;  // D3DVSDT_NONE
+        uint32_t input = streams + uint32_t(in.stream) * 12, vb = R32(input), stride = R32(input + 4);
+        in.offset += R32(input + 8);
+        g_vs_input.inputs[size_t(r)] = in;
+        g_vs_input.strides[size_t(in.stream)] = stride;
+        g_state.streams[size_t(in.stream)] = {vb, stride};
+    }
+    uint64_t h = gpu::Hash(g_vs_input.strides.data(), sizeof g_vs_input.strides);
+    for (const auto& in : g_vs_input.inputs) {
+        uint32_t t[3] = {uint32_t(in.stream), in.offset, in.type};
+        h = gpu::Hash(t, sizeof t, h);
+    }
+    g_vs_input.hash = h | 1ull << 63;  // apart from a shader's handle
+    ComposeVertexShader();
 }
 }  // namespace
 }  // namespace d3d
+
+HLE_STDCALL(D3DDevice_SetVertexShaderInputDirect, 3) {
+    DeviceLock lock;
+    std::array<gpu::VertexShader::Input, 16> inputs{};
+    bool on = a[0] != 0;
+    // 16 of {stream, offset, format, tessellator bytes}: D3DVERTEXATTRIBUTEFORMAT, copied whole by the library to
+    // g_DirectVertexShader + 0x14 and read at 0x138380
+    for (uint32_t r = 0; on && r < 16; r++) {
+        uint32_t slot = a[0] + r * 16;
+        inputs[r] = {int(R32(slot)), R32(slot + 4), R32(slot + 8)};
+    }
+    d3d::SetVertexInput(ctx, on, inputs, a[1], a[2]);
+    return 0;
+}
+
+HLE_STDCALL(D3DDevice_SetVertexShaderInput, 3) {
+    DeviceLock lock;
+    std::array<gpu::VertexShader::Input, 16> inputs{};
+    bool on = a[0] != 0;
+    if (on) {
+        auto it = g_vs.find(a[0]);
+        if (it == g_vs.end()) {
+            LOG_FIRST(8, "d3d: SetVertexShaderInput with unknown handle %08X", a[0]);
+            return 0;
+        }
+        inputs = it->second->inputs;
+    }
+    d3d::SetVertexInput(ctx, on, inputs, a[1], a[2]);
+    return 0;
+}
 
 HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
     DeviceLock lock;
@@ -1191,12 +1330,12 @@ HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
         return 0;
     }
     uint32_t address = a[1], n = uint32_t(it->second->program.size() / 4);
-    // programs the new one overwrites go, and every selection made from that memory
-    for (auto m = g_vs_memory.begin(); m != g_vs_memory.end();)
-        m = m->first < address + n && address < m->first + m->second.program.size() / 4 ? g_vs_memory.erase(m) : std::next(m);
-    g_vs_memory[address] = {it->second->program, it->second->program_type};
-    for (auto sel = g_vs_selected.begin(); sel != g_vs_selected.end();)
-        sel = sel->first.second >= address && sel->first.second < address + n ? g_vs_selected.erase(sel) : std::next(sel);
+    d3d::LoadProgram(address, *it->second);
+    // over the program the GPU is running: this is the program now
+    if (address <= g_program_start && g_program_start < address + n && (g_vs_chosen || g_vs_input.on)) {
+        g_program_from_memory = true;
+        d3d::ComposeVertexShader();
+    }
     LOG_FIRST(16, "d3d: LoadVertexShader %08X at %u, %u instructions", a[0], address, n);
     return 0;
 }
@@ -1830,7 +1969,11 @@ struct DeviceSnapshot::D {
     gpu::State state;
     std::unordered_map<uint32_t, std::shared_ptr<gpu::VertexShader>> vs;
     std::map<uint32_t, d3d::LoadedProgram> vs_memory;
-    std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<gpu::VertexShader>> vs_selected;
+    decltype(d3d::g_vs_selected) vs_selected;
+    std::shared_ptr<gpu::VertexShader> vs_chosen;
+    uint32_t vs_chosen_handle = 0, program_start = 0;
+    bool program_from_memory = false;
+    d3d::VertexInput vs_input;
     std::unordered_map<uint32_t, std::shared_ptr<gpu::PixelShader>> ps, ps_made;
     std::array<uint32_t, 3> buffers{};
     uint32_t buffer_count = 0, depth = 0, scratch_push = 0, scratch_size = 0, walk = 0;
@@ -1872,6 +2015,9 @@ void CaptureDevice(DeviceSnapshot& out) {
     d.vs = d3d::g_vs;
     d.vs_memory = d3d::g_vs_memory;
     d.vs_selected = d3d::g_vs_selected;
+    d.vs_chosen = d3d::g_vs_chosen, d.vs_chosen_handle = d3d::g_vs_chosen_handle;
+    d.program_start = d3d::g_program_start, d.program_from_memory = d3d::g_program_from_memory;
+    d.vs_input = d3d::g_vs_input;
     d.ps = d3d::g_ps;
     d.ps_made = g_ps_made;
     d.buffers = d3d::g_buffers;
@@ -1904,6 +2050,9 @@ void RestoreDevice(const DeviceSnapshot& in) {
     d3d::g_vs = d.vs;
     d3d::g_vs_memory = d.vs_memory;
     d3d::g_vs_selected = d.vs_selected;
+    d3d::g_vs_chosen = d.vs_chosen, d3d::g_vs_chosen_handle = d.vs_chosen_handle;
+    d3d::g_program_start = d.program_start, d3d::g_program_from_memory = d.program_from_memory;
+    d3d::g_vs_input = d.vs_input;
     d3d::g_ps = d.ps;
     g_ps_made = d.ps_made;
     d3d::g_buffers = d.buffers;

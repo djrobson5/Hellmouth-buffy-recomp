@@ -4,73 +4,97 @@
 #include <memory>
 #include <vector>
 
+#include "gpu/render_states.h"
+
 // Everything the title handed to the XDK Direct3D API, as the API defines it. The renderer translates
 // this to D3D12; nothing here models the console's GPU.
 namespace gpu {
 
-// D3DRS indices of the XDK 4432 build this title links, taken from its own tables (docs/xdk-4432.md). Simple states end
-// at 83 (D3DDevice_SetRenderStateNotInline 0x591465), deferred at 118 (0x591489), complex at 147, named one by one by
-// g_ComplexRenderStateFunctionTable. 4432 has no PresentationInterval state, and no SampleAlpha: its slot sits past the
-// library's table, and the host's setter has no guest function to replace.
+// D3DRS indices of the XDK the title links, from its layout (render_states.h: xdk/<build>/layout.toml, keys RS_*). Simple
+// states end at kRsDeferredFirst, deferred at kRsComplexFirst, complex at kRsMax, named one by one by the library's
+// g_ComplexRenderStateFunctionTable. A state the XDK lacks (SampleAlpha: 4432 has none, nor a PresentationInterval) is
+// kRsAbsent: never an index, so test it with RsPresent first.
 enum : uint32_t {
-    kRsDeferredFirst = 83,
-    kRsFogEnable = 83,
-    kRsFogTableMode = 84,
-    kRsFogStart = 85,
-    kRsFogEnd = 86,
-    kRsFogDensity = 87,
-    kRsRangeFogEnable = 88,
-    kRsWrap0 = 89,
-    kRsLighting = 93,
-    kRsSpecularEnable = 94,
-    kRsLocalViewer = 95,
-    kRsColorVertex = 96,
-    kRsSpecularMaterialSource = 101,
-    kRsDiffuseMaterialSource = 102,
-    kRsAmbientMaterialSource = 103,
-    kRsEmissiveMaterialSource = 104,
-    kRsAmbient = 106,
-    kRsPointSize = 107,
-    kRsPointSizeMin = 108,
-    kRsPointSpriteEnable = 109,
-    kRsPointScaleEnable = 110,
-    kRsPointScaleA = 111,
-    kRsPointScaleB = 112,
-    kRsPointScaleC = 113,
-    kRsPointSizeMax = 114,
-    kRsComplexFirst = 118,
-    kRsPsTextureModes = 118,
-    kRsVertexBlend = 119,
-    kRsFogColor = 120,
-    kRsFillMode = 121,
-    kRsBackFillMode = 122,
-    kRsTwoSidedLighting = 123,
-    kRsNormalizeNormals = 124,
-    kRsZEnable = 125,
-    kRsStencilEnable = 126,
-    kRsStencilFail = 127,
-    kRsFrontFace = 128,
-    kRsCullMode = 129,
-    kRsTextureFactor = 130,
-    kRsZBias = 131,
-    kRsLogicOp = 132,
-    kRsEdgeAntiAlias = 133,
-    kRsMultiSampleAntiAlias = 134,
-    kRsMultiSampleMask = 135,
-    kRsMultiSampleMode = 136,
-    kRsMultiSampleRenderTargetMode = 137,
-    kRsShadowFunc = 138,
-    kRsLineWidth = 139,
-    kRsDxt1NoiseEnable = 140,
-    kRsYuvEnable = 141,
-    kRsOcclusionCullEnable = 142,
-    kRsStencilCullEnable = 143,
-    kRsRopZCmpAlwaysRead = 144,
-    kRsRopZRead = 145,
-    kRsDoNotCullUncompressed = 146,
-    kRsSampleAlpha = 147,
-    kRsMax = 148,
+    kRsDeferredFirst = XDK_RS_DeferredFirst,
+    kRsFogEnable = XDK_RS_FogEnable,
+    kRsFogTableMode = XDK_RS_FogTableMode,
+    kRsFogStart = XDK_RS_FogStart,
+    kRsFogEnd = XDK_RS_FogEnd,
+    kRsFogDensity = XDK_RS_FogDensity,
+    kRsRangeFogEnable = XDK_RS_RangeFogEnable,
+    kRsWrap0 = XDK_RS_Wrap0,
+    kRsLighting = XDK_RS_Lighting,
+    kRsSpecularEnable = XDK_RS_SpecularEnable,
+    kRsLocalViewer = XDK_RS_LocalViewer,
+    kRsColorVertex = XDK_RS_ColorVertex,
+    kRsSpecularMaterialSource = XDK_RS_SpecularMaterialSource,
+    kRsDiffuseMaterialSource = XDK_RS_DiffuseMaterialSource,
+    kRsAmbientMaterialSource = XDK_RS_AmbientMaterialSource,
+    kRsEmissiveMaterialSource = XDK_RS_EmissiveMaterialSource,
+    kRsAmbient = XDK_RS_Ambient,
+    kRsPointSize = XDK_RS_PointSize,
+    kRsPointSizeMin = XDK_RS_PointSizeMin,
+    kRsPointSpriteEnable = XDK_RS_PointSpriteEnable,
+    kRsPointScaleEnable = XDK_RS_PointScaleEnable,
+    kRsPointScaleA = XDK_RS_PointScaleA,
+    kRsPointScaleB = XDK_RS_PointScaleB,
+    kRsPointScaleC = XDK_RS_PointScaleC,
+    kRsPointSizeMax = XDK_RS_PointSizeMax,
+    kRsComplexFirst = XDK_RS_ComplexFirst,
+    kRsPsTextureModes = XDK_RS_PsTextureModes,
+    kRsVertexBlend = XDK_RS_VertexBlend,
+    kRsFogColor = XDK_RS_FogColor,
+    kRsFillMode = XDK_RS_FillMode,
+    kRsBackFillMode = XDK_RS_BackFillMode,
+    kRsTwoSidedLighting = XDK_RS_TwoSidedLighting,
+    kRsNormalizeNormals = XDK_RS_NormalizeNormals,
+    kRsZEnable = XDK_RS_ZEnable,
+    kRsStencilEnable = XDK_RS_StencilEnable,
+    kRsStencilFail = XDK_RS_StencilFail,
+    kRsFrontFace = XDK_RS_FrontFace,
+    kRsCullMode = XDK_RS_CullMode,
+    kRsTextureFactor = XDK_RS_TextureFactor,
+    kRsZBias = XDK_RS_ZBias,
+    kRsLogicOp = XDK_RS_LogicOp,
+    kRsEdgeAntiAlias = XDK_RS_EdgeAntiAlias,
+    kRsMultiSampleAntiAlias = XDK_RS_MultiSampleAntiAlias,
+    kRsMultiSampleMask = XDK_RS_MultiSampleMask,
+    kRsMultiSampleMode = XDK_RS_MultiSampleMode,
+    kRsMultiSampleRenderTargetMode = XDK_RS_MultiSampleRenderTargetMode,
+    kRsShadowFunc = XDK_RS_ShadowFunc,
+    kRsLineWidth = XDK_RS_LineWidth,
+    kRsDxt1NoiseEnable = XDK_RS_Dxt1NoiseEnable,
+    kRsYuvEnable = XDK_RS_YuvEnable,
+    kRsOcclusionCullEnable = XDK_RS_OcclusionCullEnable,
+    kRsStencilCullEnable = XDK_RS_StencilCullEnable,
+    kRsRopZCmpAlwaysRead = XDK_RS_RopZCmpAlwaysRead,
+    kRsRopZRead = XDK_RS_RopZRead,
+    kRsDoNotCullUncompressed = XDK_RS_DoNotCullUncompressed,
+    kRsSampleAlpha = XDK_RS_SampleAlpha,
+    kRsMax = XDK_RS_Max,
 };
+constexpr uint32_t kRsAbsent = 0xFFFFFFFFu;
+constexpr bool RsPresent(uint32_t rs) { return rs != kRsAbsent; }
+// every index the host uses is inside rs[], and the one a title may lack is checked before it is used
+constexpr uint32_t kRsAll[] = {
+    kRsFogEnable, kRsFogTableMode, kRsFogStart, kRsFogEnd, kRsFogDensity, kRsRangeFogEnable, kRsWrap0, kRsLighting,
+    kRsSpecularEnable, kRsLocalViewer, kRsColorVertex, kRsSpecularMaterialSource, kRsDiffuseMaterialSource,
+    kRsAmbientMaterialSource, kRsEmissiveMaterialSource, kRsAmbient, kRsPointSize, kRsPointSizeMin,
+    kRsPointSpriteEnable, kRsPointScaleEnable, kRsPointScaleA, kRsPointScaleB, kRsPointScaleC, kRsPointSizeMax,
+    kRsPsTextureModes, kRsVertexBlend, kRsFogColor, kRsFillMode, kRsBackFillMode, kRsTwoSidedLighting,
+    kRsNormalizeNormals, kRsZEnable, kRsStencilEnable, kRsStencilFail, kRsFrontFace, kRsCullMode, kRsTextureFactor,
+    kRsZBias, kRsLogicOp, kRsEdgeAntiAlias, kRsMultiSampleAntiAlias, kRsMultiSampleMask, kRsMultiSampleMode,
+    kRsMultiSampleRenderTargetMode, kRsShadowFunc, kRsLineWidth, kRsDxt1NoiseEnable, kRsYuvEnable,
+    kRsOcclusionCullEnable, kRsStencilCullEnable, kRsRopZCmpAlwaysRead, kRsRopZRead, kRsDoNotCullUncompressed,
+};
+constexpr bool RsAllInRange() {
+    for (uint32_t rs : kRsAll)
+        if (rs >= kRsMax) return false;
+    return true;
+}
+static_assert(RsAllInRange(), "an RS_* key of the layout is not below RS_Max");
+static_assert(!RsPresent(kRsSampleAlpha) || kRsSampleAlpha < kRsMax, "RS_SampleAlpha is not below RS_Max");
+static_assert(kRsDeferredFirst <= kRsComplexFirst && kRsComplexFirst < kRsMax, "RS_DeferredFirst, RS_ComplexFirst, RS_Max out of order");
 
 // Simple render states reach the API as (method, value) pairs; the method is the key the XDK's own
 // D3DSIMPLERENDERSTATEENCODE table assigns to each state.

@@ -1,5 +1,5 @@
 #pragma once
-// The format of the source voice XAudio2 plays the mixer through, with no Windows headers so that tools/surround_check.cpp can check it on its own:
+// The format of the source voice XAudio2 plays the mixer through, with no Windows headers so that tools/checks/surround_check.cpp can check it on its own:
 // the bytes of a WAVEFORMATEX (stereo, as it always was) or of a WAVEFORMATEXTENSIBLE (5.1), 32 bit float at the mixer's rate. Speaker order in
 // the 5.1 mask is the mixer's: front left, front right, centre, LFE, back left, back right (KSAUDIO_SPEAKER_5POINT1, 0x3F).
 #include <cstdint>

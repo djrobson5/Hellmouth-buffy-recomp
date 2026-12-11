@@ -10,7 +10,7 @@ namespace audio::spatial {
 struct Unit;
 
 // What the mixer's output gets before the clip: the spatial mixer plays hotter than plain stereo (about 1.5 dB for stereo content and
-// 2 to 4 dB for a mix with sound behind), so a fixed trim brings stereo-like sound back to about plain stereo's level (tools/spatial_check.cpp
+// 2 to 4 dB for a mix with sound behind), so a fixed trim brings stereo-like sound back to about plain stereo's level (tools/checks/spatial_check.cpp
 // measures the gap it leaves).
 constexpr float kTrimDb = -1.5f;
 

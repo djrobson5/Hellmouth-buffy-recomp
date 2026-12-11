@@ -209,8 +209,8 @@ Pad Poll(int port) {
         p.connected = connected;
     }
     app::OverlayPad(port, p);  // both stick clicks open the in-game menu; nothing reaches the game while it is open
-    if (app::kGame.pad) app::kGame.pad(port, p);
     keys::Merge(port, p);
+    if (app::kGame.pad) app::kGame.pad(port, p);
     return p;
 }
 

@@ -34,6 +34,7 @@ struct VOut {
     float4 tc2 : TEXCOORD2;
     float4 tc3 : TEXCOORD3;
     float fogamt : TEXCOORD4;
+    float wpos : TEXCOORD8;  // w, for D3DZB_USEW
 };
 cbuffer VC : register(b0) { float4 c[192]; };
 cbuffer DC : register(b1) {
@@ -222,6 +223,7 @@ const char* kVsEpilogue = R"(
     o.tc2 = oT2;
     o.tc3 = oT3;
     o.fogamt = fogfactor(oFog.x);
+    o.wpos = p.w;
     return o;
 }
 )";
@@ -602,6 +604,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     }
     k.flat = s.simple[kMShadeMode >> 2] == 0x1D00;  // D3DSHADE_FLAT
     k.two_sided = s.rs[kRsTwoSidedLighting] != 0;
+    k.wdepth = s.rs[kRsZEnable] == 2 && (s.vs_handle & 1) && s.vs && !s.vs->program.empty();  // D3DZB_USEW
     if (s.ps) {
         const uint32_t* d = s.ps->def;
         k.programmable = 1;
@@ -806,6 +809,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     o.tc2 = oT2;
     o.tc3 = oT3;
     o.fogamt = fogfactor(abs(cp.z));
+    o.wpos = cp.w;
     return o;
 }
 )";
@@ -820,7 +824,15 @@ std::string PixelHlsl(const PixelKey& k) {
         const char* type = t.shadow ? "Texture2D<float>" : t.kind == kTex3D ? "Texture3D" : t.kind == kTexCube ? "TextureCube" : "Texture2D";
         s += F("%s tex%d : register(t%d);\n%s smp%d : register(s%d);\n", type, i, i, t.shadow ? "SamplerComparisonState" : "SamplerState", i, i);
     }
-    s += F("float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n");
+    if (k.wdepth) {
+        // D3DZB_USEW: the depth buffer holds w, perspective correct, not z / w. A title with a very near plane relies on it:
+        // Chaos Bleeds' 0.001 leaves z / w about one depth step per unit at 100 units
+        s += "float4 main(VOut i, bool front : SV_IsFrontFace, out float wdepth : SV_Depth) : SV_Target {\n";
+        s += "    wdepth = saturate(i.wpos * surf.z + widen.z);\n";
+        s += "    wdepth = saturate(wdepth + widen.w * max(abs(ddx(wdepth)), abs(ddy(wdepth))));\n";
+    } else {
+        s += "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
+    }
     s += "    float4 tc0 = i.tc0, tc1 = i.tc1, tc2 = i.tc2, tc3 = i.tc3;\n";
     s += k.two_sided ? "    float4 v0 = front ? i.d0 : i.b0, v1 = front ? i.d1 : i.b1;\n" : "    float4 v0 = i.d0, v1 = i.d1;\n";
     s += "    if (misc.w == 0) v1 = float4(0, 0, 0, 1);\n";

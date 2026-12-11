@@ -1,0 +1,4 @@
+# SHA-256 of the file tools/checks/hlsl_dump.cpp writes: gpu::VertexProgramHlsl over the made up programs of split_cases.h and 4000 random ones.
+# tools/checks/check_split.sh compares with it. First made from Greenlight e799eb1; changed only by a change meant to alter that output (check_split.sh --update).
+# programs: 4022, bytes: 361614
+e748ddb6e1c2facf8151df18443b30f63362beb85b0ffe8ac320fac52d9db868

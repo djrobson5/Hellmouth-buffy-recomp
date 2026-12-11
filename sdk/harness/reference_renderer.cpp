@@ -1272,22 +1272,31 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
         // flat shading takes the first vertex's colours
         const Vec* provoking = tri[0].attr;
         Vec flat_colour[4] = {provoking[kD0], provoking[kD1], provoking[kB0], provoking[kB1]};
-        // clipped against w > near_w: a triangle leaves at most four corners
-        Clip poly[4];
-        int corners = 0;
-        for (int i = 0; i < 3; i++) {
-            const Clip &p = tri[i], &q = tri[(i + 1) % 3];
-            bool p_in = p.h[3] > near_w, q_in = q.h[3] > near_w;
-            if (p_in) poly[corners++] = p;
-            if (p_in == q_in) continue;
-            float t = (near_w - p.h[3]) / (q.h[3] - p.h[3]);
-            Clip& m = poly[corners++];
-            for (int j = 0; j < 4; j++) m.h[j] = p.h[j] + (q.h[j] - p.h[j]) * t;
-            for (int a = 0; a < kAttrs; a++)
-                for (int j = 0; j < 4; j++) m.attr[a][j] = p.attr[a][j] + (q.attr[a][j] - p.attr[a][j]) * t;
-        }
+        // clipped against w > near_w, then against z >= 0, as the GPU clips: a triangle leaves at most five corners. Without
+        // the second, a title that scales w to its depth range (Chaos Bleeds: 16000 a unit, z 0 at w 16) keeps corners close
+        // to w 0, far outside the target, where the floats below lose the pixels and the interpolation
+        auto clip = [](const Clip* from, int n, Clip* to, auto&& distance) {
+            int kept = 0;
+            for (int i = 0; i < n; i++) {
+                const Clip &p = from[i], &q = from[(i + 1) % n];
+                float dp = distance(p), dq = distance(q);
+                bool p_in = dp >= 0, q_in = dq >= 0;
+                if (p_in) to[kept++] = p;
+                if (p_in == q_in) continue;
+                float t = dp / (dp - dq);
+                Clip& m = to[kept++];
+                for (int j = 0; j < 4; j++) m.h[j] = p.h[j] + (q.h[j] - p.h[j]) * t;
+                for (int a = 0; a < kAttrs; a++)
+                    for (int j = 0; j < 4; j++) m.attr[a][j] = p.attr[a][j] + (q.attr[a][j] - p.attr[a][j]) * t;
+            }
+            return kept;
+        };
+        Clip in_front[4], poly[5];
+        int corners = clip(tri, 3, in_front, [&](const Clip& c) { return c.h[3] - near_w; });
         if (corners < 3) continue;
-        Screen sv[4];
+        corners = clip(in_front, corners, poly, [](const Clip& c) { return c.h[2]; });
+        if (corners < 3) continue;
+        Screen sv[5];
         for (int i = 0; i < corners; i++) {
             float iw = 1 / poly[i].h[3];
             sv[i].x = poly[i].h[0] * iw;
@@ -1299,7 +1308,8 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
         }
         for (int fan = 1; fan + 1 < corners; fan++) {
             const Screen &p0 = sv[0], &p1 = sv[fan], &p2 = sv[fan + 1];
-            float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+            // in double: a clipped corner can land far outside the target, where floats lose the pixel
+            double area = (double(p1.x) - p0.x) * (double(p2.y) - p0.y) - (double(p2.x) - p0.x) * (double(p1.y) - p0.y);
             if (area == 0 || !std::isfinite(area)) continue;
             bool clockwise = area > 0;  // y down
             // GL_CW 0x900, GL_CCW 0x901
@@ -1308,20 +1318,23 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
             int x0 = std::max(left, int(std::floor(std::min({p0.x, p1.x, p2.x})))), x1 = std::min(right - 1, int(std::ceil(std::max({p0.x, p1.x, p2.x}))));
             int y0 = std::max(top, int(std::floor(std::min({p0.y, p1.y, p2.y})))), y1 = std::min(bottom - 1, int(std::ceil(std::max({p0.y, p1.y, p2.y}))));
             if (x0 > x1 || y0 > y1) continue;
-            float inv_area = 1 / area;
+            double inv_area = 1 / area;
             for (int y = y0; y <= y1; y++)
                 for (int x = x0; x <= x1; x++) {
                     // barycentrics at the pixel centre
-                    float cx = x + 0.5f, cy = y + 0.5f;
-                    float b0 = ((p1.x - cx) * (p2.y - cy) - (p2.x - cx) * (p1.y - cy)) * inv_area;
-                    float b1 = ((p2.x - cx) * (p0.y - cy) - (p0.x - cx) * (p2.y - cy)) * inv_area;
-                    float b2 = 1 - b0 - b1;
-                    if (b0 < 0 || b1 < 0 || b2 < 0) continue;
+                    double cx = x + 0.5, cy = y + 0.5;
+                    double db0 = ((p1.x - cx) * (p2.y - cy) - (p2.x - cx) * (p1.y - cy)) * inv_area;
+                    double db1 = ((p2.x - cx) * (p0.y - cy) - (p0.x - cx) * (p2.y - cy)) * inv_area;
+                    double db2 = 1 - db0 - db1;
+                    if (db0 < 0 || db1 < 0 || db2 < 0) continue;
+                    float b0 = float(db0), b1 = float(db1), b2 = float(db2);
                     // a quad at the far plane (The Fellowship of the Ring's movies) interpolates a hair past it
                     float z = b0 * p0.z + b1 * p1.z + b2 * p2.z;
                     if (z < -s.zscale * 1e-6f || z > s.zscale * (1 + 1e-6f)) continue;
                     z = std::clamp(z, 0.0f, s.zscale);
                     float iw = b0 * p0.iw + b1 * p1.iw + b2 * p2.iw;
+                    // D3DZB_USEW: the depth buffer holds w, which the title's projection scales to the buffer's range
+                    if (s.rs[kRsZEnable] == 2 && program && iw > 0) z = std::clamp(1 / iw, 0.0f, s.zscale);
                     Vec attr[kAttrs];
                     for (int a = 0; a < kAttrs; a++)
                         for (int j = 0; j < 4; j++) attr[a][j] = (b0 * p0.attr[a][j] + b1 * p1.attr[a][j] + b2 * p2.attr[a][j]) / iw;
