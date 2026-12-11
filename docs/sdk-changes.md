@@ -433,3 +433,14 @@ What this port changed:
   - `XBE_MENU_OPEN=<screen>[:pad]`: a debug aid, inert when unset. A second or so into the run the menu opens by itself on that screen (`:pad` shows the controller's hints):
     `picture`, `picture-scrolled`, `controls`, `game`, `achievements`, `keys`, `keys-end`, `capture` (waiting for a key), `refused` (a key the menu refuses, F6), `quit`, `reset`. A
     screen that binds a key is not offered: it would change the player's keys.
+- A game's own dashboard icon as its menu picture and window icon: `GameInfo::picture_from_xbe_icon` (off by default; Hellmouth leaves it off, its picture comes
+  from the first start). When it is on and the file `menu_picture.file` names is not in the data folder, `app::EnsureMenuPicture` (`sdk/runtime/app/menu_picture.h`)
+  writes it there from the XBE's `$$XTIMAGE` section, an XPR0 resource, before the window is made and before the menu looks for the file, which it does once: in the window
+  host after `ChooseDisc`, in the Windows host after `PrepareGameCode`, and in the headless harness before `kernel::Boot`. `sdk/runtime/xbe/dashboard_icon.cpp` reads the
+  section (magic, the pixels at the header size in +8, the format dword at +0x18 as `gpu/texture.cpp` reads it: 2D, D3DFORMAT, log2 of width and of height) and decodes DXT1,
+  DXT3 and DXT5 with `gpu::pack::ToRgba`, then writes the PNG with `gpu::pack::WritePng` (whole or not at all). Any other format, a missing section, a wrong magic or a
+  header size or pixel count that does not fit the section is refused with one `menu picture: none (reason)` log line and the game goes on with no picture, as does a
+  folder that cannot be written. The macOS window's icon (`SetAppIcon` in `sdk/host/main.cpp`) is now the file `menu_picture` names, cut to the part the menu shows, instead
+  of `Buffy.png` named in the code (the same pixels for Hellmouth, whose picture is `Buffy.png` whole); `--print-paths` names the same file on its `icon` line (and prints
+  that line in a static build only for a game that sets the flag). The Windows window and shortcut icons still come from `Buffy.ico` (`window_icon.cpp`, `shortcut.cpp`).
+  `tools/check_xbe_icon.sh` (in `tools/gates.sh`) decodes XPR0 resources and XBEs it makes itself and checks the pixels, the PNG and every refusal; no game data.

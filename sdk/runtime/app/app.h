@@ -418,6 +418,10 @@ struct GameInfo {
         float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
     };
     MenuPicture menu_picture;
+    // The menu's picture and the window's icon are the game's own, the XBE's dashboard icon ($$XTIMAGE, xbe/dashboard_icon.h): when the file
+    // menu_picture names is not in the data folder, it is written there from the XBE at the start, before the window is made
+    // (menu_picture.h). Needs menu_picture.file. A game with the picture made some other way (Hellmouth's first start) leaves it off.
+    bool picture_from_xbe_icon = false;
 };
 extern const GameInfo kGame;
 

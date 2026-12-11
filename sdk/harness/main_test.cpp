@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "app/menu_picture.h"
 #include "kernel/disc.h"
 #include "core/log.h"
 #include "image_symbols.h"
@@ -49,6 +50,7 @@ int main(int argc, char** argv) {
         std::ifstream f(game + "/" + IMAGE_XBE, std::ios::binary);
         xbe.assign(std::istreambuf_iterator<char>(f), {});
     }
+    app::EnsureMenuPicture(xbe);  // as the window host does before its window: the menu picture from the XBE, when the game asks for it
     if (!kernel::Boot(std::move(xbe), IMAGE_XBE, game, (app::ExeDir() / hdd).string())) return 1;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(1));

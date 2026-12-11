@@ -25,6 +25,7 @@
 #include <poll.h>
 
 #include "app/app.h"
+#include "app/menu_picture.h"
 #include "app/supervisor_args.h"
 #include "core/input.h"
 #include "core/keys.h"
@@ -189,16 +190,27 @@ void CloseLogOnCrash() {
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) std::signal(sig, OnCrash);
 }
 
-// The Dock's icon is SDL's window icon on this platform. The first start makes <data>/Buffy.png from the player's disc, and it is used
-// in an app too (the app's own icon, from bundle.sh, is what the Dock shows until the window is up). A build outside an app has nothing
-// for macOS to take an icon from, and the Dock would show a bare executable's: icon.png beside it, when there is one.
+// The Dock's icon is SDL's window icon on this platform. It is the picture the in-game menu shows (GameInfo::menu_picture: its file in the data
+// folder, and the part of it the menu shows): the first start makes it from the player's disc, or a game that asks for it (picture_from_xbe_icon)
+// has it made from its XBE's dashboard icon before this. It is used in an app too (the app's own icon, from bundle.sh, is what the Dock shows
+// until the window is up). A build outside an app has nothing for macOS to take an icon from, and the Dock would show a bare executable's:
+// icon.png beside it, when there is one.
 void SetAppIcon(SDL_Window* window) {
     gpu::pack::Image image;
-    bool read = gpu::pack::ReadPng(DataDir() / "Buffy.png", image);
+    float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
+    bool read = false;
+    if (kGame.menu_picture.file) {
+        read = gpu::pack::ReadPng(DataDir() / kGame.menu_picture.file, image);
+        if (read) u0 = kGame.menu_picture.u0, v0 = kGame.menu_picture.v0, u1 = kGame.menu_picture.u1, v1 = kGame.menu_picture.v1;
+    }
     if (!read && !InApp()) read = gpu::pack::ReadPng(ExeDir() / "icon.png", image);
     if (!read) return;
-    if (SDL_Surface* surface = SDL_CreateSurfaceFrom(int(image.width), int(image.height), SDL_PIXELFORMAT_RGBA32,
-                                                     image.levels[0].data(), int(image.width) * 4)) {
+    // the part of the picture the menu shows, as whole texels (all of it for 0, 0, 1, 1): the rows are read in place with the picture's pitch
+    const int width = int(image.width), height = int(image.height);
+    const int x0 = std::clamp(int(u0 * float(width) + 0.5f), 0, width - 1), x1 = std::clamp(int(u1 * float(width) + 0.5f), x0 + 1, width);
+    const int y0 = std::clamp(int(v0 * float(height) + 0.5f), 0, height - 1), y1 = std::clamp(int(v1 * float(height) + 0.5f), y0 + 1, height);
+    if (SDL_Surface* surface = SDL_CreateSurfaceFrom(x1 - x0, y1 - y0, SDL_PIXELFORMAT_RGBA32,
+                                                     image.levels[0].data() + (size_t(y0) * size_t(width) + size_t(x0)) * 4, width * 4)) {
         SDL_SetWindowIcon(window, surface);
         SDL_DestroySurface(surface);
     }
@@ -898,8 +910,11 @@ int PrintPaths() {
     line("build work", layout.Work());
     line("build log", layout.Log());
     line("pictures", DataDir() / "achievements");
-    line("icon", DataDir() / "Buffy.png");
+    if (kGame.menu_picture.file) line("icon", DataDir() / kGame.menu_picture.file);
     line("pictures marker", layout.PicturesMarker());
+#else
+    // (a build with the game's code in it makes no pictures at a first start: only a game that makes its picture from its XBE has one to name)
+    if (kGame.picture_from_xbe_icon && kGame.menu_picture.file) line("icon", DataDir() / kGame.menu_picture.file);
 #endif
     return kExitOk;
 }
@@ -1014,6 +1029,9 @@ int main() {
         if (!LoadGameCode(GameCodePath(), problem, code)) Fail(code, problem);
     }
 #endif
+
+    // the picture the menu and the Dock's icon use, from the XBE's own dashboard icon for a game that asks for it: before the window
+    EnsureMenuPicture(game.xbe);
 
     std::string title = std::filesystem::path(kGame.title).string();
     if (Instance()) title += " [" + std::to_string(Instance()) + "]";

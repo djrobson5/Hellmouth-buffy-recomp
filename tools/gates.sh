@@ -30,6 +30,8 @@
 # left out, and Hellmouth's own list and in-game menu; needs toml++ from an earlier CMake build, as the harness does)
 # and tools/check_split.sh (the split of a vertex program into a per vertex and a per pixel part, over made up programs and random microcode, and that VertexProgramHlsl's
 # output is byte for byte what it was before the microcode decoding was shared; with SPLIT_FIXTURES=<folder> also the game's own programs against the survey's split.py).
+# and tools/check_xbe_icon.sh (the XBE's dashboard icon, $$XTIMAGE, as a game's menu picture and window icon: small XPR0 resources and XBEs made by the tool, the DXT1 and DXT3 pixels in a
+# picture that is not square, the PNG written, and every refusal; no game data)
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
 # recomplauncher.json check and both audits), sim_first_start.sh.
 # Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app),
@@ -99,6 +101,7 @@ counted "menu paint" "$LOGS/check-menu-paint.log" 'bash tools/check_menu_paint.s
 counted "hud place" "$LOGS/check-hud-place.log" 'bash tools/check_hud_place.sh'
 counted "settings filter" "$LOGS/check-settings-filter.log" 'bash tools/check_settings_filter.sh'
 counted split "$LOGS/check-split.log" 'bash tools/check_split.sh'
+counted "xbe icon" "$LOGS/check-xbe-icon.log" 'bash tools/check_xbe_icon.sh'
 
 if [ "$WIN" = 1 ]; then
     run "win build" "$LOGS/win-build.log" \

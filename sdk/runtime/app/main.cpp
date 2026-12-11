@@ -24,6 +24,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "app/menu_picture.h"
 #include "core/diag.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -510,6 +511,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return app::kExitOk;
     }
     if (!app::PrepareGameCode(game)) return app::kExitNoGameCode;
+    app::EnsureMenuPicture(game.xbe);  // the menu's picture from the XBE's own dashboard icon, for a game that asks for it
     app::UpdateShortcut();  // beside the exe, with the icon PrepareGameCode has just made if it was not there
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
