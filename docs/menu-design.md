@@ -78,7 +78,7 @@ generate_mips and smooth_2d start off until checked.
 - `achievements.notify` also shows with `recomp_achievements_id`. `discord.*` and `[controls]` keep their existing conditions.
 - `kLive`, `IsLive` and `PageOf` moved to `settings_list.cpp` (`kLiveMac`, `kLiveWindows`, `IsLiveOn`) so a check can read both
   platforms; overlay.cpp's drawing is unchanged.
-- `tools/check_settings_filter.sh` (in gates.sh, Both): bare, full, Recomp-only, bad lists, and Hellmouth's real `game_info.cpp`. Names in
+- `sdk/tools/checks/check_settings_filter.sh` (in gates.sh, Both): bare, full, Recomp-only, bad lists, and Hellmouth's real `game_info.cpp`. Names in
   `features`, `checked`, `presets` and `live_settings` must exist. `--menu` prints the per-page menu lists.
 - Result for Hellmouth: the full list loses `network.join_ip` and `keyboard.mouse_menus`; the Mac menu and the Mac
   `--describe-settings` are unchanged; the Windows menu loses "Mouse in the menus". Full gates passed (out/gates-menu).

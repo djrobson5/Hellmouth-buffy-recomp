@@ -73,7 +73,7 @@ What this port changed:
     speakers and a 3D voice's left and right gains are shared between the front and back pair by its direction; the reverb's wet signal goes
     to both pairs at 0.707.
   - `sdk/runtime/audio/surround.h` (new): the front and back gains of a direction, from the XDK's `CFullHrtfSource::CalcFrontRearGains`, and the six
-    speaker gains; `tools/surround_check.cpp` runs them (`tools/check_surround.sh`, from `tools/gates.sh`).
+    speaker gains; `sdk/tools/checks/surround_check.cpp` runs them (`sdk/tools/checks/check_surround.sh`, from `tools/gates.sh`).
   - `sdk/runtime/audio/surround.h`: `ChooseSpeakers`, the speaker mode from `[audio] speakers` and the device's channels (auto: 5.1 from 6 channels up).
   - `sdk/runtime/app/app.h`, `settings_list.cpp`, `overlay.cpp`: `[audio] speakers` (`auto`, `stereo`, `5.1`, and on the Mac `headphones`, shown as
     "Spatial headphones"), on F10's Game page and in both launcher lists: it takes effect while playing. `cfg::Desc::offered` (`settings_file.h`) is how many
@@ -96,8 +96,8 @@ What this port changed:
     at each change (Report level, so a release build writes it); Spatial headphones plays stereo (`ChooseSpeakersNoSpatial`, one warning each time the setting becomes it); as on the Mac, `kernel::g_relaunching` silences it while the next instance takes over, and `AUDIO_DUMP` works.
   - `sdk/runtime/audio/wav_dump.h`: `DumpPath` (the dump's file names) moved here from `audio_sdl.cpp`, taking the process id instead of calling `getpid`.
   - `sdk/host/spatial_mac.{h,cpp}` (new, Mac only): the 5.1 mix as binaural headphone sound through Apple's AUSpatialMixer, rendered by hand block by
-    block (`Create`, `Process`, `Destroy`), then a fixed -1.5 dB trim and the mixer's soft clip on each of the two channels; `tools/spatial_check.cpp` runs it
-    through `tools/check_surround.sh` (skipped off a Mac).
+    block (`Create`, `Process`, `Destroy`), then a fixed -1.5 dB trim and the mixer's soft clip on each of the two channels; `sdk/tools/checks/spatial_check.cpp` runs it
+    through `sdk/tools/checks/check_surround.sh` (skipped off a Mac).
   - `--prepare` (`app::PrepareOnly`, in `game_code.cpp`, called from `main.cpp` before the settings are read): the same build with no
     window, `progress` lines on stdout, exit 0 or `kExitBuildFailed` with the reason on stderr.
   - `sdk/tools/recomp`: `[xbe] library`, which only a DLL build needs, makes the recompiler write `exports.def` (what the DLL exports: its tables and one
@@ -145,7 +145,7 @@ What this port changed:
   in the same command buffer with nothing recorded between, on the same targets and with the same vertex layout, 2D placement and settings, records only its
   vertices and the draw call; a descriptor set holds the views and samplers alone (the draws' two constant buffers are dynamic uniform buffers, named when the
   set is bound), and is shared by the draws of a frame that hold the same; a constant block with the bytes of the draw before's in the same ring is not uploaded
-  again (`XBE_VK_NO_CONST_REUSE=1` turns that part off); a pipeline or set already bound is not bound again. `XBE_VK_NO_REUSE=1` turns it all off. `tools/check_vk_reuse.sh` (from `tools/gates.sh`) checks the
+  again (`XBE_VK_NO_CONST_REUSE=1` turns that part off); a pipeline or set already bound is not bound again. `XBE_VK_NO_REUSE=1` turns it all off. `sdk/tools/checks/check_vk_reuse.sh` (from `tools/gates.sh`) checks the
   decisions and that every function of `vk.cpp` that records a command says so.
 - `sdk/runtime/gpu/vertex.cpp`, `vertex.h`, `vk.cpp`: `LinesToQuads` draws pretransformed lines as the console pixels they cover, as a target's own lines
   leave gaps once it's upscaled. The menus' unselected text is made of them. `d3d12.cpp` doesn't call it yet.
@@ -281,7 +281,7 @@ What this port changed:
   texture pack's names and the change checks are the same; the host's level count is `Tex::levels`. Draws that are pretransformed, or that the game
   says are 2D (`g_screen_space_test`), read level 0 alone (a second image view in Vulkan, `MipLevels = 1` in Direct3D 12), so HUD, menu and text
   pictures cannot show the extra levels at any render resolution. Switching the setting remakes the texture at its next bind. The log has a
-  `mip chains:` line while chains are made or read. `tools/check_mips.sh` checks the generator.
+  `mip chains:` line while chains are made or read. `sdk/tools/checks/check_mips.sh` checks the generator.
 - **Contact shading (screen space ambient occlusion), Vulkan only.** A game hook (`src/game/scene.cpp`) on `TGameRender::RenderAllSectors`
   (`0x8F4B0`) marks the end of the main 3D view: the outermost return only (portal views recurse into it), in a level only, not for the HUD's
   item view (`CustomViewport_Render`) or a movie. The mark is a new backend call, `Backend::SceneDone(State, SceneProjection)`, carried in
@@ -293,13 +293,13 @@ What this port changed:
   the colour target) and the next draw reopens the pass with its load ops. Its radius is 12 units (about 30 cm; Buffy's model is 65 units);
   it fades out with distance and leaves the sky alone. Transparent passes inside the scene write no depth and are darkened like what is
   behind them. `[graphics] ambient_occlusion` (false) and `ao_strength` (50); `'` switches it off and on; `XBE_AO_DEBUG=1` (or 2) shows the
-  term. `tools/check_ao.sh` compiles the shaders to SPIR-V and validates them.
+  term. `sdk/tools/checks/check_ao.sh` compiles the shaders to SPIR-V and validates them.
 - **Changing keys from the in-game menu.** The Keyboard and mouse list on the Controls page (`overlay.cpp`) shows each key of an action as a button:
   click it, and the next key or mouse button pressed replaces it; `+` adds a key, `×` takes one away; "Reset keys to defaults" asks first. A key
   another action had moves ("E was Xbox Black, now Xbox X"); the port's own hotkeys (F6, F7, F8, F10, `[`, `]`, `\`, `'`) and keys `keys::kKeys` does
   not have are refused with the reason. F10 or B, or 5 seconds, cancel the wait. While it waits, the press goes to `app::KeyCaptureDown` alone
   (`main.cpp` of the Mac host before ImGui sees the SDL event; `KeyCaptureMessage` at the top of the Windows `WndProc`), so a hotkey does not also
-  act and the click or Enter that began the wait cannot bind itself. The rules are `sdk/runtime/core/key_edit.h` (plain functions; `tools/check_key_edit.sh`
+  act and the click or Enter that began the wait cannot bind itself. The rules are `sdk/runtime/core/key_edit.h` (plain functions; `sdk/tools/checks/check_key_edit.sh`
   checks them); `keyboard.cpp` keeps the keys as a snapshot behind a mutex, which `keys::Apply` replaces, so a change counts at once and `FirstKey` follows
   it. `app::DefaultKeys` (`settings.cpp`) is the default of an action with the game's own (`GameInfo::key_defaults`).
 - **A game's own placement of 2D, carried in the draw state.** `gpu::State::screen_hud` (a number a game sets, 0 the usual) is set by
@@ -348,7 +348,7 @@ What this port changed:
   costs the end of the scene's pass and three full-screen passes), and the quad is drawn as the game asks when the viewport is not the whole target
   with a depth range of 0 to 1, no projection came, the passes' shaders or images cannot be made, or the mask pass cannot be recorded (the
   upload ring or a descriptor pool is full: nothing has been changed by then). If a later pass cannot be recorded, that fade's shadow is lost
-  for the frame (the stencil is already back to 0). `tools/check_shadow.sh` compiles the shaders to SPIR-V and validates them.
+  for the frame (the stencil is already back to 0). `sdk/tools/checks/check_shadow.sh` compiles the shaders to SPIR-V and validates them.
 - **The vertex program's microcode fields, in one place, and an analysis of which part of a lighting program could run for each pixel**
   (`sdk/runtime/gpu/vp_decode.h`, `split.h`, `split.cpp`). The operand and destination fields that `VertexProgramHlsl` read inline (`Tok`, `Src`, the
   write rules of the MAC half, the ILU half and the output) moved into `vp_decode.h` (`VpTok`, `VpDecodeOperand`, `VpDecode`), and `shaders.cpp` calls
@@ -363,7 +363,7 @@ What this port changed:
   it, which a pixel shader that seeds registers from the cut would get wrong; none in the game's programs), and whether the program qualifies: the
   pixel side reads a constant of the caller's light ranges (`VpSplitLimits::light`; for Buffy c170 to c181 and c105 to c112), nothing only the vertex
   has, `oB0` and `oB1` are not written, and the cut fits `max_cut_float4` (default 4); if not, the reason (`VpSplitFallback`). Nothing calls it yet. The
-  rule is the survey's (`split.py`, T119), which re-ran the pixel side from the cut for 1040 real vertices and got `oD0` bit for bit. `tools/check_split.sh`
+  rule is the survey's (`split.py`, T119), which re-ran the pixel side from the cut for 1040 real vertices and got `oD0` bit for bit. `sdk/tools/checks/check_split.sh`
   (`split_check.cpp`, `split_cases.h`) checks it over made up programs and random microcode (under the address and undefined behaviour sanitizers); with
   `SPLIT_FIXTURES=<folder of the survey's dumps>` it also compares the split of each of the game's 11 dumped programs with split.py's (`split_expect.py`
   writes split.py's results as text under `build/split`; none of the game goes in the repository), and always that `VertexProgramHlsl` writes the same HLSL
@@ -384,10 +384,10 @@ What this port changed:
   `kLive`, `IsLive` and `PageOf` (which settings the in-game menu shows and on which page) moved from `overlay.cpp` into `settings_list.cpp` as `kLiveMac`,
   `kLiveWindows`, `IsLive`, `IsLiveOn(windows, d)` and `PageOf`, so that a check can read both platforms' lists; the menu's drawing is unchanged and the
   platform filter stays under the new one. For Hellmouth the list loses `network.join_ip` (the game does not use XNet) and `keyboard.mouse_menus` (it has no
-  `in_menus`); the Mac menu and the Mac `--describe-settings` are the same, and the Windows menu loses Mouse in the menus. `tools/check_settings_filter.sh`
+  `in_menus`); the Mac menu and the Mac `--describe-settings` are the same, and the Windows menu loses Mouse in the menus. `sdk/tools/checks/check_settings_filter.sh`
   (`settings_filter_check.cpp`, in `gates.sh`) builds the check for a game with nothing, a game with everything, one with only a Recomp Achievements id, one
   whose `presets` and `live_settings` name settings the filter removes (they must be found), and Hellmouth's own `game_info.cpp`.
-- **The in-game menu's model** (`sdk/runtime/app/menu_model.h`, `menu_model.cpp`, `audio/menu_cue.h`; `tools/check_menu_model.sh`, `menu_model_check.cpp`, in `gates.sh`).
+- **The in-game menu's model** (`sdk/runtime/app/menu_model.h`, `menu_model.cpp`, `audio/menu_cue.h`; `sdk/tools/checks/check_menu_model.sh`, `menu_model_check.cpp`, in `gates.sh`).
   The menu's state and rules with no ImGui, window, clock or setting of their own, so a painter can draw them and a check can drive them: `app::menu::Menu`
   builds the pages (Picture, Controls, Game, Achievements) from `SettingsList()` with `IsLiveOn` and `PageOf`, with the Keyboard keys door under Keyboard player when
   the keyboard is on and a page only when it has rows; it keeps the focus and the window of nine rows, steps a setting with the arrows by its type (a switch toggles; a
@@ -400,7 +400,7 @@ What this port changed:
   (it needs nothing the harness lacks). Each event returns a `Result` with the sound cue (`audio::MenuCue`) to play and what happened (`closed`, `save`,
   `quit_game`); `HoldRepeat` turns a held direction into repeated presses as ImGui's navigation did. `overlay.cpp` is drawn from it (the next entry).
 - **The in-game menu's sounds** (`sdk/runtime/audio/menu_sound.h`, `menu_sound.cpp`; `app.h`, `settings_list.cpp`; `host/audio_sdl.cpp`, `audio/xaudio2.cpp`;
-  `tools/menu_sound_check.cpp`, run by `tools/check_menu_model.sh`). The twelve cues of `audio::MenuCue` are made once as the sound thread starts, from the approved mock's
+  `sdk/tools/checks/menu_sound_check.cpp`, run by `sdk/tools/checks/check_menu_model.sh`). The twelve cues of `audio::MenuCue` are made once as the sound thread starts, from the approved mock's
   recipes (a sine or triangle oscillator with an exponential frequency and gain, the gain 0.0001 up to its value in 8 ms and down again; band-passed white noise,
   Q 3, with the centre frequency sweeping exponentially), using the Web Audio formulas, so no sound file ships; the noise comes from a fixed seed and the buffers are
   the same every time. Adjust's pitch is 420 + value * 700 Hz from a table of 64. `Play(cue, value)` is lock free from any thread (a ring of 64 codes; a
@@ -411,7 +411,7 @@ What this port changed:
   Game page, in both `kLive` lists) is what the menu model's `Env::sounds_on` reads, asked after a change, so turning it off is silent and turning it on is heard.
   The painter (`overlay.cpp`) calls `Play` with each event's cue.
 - **The in-game menu's look** (`sdk/runtime/app/menu_paint.h`, `menu_paint.cpp`, `menu_fonts.h`, `menu_fonts.cpp`, `menu_font_*.h`, `overlay.cpp`, `licenses/Exo2-OFL.txt`,
-  `ShareTechMono-OFL.txt`; `tools/check_menu_paint.sh`, `menu_paint_check.cpp`, in `gates.sh`). `overlay.cpp` no longer builds an ImGui window: `Menu` (above) is the state, the
+  `ShareTechMono-OFL.txt`; `sdk/tools/checks/check_menu_paint.sh`, `menu_paint_check.cpp`, in `gates.sh`). `overlay.cpp` no longer builds an ImGui window: `Menu` (above) is the state, the
   `Painter` draws it into the background draw list in the approved mock's 1280 x 720 design, scaled uniformly to fit and centred, over a backdrop (a radial gradient
   as a 48 x 27 vertex coloured mesh, 4 px scanlines, two rings) that fills the whole window, and `overlay.cpp` is the glue: it turns keys (ImGui's key state, polled: arrows,
   Enter, Space, Backspace, X, Delete, Y, Q, E, Page Up and Down; Esc and F10 stay with the window's own code, the key waited for with `KeyCaptureDown`), the pointer
@@ -427,7 +427,7 @@ What this port changed:
   the menu appends to a slider's value; `--describe-settings` is unchanged. `ach::Def` has `points` (the menu's Achievements page and `tools/check_recomp_achievements.py`
   read them), `ach::Entries()` and `ach::MenuIcon()` replace `ach::DrawList()`, and `GameInfo::menu_picture` (a PNG in the data folder and the part of it to show: Hellmouth's is all of the 256 square `Buffy.png` the first start makes) is the picture
   beside the title; the renderers give pictures through `app::g_ui_picture` (Vulkan as before, Direct3D 12 now: `D3D12Backend::UiPicture`, a slot in `ui_heap_` after the
-  font's for each file, kept until the renderer goes, a file that cannot be read remembered as none). `tools/check_menu_paint.sh` paints every screen into draw lists and
+  font's for each file, kept until the renderer goes, a file that cannot be read remembered as none). `sdk/tools/checks/check_menu_paint.sh` paints every screen into draw lists and
   rasterizes them in software (no window, no graphics card), checks the glyphs, the corners, where the design's parts are and what a press says, and with a folder as its
   argument writes the screens as PNG files.
   - `XBE_MENU_OPEN=<screen>[:pad]`: a debug aid, inert when unset. A second or so into the run the menu opens by itself on that screen (`:pad` shows the controller's hints):
@@ -443,7 +443,7 @@ What this port changed:
   folder that cannot be written. The macOS window's icon (`SetAppIcon` in `sdk/host/main.cpp`) is now the file `menu_picture` names, cut to the part the menu shows, instead
   of `Buffy.png` named in the code (the same pixels for Hellmouth, whose picture is `Buffy.png` whole); `--print-paths` names the same file on its `icon` line (and prints
   that line in a static build only for a game that sets the flag). The Windows window and shortcut icons still come from `Buffy.ico` (`window_icon.cpp`, `shortcut.cpp`).
-  `tools/check_xbe_icon.sh` (in `tools/gates.sh`) decodes XPR0 resources and XBEs it makes itself and checks the pixels, the PNG and every refusal; no game data.
+  `sdk/tools/checks/check_xbe_icon.sh` (in `tools/gates.sh`) decodes XPR0 resources and XBEs it makes itself and checks the pixels, the PNG and every refusal; no game data.
 
 - **The Dock icon has Apple's shape (2026-12-10).** macOS shows a window icon as it is given, so the full-square picture sat in the Dock as a
   hard square. `SetAppIcon` (sdk/host/main.cpp) now scales the menu picture's part into a rounded square on Apple's grid (824 in 1024,
@@ -452,4 +452,4 @@ What this port changed:
 - **120 frames a second is a declared feature (Q382, 2026-12-10).** `display.high_frame_rate` is behind the feature `high_frame_rate`
   (settings_list.cpp `Needs`, and `KnownFeatures`): a game that doesn't list it doesn't show the setting, has it forced off, and its F6
   (sdk/host/main.cpp) and the `BUFFY_HIGH_FRAME_RATE` carry-over (host and harness) do nothing. A game not made ready for 120 only ran twice as
-  fast (Chaos Bleeds' window test). Hellmouth lists it. tools/settings_filter_check.cpp has it in its table.
+  fast (Chaos Bleeds' window test). Hellmouth lists it. sdk/tools/checks/settings_filter_check.cpp has it in its table.
