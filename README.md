@@ -1,15 +1,23 @@
-# Xbox XBE Recomp
+# Greenlight
 
-A tool for creating unofficial native PC ports of original Xbox games. Games are statically recompiled from their x86 XBE into native 64 bit Windows executables. The game's x86 code is translated to C++ ahead of time. The Xbox kernel and the XDK libraries (Direct3D 8, DirectSound, XAPI, XNet) are implemented at the API level on Windows. Everything is drawn with a native Direct3D 12 renderer and played through XAudio2.
+The shared SDK behind native ports of original Xbox games: Hellmouth (Buffy the Vampire Slayer) and Chaos Bleeds, with more to follow. Games are statically recompiled from their x86 XBE into native 64-bit executables for Apple Silicon Macs and Windows. The game's x86 code is translated to C++ ahead of time. The Xbox kernel and the XDK libraries (Direct3D 8, DirectSound, XAPI, XNet) are implemented at the API level, and everything is drawn by native renderers (Vulkan through MoltenVK on the Mac; Vulkan or Direct3D 12 on Windows).
 
-This tool was originally created for porting [Tom Clancy's Splinter Cell: Double Agent](https://github.com/TGP482/SCDoubleAgent-XBERecomp).
+Greenlight began as a fork of Xbox XBE Recomp, which was originally made for porting [Tom Clancy's Splinter Cell: Double Agent](https://github.com/TGP482/SCDoubleAgent-XBERecomp), by way of Athelas. Their licences are kept in `LICENSE` and `ATHELAS-LICENSE`; Greenlight's own work is under `GREENLIGHT-LICENSE`. All three are MIT.
 
 > [!NOTE]
 > This project does not include any game assets. You must provide the files from your own legally acquired copy of the game to install or build.
 
+## Using Greenlight in a game
+
+A game repository carries Greenlight as `sdk/`, as a squashed git subtree, so a clone of the game builds with nothing more to fetch. See [docs/maintaining.md](docs/maintaining.md) for taking updates and sending fixes back.
+
+## Checks
+
+`tools/gates_sdk.sh` runs every check of the SDK: the in-game menu, the settings list, the shader code, the Vulkan renderer's reuse, the audio mix and more, none needing a game or game data. Games run it as `sdk/tools/gates_sdk.sh`. See the Checks section of [docs/maintaining.md](docs/maintaining.md).
+
 ## Installation
 
-- Put this repository in your game repository as `sdk/`. This can be a copy or a submodule.
+- Put this repository in your game repository as `sdk/`, as a squashed subtree (see [docs/maintaining.md](docs/maintaining.md)).
 - In the game's `CMakeLists.txt`:
    ```cmake
    include(sdk/cmake/XbeRecomp.cmake)
@@ -80,7 +88,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
 - **Diagnostics** - Logs frame timing with `XBE_PERF` (the Direct3D 12 and Vulkan renderers write the same lines, so their logs of one spot compare; without it each logs `fps:` every 5 seconds and a `hitch:` line for a frame of 50 ms or more), captures a frame with F3 when `XBE_CAPTURE_DIR` is set and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`. `XBE_VK_NO_REUSE=1` switches off the Vulkan renderer's reuse of the draw before (its repeat path, descriptor sets, constants already in the ring and binds already made), for comparing logs of one spot or working round a bug; `XBE_VK_NO_CONST_REUSE=1` leaves only the constants kept in the ring out of it. The Vulkan renderer logs every graphics card it finds (`vulkan: GPU n: name (dedicated)`); `XBE_VK_GPU` picks one by that number or a piece of its name (`XBE_VK_GPU=intel`), to test a PC with two cards on the one it would pass over. On Windows a Vulkan that starts but never shows a picture switches the game to Direct3D 12: when acquire or present has failed for 5 seconds before the first frame, the game saves `renderer = "0"` and ends with a message to start it again (exit code 11), and a start that finds `vulkan-start.txt` in the data folder (left by a Vulkan start that ended some other way before its first frame) does the same without asking. `vulkan: first frame presented` in the log marks the first picture. `XBE_VK_TEST_NO_PICTURE=1` makes every acquire fail, to test this; `=2` never gives up, as a hang would, to test the next start.
 - **Headless Harness** - Builds and runs a game on Linux without a window, GPU, audio or controller, for testing.
-- **SDK Sync** - Keeps the `sdk/` copies in game repositories in step with this repository.
+- **SDK Sync** - Game repositories take this repository as a subtree at `sdk/` and send fixes back from there.
 
 ## Credits
 

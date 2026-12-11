@@ -32,11 +32,13 @@ Instance k runs in `<out>/k` with its own `logs`, `hdd` and `cap`. With more tha
 Environment:
 
 - `SCRIPT` pad script: lines of `frame buttons [frames held]` (default 8), `#` comments, buttons joined with `+`:
-  `UP DOWN LEFT RIGHT START BACK A B X Y LT RT LS LSD LSL LSR`. Frames are presented frames.
+  `UP DOWN LEFT RIGHT START BACK A B X Y LT RT LS LSD LSL LSR RSU RSD RSL RSR`, and `LX:n LY:n RX:n RY:n` for a stick axis at n. `SCRIPT2` to `SCRIPT4` plug in and drive the other pads. Frames are presented frames.
 - `cmd` file in the run folder: `buttons [frames held]`, pressed once when read
 - `REF=N` every Nth frame drawn by the reference renderer into `cap/ref_<frame>.tga`
 - `snap` file in the run folder: the next two frames drawn into `snap_1.tga` and `snap_2.tga`
 - `CAP=N` every Nth frame's draws listed in `cap/draws_<frame>.txt`
+- `PACE=N` at most N frames a second. Without it a run goes as fast as it can, so a game's frame-counted menus and timers
+  race past any pad script
 - `PROBES="x,y x,y"` log every colour the reference renderer writes at those pixels of linear `PROBE_WIDTH` (640) wide
   targets; `TRACE="x,y"` logs the combiner registers there
 - `XBE_PERF` as on Windows

@@ -398,7 +398,7 @@ private:
     uint64_t rec_ = 0;  // command buffers begun: counts frames, and ring and pool resets
     uint64_t gen_ = 0;  // counts what was recorded besides the draws' own commands
     // every command that is not a draw's own (barrier, rendering begun or ended, clear, copy, upload, pass, menu) calls this
-    // (tools/check_vk_reuse.sh checks that each function of this file that records one does)
+    // (tools/checks/check_vk_reuse.sh checks that each function of this file that records one does)
     void Recorded() {
         gen_++;
         bound_.Forget();
@@ -2589,7 +2589,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             k.szfail = SimpleState(s, kMStencilZFail);
             k.spass = SimpleState(s, kMStencilPass);
         }
-        if (a.topology == Topology::Triangles && !line_quads && SimpleState(s, kMSolidOffsetEnable)) {
+        // a shader's own depth takes no pipeline bias: pk.wdepth passes it in the constants below
+        if (a.topology == Topology::Triangles && !line_quads && SimpleState(s, kMSolidOffsetEnable) && !pk.wdepth) {
             k.zbias = int32_t(std::lround(Bits(SimpleState(s, kMDepthOffset)) * kDepth24Max / s.zscale));
             // the slope is per console pixel, and an upscaled target's pixels are smaller
             k.zslope = Bits(SimpleState(s, kMSlopeScale)) * float(ds->w) / float(ds->gw);
@@ -2622,6 +2623,10 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
     c.widen[0] = sh.prog ? g_program_widen.load() : 0.0f;
+    if (ds && pk.wdepth && a.topology == Topology::Triangles && !line_quads && SimpleState(s, kMSolidOffsetEnable)) {
+        c.widen[2] = Bits(SimpleState(s, kMDepthOffset)) / s.zscale;
+        c.widen[3] = Bits(SimpleState(s, kMSlopeScale)) * float(ds->w) / float(ds->gw);
+    }
     // console pixels to ours. Only D3DRS_POINTSIZE: no sprites, no size limits, no scaling by distance
     if (points) c.widen[1] = std::min(std::max(Bits(s.rs[kRsPointSize]), 1.0f) * scale_, point_max_);
     for (int i = 0; i < 4; i++) {

@@ -718,21 +718,25 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
     return kSuccess;
 }
 
+// Free space on every volume, in 16 KiB units: 1 GiB. Some titles read only the low 32 bits of the free byte count, so
+// a multiple of 4 GiB reads as a full disk.
+constexpr uint64_t kFreeUnits = 0x10000;
+
 KERNEL_EXPORT(218, NtQueryVolumeInformationFile, 5) {
     uint32_t iosb = a[1], out = a[2], len = a[3], cls = a[4];
     std::memset(HostPtr(out), 0, len);
     switch (cls) {
-        case 3:  // FileFsSizeInformation: 16 GiB total, 8 GiB free in 16 KiB units
+        case 3:  // FileFsSizeInformation: 16 GiB total, 1 GiB free in 16 KiB units
             W64(out, 0x100000);
-            W64(out + 8, 0x80000);
+            W64(out + 8, kFreeUnits);
             W32(out + 0x10, 32);
             W32(out + 0x14, 512);
             IoStatus(iosb, kSuccess, 0x18);
             return kSuccess;
         case 7:  // FileFsFullSizeInformation
             W64(out, 0x100000);
-            W64(out + 8, 0x80000);
-            W64(out + 0x10, 0x80000);
+            W64(out + 8, kFreeUnits);
+            W64(out + 0x10, kFreeUnits);
             W32(out + 0x18, 32);
             W32(out + 0x1C, 512);
             IoStatus(iosb, kSuccess, 0x20);

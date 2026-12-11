@@ -1,7 +1,7 @@
 #pragma once
 // Changing the keyboard and mouse keys from the in-game menu: what each action's keys are, and the rules for changing
 // them (a key moves from the action that has it, a hotkey of the port is refused, no key twice on one action). Plain
-// functions over keys.h's lists, with no window and no settings, so tools/key_edit_check.cpp checks them anywhere;
+// functions over keys.h's lists, with no window and no settings, so tools/checks/key_edit_check.cpp checks them anywhere;
 // app/keyboard.cpp reads the keys with them and app/overlay.cpp edits with them.
 #include <cstdint>
 #include <string>

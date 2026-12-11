@@ -1,6 +1,6 @@
 // What the Vulkan renderer may reuse from the draw before: the repeat path (Direct3D 12's, see d3d12.cpp's Draw), the descriptor
 // sets, the constants already in the upload ring and what the open command buffer has bound. Plain values and no Vulkan calls, so
-// tools/check_vk_reuse.cpp can drive the decisions with made up draws and events; vk.cpp holds the handles and does the recording.
+// tools/checks/vk_reuse_check.cpp can drive the decisions with made up draws and events; vk.cpp holds the handles and does the recording.
 //
 // The rules, all "when in doubt, don't reuse":
 //  - A draw repeats the one before only when the game's draw state is the same (gpu::g_draw_same_state: no state call, clear,

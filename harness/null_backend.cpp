@@ -2,6 +2,7 @@
 // REF=N: every Nth frame drawn on the CPU into guest memory and saved as cap/ref_<frame>.tga (REF_FROM, REF_TO: only
 // within those frames)
 // CAP=N: every Nth frame's draws listed in cap/draws_<frame>.txt
+// PACE=N: at most N frames a second, for games whose menus and timers count frames (without it a run goes as fast as it can)
 // snap in the run folder: the next two frames drawn and saved as snap_1.tga and snap_2.tga, then snap is removed
 // TEXPACK=1: every texture drawn, once, as cap/pack/<w>x<h>_<hash>.png, the names the renderer's texture packs use
 // (textures/dump), with cap/pack/index.txt; TEXPACK_SCAN=<frame>: at that frame also every texture header found in
@@ -16,6 +17,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "app/app.h"
 #include "core/log.h"
@@ -93,6 +95,12 @@ public:
         else CopySurfaceMemory(src, dst, n, rects, points);
     }
     void Present(const Surface& front) override {
+        static const long pace = harness::Env("PACE");
+        if (pace) {
+            static auto next = std::chrono::steady_clock::now();
+            next += std::chrono::microseconds(1000000 / pace);
+            std::this_thread::sleep_until(next);
+        }
         if (list_) {
             std::fclose(list_);
             list_ = nullptr;
