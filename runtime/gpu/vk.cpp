@@ -857,6 +857,9 @@ bool VkBackend::CreateSwapchain() {
     if (r != VK_SUCCESS) return Fail("vkCreateSwapchainKHR", r);
     swap_ = made;
     extent_ = ext;
+#ifndef _WIN32
+    app::KeepScreenHeadroom();  // again for each swapchain: MoltenVK sets the layer up for its colours
+#endif
 
     uint32_t n = 0;
     vkGetSwapchainImagesKHR(device_, swap_, &n, nullptr);
