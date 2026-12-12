@@ -222,12 +222,16 @@ float WideAspect() {
 
 float RenderScale(uint32_t guest_height) {
 #ifdef _WIN32
-    uint32_t out = Output().height;
+    uint32_t out = Output().height, out_w = Output().width;
 #else
     // a Mac's window sizes are in points, two pixels each on a Retina screen, and the window can be resized
     uint32_t out = g_pixel_height.load() ? g_pixel_height.load() : Output().height;
+    uint32_t out_w = g_pixel_height.load() ? g_pixel_width.load() : Output().width;
 #endif
-    float h = out * (Get().render_percent / 100.0f);
+    // a percentage is of the window's height; Native (0) is the height the picture fills once fitted, so a frame
+    // narrower than the window (16:9 on a 16:10 or 3:2 screen) is drawn at exactly the pixels it is shown at
+    float h = Get().render_percent ? out * (Get().render_percent / 100.0f)
+                                   : std::min(float(out), out_w ? float(out_w) / FrameAspect() : float(out));
     return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
 }
 

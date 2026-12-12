@@ -1,5 +1,6 @@
 // What a level restart needs of the window and of AppKit that SDL doesn't offer (main.cpp's handover). Window thread.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include <string>
 #include <vector>
@@ -25,6 +26,24 @@ void WindowSeen(SDL_Window* window, bool seen) {
     if (!w) return;
     w.animationBehavior = NSWindowAnimationBehaviorNone;
     w.alphaValue = seen ? 1.0 : 0.0;
+}
+
+// A fullscreen game that draws in plain SDR lets macOS lower the HDR headroom it keeps on the desktop (1.2 on an M5 Pro MacBook Pro's
+// screen) about 15 s in, and a level restart's new process shows the desktop for a moment, so it comes back up. Each change
+// ramps the screen's brightness over 2 s, and at 120 Hz every other frame then misses its refresh (80 fps). Asking for the
+// headroom the desktop already has means there is nothing to change. Only macOS 26 can ask for an amount: asking for EDR
+// on older versions raises the headroom to the screen's maximum, which costs power, so they are left as they were.
+void LayerKeepHeadroom(void* metal_layer, double headroom) {
+    CAMetalLayer* layer = (__bridge CAMetalLayer*)metal_layer;
+    if (!layer || headroom <= 1.0) return;
+    if (@available(macOS 26.0, *)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            layer.contentsHeadroom = headroom;
+            layer.preferredDynamicRange = CADynamicRangeConstrainedHigh;
+            LOG_FIRST(1, "screen: the picture asks for HDR headroom %.2f, the desktop's, so macOS doesn't ramp the brightness",
+                      headroom);
+        });
+    }
 }
 
 }  // namespace host

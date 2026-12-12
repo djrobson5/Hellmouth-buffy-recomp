@@ -95,12 +95,13 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
         {"display", "show_fps", Type::Bool, "Frame rate counter",
          "Shows the frames per second in the top right corner of the screen.", &s.show_fps},
         {"display", "render_percent", Type::Choice, "Render resolution",
-         "The game is drawn at this share of the screen's size, then fitted to it. Above 100% gives a cleaner, sharper "
-         "picture (supersampling) and costs speed; below 100% is faster but softer. 100% is the screen's own size.",
-         nullptr, &s.render_percent, nullptr, 0, 0, {"50", "75", "100", "125", "150", "200", "250", "300"},
+         "The game is drawn at this share of the screen's height, then fitted to it. Native draws exactly the pixels "
+         "the picture fills on screen, which is less than 100% when the picture has black bars above and below. Above "
+         "gives a cleaner, sharper picture (supersampling) and costs speed; below is faster but softer.",
+         nullptr, &s.render_percent, nullptr, 0, 0, {"50", "75", "0", "100", "125", "150", "200", "250", "300"},
          "render_percent", nullptr,
-         {"50%", "75%", "100% (screen's own)", "125%", "150%", "200% (supersampling)", "250% (supersampling)",
-          "300% (supersampling)"}},
+         {"50%", "75%", "Native", "100% (screen's height)", "125%", "150%", "200% (supersampling)",
+          "250% (supersampling)", "300% (supersampling)"}},
         {"graphics", "anti_aliasing", Type::Choice, "Anti-aliasing",
          "Smooths jagged edges (MSAA). Higher costs speed, most of all with a high render resolution.", nullptr,
          &s.msaa, nullptr, 0, 0, {"0", "2", "4", "8"}, nullptr, nullptr, {"Off", "2x", "4x", "8x"}},

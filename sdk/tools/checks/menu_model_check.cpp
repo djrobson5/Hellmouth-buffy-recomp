@@ -317,14 +317,17 @@ int main() {
         Check(Cue(r) == MenuCue::Adjust && SameFloat(s.brightness, 1.10f) && m.ItemRow(m.Focus()).value == "1.10", "a real slider: right steps by 0.10 (a range of 150 hundredths)");
         for (int i = 0; i < 30; i++) m.Press(Button::Left, Source::Key, 0);
         Check(SameFloat(s.brightness, 0.50f) && Cue(m.Press(Button::Left, Source::Key, 0)) == MenuCue::Edge, "a real slider stops at 0.50");
-        // a choice by number: Render resolution {50, 75, 100, 125, ...}
+        // a choice by number: Render resolution {50, 75, Native (0), 100, 125, ...}
         s.render_percent = 100;
         FocusOn(m, IndexOf(m, "display.render_percent"), 0);
         const Row row = m.ItemRow(m.Focus());
-        Check(row.kind == RowKind::Choice && row.choice == 2 && row.choices == 8 && row.can_prev && row.can_next && row.value == "100% (screen's own)",
-              "a choice by number: the current one is found by its number (100 is third of eight)");
+        Check(row.kind == RowKind::Choice && row.choice == 3 && row.choices == 9 && row.can_prev && row.can_next && row.value == "100% (screen's height)",
+              "a choice by number: the current one is found by its number (100 is fourth of nine)");
         r = m.Press(Button::Right, Source::Key, 0);
-        Check(Cue(r) == MenuCue::Adjust && s.render_percent == 125 && SameFloat(r.sound.value, 3.0f / 7.0f), "a choice by number: right stores the number 125, the pitch value is 3/7");
+        Check(Cue(r) == MenuCue::Adjust && s.render_percent == 125 && SameFloat(r.sound.value, 4.0f / 8.0f), "a choice by number: right stores the number 125, the pitch value is 4/8");
+        m.Press(Button::Left, Source::Key, 0);
+        r = m.Press(Button::Left, Source::Key, 0);
+        Check(Cue(r) == MenuCue::Adjust && s.render_percent == 0 && m.ItemRow(m.Focus()).value == "Native", "a choice by number: Native, left of 100, stores 0");
         for (int i = 0; i < 10; i++) m.Press(Button::Left, Source::Key, 0);
         Check(s.render_percent == 50 && !m.ItemRow(m.Focus()).can_prev && Cue(m.Press(Button::Left, Source::Key, 0)) == MenuCue::Edge, "a choice: the first is the end on the left");
         for (int i = 0; i < 10; i++) m.Press(Button::Right, Source::Key, 0);

@@ -472,7 +472,12 @@ void Fail(int code, const std::wstring& message) {
 
 void* Window() { return g_window; }
 void* MetalLayer() { return g_metal_layer; }
+void KeepScreenHeadroom() {
+    const char* env = std::getenv("XBE_SCREEN_HEADROOM");  // 0 leaves the layer alone, to compare
+    host::LayerKeepHeadroom(g_metal_layer, env && *env ? std::atof(env) : 1.2);
+}
 std::atomic<uint32_t> g_pixel_height{0};
+std::atomic<uint32_t> g_pixel_width{0};
 std::atomic<uint64_t> g_full_screen_size{0};
 
 // g_full_screen_size from the window as it is now; window thread
@@ -812,6 +817,7 @@ void Event(const SDL_Event& e, bool& redraw) {
             app::NoteFullScreen();
             break;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            app::g_pixel_width = uint32_t(e.window.data1);
             app::g_pixel_height = uint32_t(e.window.data2);
             app::NoteFullScreen();
             redraw = true;
@@ -1119,6 +1125,7 @@ int main() {
     if (!handover) SDL_RaiseWindow(g_window);
     int pixel_w = 0, pixel_h = 0;
     SDL_GetWindowSizeInPixels(g_window, &pixel_w, &pixel_h);
+    g_pixel_width = uint32_t(pixel_w);
     g_pixel_height = uint32_t(pixel_h);
     NoteFullScreen();
     LOGR("window: %dx%d, %dx%d pixels", int(out.width), int(out.height), pixel_w, pixel_h);
