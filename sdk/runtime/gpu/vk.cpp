@@ -3826,6 +3826,12 @@ bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
     return true;
 }
 
+// how many drawn pixels cover a shown one across the larger axis: over 1, the frame is averaged down by the pass (DrawPicture);
+// up to 1 it is shown as it is. The tolerance is D3D12's: a ratio a hair over 1 is not a shrink.
+static float ShrinkRatio(uint32_t drawn_w, uint32_t drawn_h, int32_t shown_w, int32_t shown_h) {
+    return std::max(float(drawn_w) / float(std::max(shown_w, 1)), float(drawn_h) / float(std::max(shown_h, 1)));
+}
+
 // the kBlitHlsl constants: uvrect, opts (gamma, alpha, taps, multiply), sharp (strength, texel), hdr, look, look2, shade, light
 static void BlitConstants(float* c, bool gamma, uint32_t taps, float sharpen, float texel_x, float texel_y, bool look) {
     uint32_t li = std::min<uint32_t>(g_colour_look, std::size(kLooks) - 1);
@@ -3854,7 +3860,7 @@ bool VkBackend::DrawPicture(VkCommandBuffer cb, Target& front, uint32_t index, c
     uint32_t src_w = front.w, src_h = front.h;
     // drawn larger than shown (render_percent over 100): averaged down first, every pixel shown the mean of the drawn pixels
     // it covers, so fine detail doesn't pulse as the picture moves; sharpening and SMAA then work on the shown pixels
-    float k = std::max(float(front.w) / float(area.w), float(front.h) / float(area.h));
+    float k = ShrinkRatio(front.w, front.h, area.w, area.h);
     if (k > 1.01f) {
         VkPipeline down = PassPipeline(kBlitHlsl, 0, "psmain", kColorFormat);
         if (down && PassImage(shown_, kColorFormat, uint32_t(area.w), uint32_t(area.h))) {
@@ -3911,7 +3917,11 @@ void VkBackend::BlitToScreen(VkCommandBuffer cb, Target* front, uint32_t index) 
         const float sharpen = g_sharpen_off || g_movie ? 0.0f : std::min(app::Get().sharpening, 100u) / 100.0f;
         const bool smaa = app::Get().smaa && !g_movie;
         const bool look = g_colour_look && app::Get().look_strength;
-        if ((gamma_ || sharpen > 0 || smaa || look) &&
+        // drawn larger than shown (render_percent over 100): through the pass, which averages every n x n drawn pixels into a shown
+        // one. The plain blit below takes one bilinear tap a shown pixel, which averages 2x2 at exactly twice the size but skips
+        // drawn pixels above it, so edges came out more jagged at 250% and 300% than at 200%. D3D12 always goes through its pass.
+        const bool shrink = ShrinkRatio(front->w, front->h, w, h) > 1.01f;
+        if ((shrink || gamma_ || sharpen > 0 || smaa || look) &&
             DrawPicture(cb, *front, index, {image_views_[index], extent_, x0, y0, w, h}, sharpen, smaa))
             return;
         ToLayout(front->image, false, front->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
