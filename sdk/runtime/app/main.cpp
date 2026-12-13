@@ -39,8 +39,13 @@ namespace app {
 namespace {
 
 HWND g_hwnd = nullptr;
-constexpr UINT kApplyDisplay = WM_APP + 1, kOpenWindow = WM_APP + 2;
+constexpr UINT kApplyDisplay = WM_APP + 1, kOpenWindow = WM_APP + 2, kCheckMode = WM_APP + 3;
 bool g_mode_changed = false;
+DWORD g_mode_w = 0, g_mode_h = 0, g_mode_hz = 0;  // the mode g_mode_changed set (hz 0: the screen's choice)
+// until when a display change is checked against that mode: a relaunch's previous process, ending, takes the screen back to the
+// desktop's mode (Windows undoes a CDS_FULLSCREEN change when the process that made it ends, and this process's own change to the
+// mode already showing changed nothing). GetTickCount64 ms, 0 for never.
+std::atomic<uint64_t> g_check_mode_until{0};
 bool g_apply_posted = false;  // a display apply is waiting in the queue or running
 
 std::filesystem::path LogDir() { return LogFolder(); }
@@ -136,6 +141,9 @@ void ApplyNow() {
             r = ChangeDisplaySettingsExW(mi.szDevice, &dm, nullptr, CDS_FULLSCREEN, nullptr);
         }
         g_mode_changed = r == DISP_CHANGE_SUCCESSFUL;
+        g_mode_w = fw;
+        g_mode_h = fh;
+        g_mode_hz = dm.dmFields & DM_DISPLAYFREQUENCY ? hz : 0;
         LOGR("display: %ls %lux%lu at %lu Hz%s", mi.szDevice, fw, fh, hz, g_mode_changed ? "" : " failed, the desktop mode kept");
         GetMonitorInfoW(mon, &mi);
     }
@@ -153,6 +161,23 @@ void ApplyNow() {
         SetWindowLongPtrW(g_hwnd, GWL_STYLE, WS_POPUP | visible);
         SetWindowPos(g_hwnd, HWND_NOTOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
     }
+}
+
+// window thread only. Issue #14: after a level load the screen showed the desktop's 1920x1080 while the game went on drawing 3840x2160
+// for it. When the screen no longer shows the mode this process set, it is set again.
+void CheckMode() {
+    if (!g_mode_changed || Get().display_mode != DisplayMode::Fullscreen || IsIconic(g_hwnd)) return;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoW(static_cast<HMONITOR>(ScreenMonitor()), &mi);
+    DEVMODEW cur{};
+    cur.dmSize = sizeof(cur);
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &cur)) return;
+    if (cur.dmPelsWidth == g_mode_w && cur.dmPelsHeight == g_mode_h && (!g_mode_hz || cur.dmDisplayFrequency == g_mode_hz)) return;
+    LOGR("display: %ls went back to %lux%lu at %lu Hz (the previous process ended); %lux%lu again", mi.szDevice, cur.dmPelsWidth,
+         cur.dmPelsHeight, cur.dmDisplayFrequency, g_mode_w, g_mode_h);
+    g_mode_changed = false;  // nothing of this process's to undo: ApplyNow makes the change afresh, owned by this process
+    ApplyNow();
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -220,6 +245,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 PostMessageW(hwnd, kApplyDisplay, 0, 0);
             }
             break;
+        case WM_DISPLAYCHANGE:
+            // the screen's mode changed: in the seconds after the previous process ended, it may be that process's exit (CheckMode)
+            if (GetTickCount64() < g_check_mode_until.load()) PostMessageW(hwnd, kCheckMode, 0, 0);
+            break;
+        case kCheckMode:
+            CheckMode();
+            return 0;
         case kApplyDisplay:
             if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
             ApplyNow();
@@ -363,6 +395,12 @@ std::recursive_mutex& UiLock() {
 }
 
 void ApplyDisplay() { PostMessageW(g_hwnd, kApplyDisplay, 0, 0); }
+void PreviousProcessEnded() {
+    // the mode is checked now and at each display change for the next 10 s: Windows may take the mode back a moment after the
+    // process is gone
+    g_check_mode_until = GetTickCount64() + 10000;
+    if (g_hwnd) PostMessageW(g_hwnd, kCheckMode, 0, 0);
+}
 void OpenGameWindow(bool apply) { SendMessageW(g_hwnd, kOpenWindow, apply, 0); }
 
 void Pace() {

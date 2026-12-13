@@ -327,6 +327,7 @@ void OpenGameWindow(bool apply = true);  // any thread but the window thread's; 
 bool StartHandover();   // window thread, at launch; true: the game window starts hidden
 bool HandingOver();
 void FinishHandover();  // any thread but the window thread's: opens the game window, lets the old instance go
+void PreviousProcessEnded();  // Windows, any thread: the previous instance has ended; the window thread checks the screen's mode
 // a Mac's side of the old instance (kernel::Relaunch): the window's place and size go in the environment for the next one
 // before it starts, and once it has, it may come forward. Any thread but the window thread's.
 void HandoverStarting();

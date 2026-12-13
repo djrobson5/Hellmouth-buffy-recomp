@@ -42,7 +42,10 @@ void WatchPrevious() {
             LOGR("handover: the previous process (%lu) is still running 30 s on", pid);
             waited = WaitForSingleObject(process, INFINITE);
         }
-        if (waited == WAIT_OBJECT_0) LOGR("handover: the previous process (%lu) has ended", pid);
+        if (waited == WAIT_OBJECT_0) {
+            LOGR("handover: the previous process (%lu) has ended", pid);
+            PreviousProcessEnded();
+        }
         else LOGR("handover: the previous process (%lu) cannot be watched (%lu)", pid, GetLastError());
         CloseHandle(process);
     }).detach();
