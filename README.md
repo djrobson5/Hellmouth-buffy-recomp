@@ -495,6 +495,13 @@ except where it says otherwise.
   the sound is plainly quieter, and above it louder (for quiet speakers or headphones) through a soft limiter that leaves sound up to 80% of the
   loudest the output can play as it is and bends the rest, so a boost does not crackle. It covers everything you hear, the menu's sounds too, and
   changes while you play. The log's `audio: volume` line says the volume when it is not 100, and each time it changes.
+- `[audio] enemies_volume`, `grunts_volume`, `footsteps_volume`, `water_volume`, `animals_volume` and `ambience_volume` (0 to 100, in steps of 10, 100 by
+  default) are the menu's (F10, Game page, right under Volume) "Enemies", "Buffy's grunts", "Footsteps & cloth", "Water", "Animals" and "Ambience". Each
+  turns down one kind of sound and leaves the rest as it is: weapons and hits, the interface, the story's spoken lines and the music are never touched
+  (Ambience is the room tones, wind and weather, fires, crowds and doors). 100 is the game as it plays, bit for bit; 0 silences that kind. They are
+  on top of the game's own Effects, Voice and Music volumes and of Volume above (Buffy's grunts, which the game plays as voice, follow the game's
+  Voice volume and this one both), and change while you play. They are in the menu and the settings file only: the launcher does not list them. The
+  log's `sound groups` lines (a debug build) say how many sounds of each kind a level has started.
 - `[audio] menu_sounds` (on by default), or the menu's "Menu sounds" (F10, on the Game page), gives the F10 menu small sounds of its own as you move
   around it, change a setting, open and close it. The program makes them itself (there are no sound files), at one quiet level, and plays them over the
   game's sound, so the closing sound is heard as the game goes on. `false` keeps the menu silent.

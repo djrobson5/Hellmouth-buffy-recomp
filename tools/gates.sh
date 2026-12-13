@@ -16,7 +16,8 @@
 # the shaders compiled to SPIR-V and validated (needs glslang and spirv-tools from Homebrew), the menu's key rules, model and look, the settings list, the
 # vertex program split and VertexProgramHlsl's stored output, the XBE's dashboard icon and the render state headers; for each XDK where that matters; see
 # sdk/tools/gates_sdk.sh for what it needs, toml++ and Dear ImGui among it) and tools/check_hud_place.sh (the rule that puts a piece of the HUD at the left
-# or right edge of a wide frame or leaves it centred, and the HUD item's viewport).
+# or right edge of a wide frame or leaves it centred, and the HUD item's viewport) and tools/check_sound_groups.sh (the rules that sort the game's sounds into the
+# player's sound sliders, over made up names).
 # Windows: the exe and the game code DLL, the tools, check_game_code_dll.sh, check_config_tool.sh, package_windows.sh (with the
 # recomplauncher.json check and both audits), sim_first_start.sh.
 # Mac: tools/mac/keeper_check.sh (the keeper that a start by RecompLauncher runs under, without the game), the static build (build/app) and
@@ -79,6 +80,7 @@ counted "recomp achievements" "$LOGS/check-recomp-achievements.log" 'python3 -I 
 # Greenlight's own checks: all of them run, each prints its line, and a failure stops here
 bash sdk/tools/gates_sdk.sh --logs "$LOGS/sdk" || { echo "FAIL SDK checks (logs in $LOGS/sdk)" >&2; exit 1; }
 counted "hud place" "$LOGS/check-hud-place.log" 'bash tools/check_hud_place.sh'
+counted "sound groups" "$LOGS/check-sound-groups.log" 'bash tools/check_sound_groups.sh'
 
 if [ "$WIN" = 1 ]; then
     run "win build" "$LOGS/win-build.log" \

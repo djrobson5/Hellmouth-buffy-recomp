@@ -2,6 +2,7 @@
 
 #include "game/extras.h"
 #include "game/rewind.h"
+#include "game/sound_groups.h"
 
 void WidescreenInit();  // game/widescreen.cpp
 
@@ -10,6 +11,17 @@ void GameInit() {
     WidescreenInit();
     extras::Init();
     snapback::Init();  // after the settings are read: whether the rewind bookkeeping runs at all
+    sound_groups::Init();  // the sound sliders' gains go to the mixer
+}
+
+// the game's own settings: the checkpoints, and the six sound sliders (listed after Volume in the menu and the settings file, not in a launcher)
+std::vector<app::Option> GameOptions() {
+    std::vector<app::Option> o = {{"gameplay", "mid_level_checkpoints", cfg::Type::Bool, "Mid-level checkpoints",
+                                   "When Buffy dies and you choose Resurrect, the game goes back to a point saved in memory about a minute earlier, "
+                                   "instead of the start of the level. Read at the start of each level; saved games are not affected.",
+                                   &snapback::g_checkpoints}};
+    for (app::Option& d : sound_groups::Options()) o.push_back(std::move(d));
+    return o;
 }
 }  // namespace
 
@@ -25,10 +37,7 @@ const app::GameInfo app::kGame = {
     .missing = L"The game files couldn't be found. Give the game's disc image (.iso), or a folder with Default.xbe and its files.",
     .title_id = 0x45410012,
     .images = {{"default.xbe", "Buffy"}},  // lower case: the launch path is compared in lower case
-    .options = {{"gameplay", "mid_level_checkpoints", cfg::Type::Bool, "Mid-level checkpoints",
-                 "When Buffy dies and you choose Resurrect, the game goes back to a point saved in memory about a minute earlier, "
-                 "instead of the start of the level. Read at the start of each level; saved games are not affected.",
-                 &snapback::g_checkpoints}},
+    .options = GameOptions(),
     // what the host's settings need of the game (GameInfo::features): src/game/widescreen.cpp, the pieces marked with d3d::SetScreenHud,
     // the end of the 3D scene marked, d3d::ShadowFade, src/game/shadows.cpp and keyboard.cpp's mouse aim (the left trigger held). Not
     // system_link: the game doesn't use XNet. Mouse in the menus (in_menus) is not declared: the game has no hook for it.
@@ -40,6 +49,9 @@ const app::GameInfo app::kGame = {
     // 13107.2 + 18204.44 (1 / its scale, 0x618C74)
     .stick_deadzone = 13107.2f / 32768,
     .stick_full = (13107.2f + 18204.44f) / 32768,
+    // the sound sliders change while playing; the menu tells the mixer's groups at once
+    .live_settings = sound_groups::LiveSettings(),
+    .setting_changed = sound_groups::Changed,
     // what earns each is in game/achievements.cpp. The ids are permanent once released. Descriptions name places, not bosses:
     // the menu's page lists them all from the start.
     .achievements = {

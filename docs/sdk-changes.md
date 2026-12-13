@@ -471,3 +471,20 @@ What this port changed:
   A change moves the gain in a straight line over one block (no click) and logs `audio: volume N%` (also at the start, when it is not 100).
   `tools/describe-settings.json` and both `recomplauncher*.json.in` have the setting; `sdk/tools/checks/surround_check.cpp` (check: surround) and
   `settings_filter_check.cpp` check it.
+- **Sound sliders (issue #15, 2026-12-13).** Six `[audio]` settings (`enemies_volume`, `grunts_volume`, `footsteps_volume`, `water_volume`,
+  `animals_volume`, `ambience_volume`; 0 to 100, step 10, 100 by default; listed right after Volume in the menu's Game page and the settings file, live,
+  and not in `--describe-settings`, so in no launcher: `GameInfo::options` entries with `cfg::Desc::after = "audio.volume"`, `step = 10` and `menu_only`,
+  `src/game/sound_groups.cpp`). The gain sits in the SDK's mixer, not in the game's volume maths, which has no one place for it (a 3D sound's level goes
+  through ComputeDBVolume 0x66BB0, which remaps it and multiplies the game's sliders again, and SetVolume 0x69780 and the scripts' fades rewrite it
+  later): `xdk::SetVoiceGroup(buffer, group)` and `xdk::SetSoundGroupGain(group, gain)` (`sdk/runtime/xdk/sound_groups.h`), a per voice group number
+  and a table of group gains (`audio::SoundGroups`, `sdk/runtime/audio/sound_groups.h`, no platform code) that `dsound.cpp`'s Render multiplies each
+  voice's samples by, before the output and the reverb send. A gain moves in a straight line over the 10 ms block that sees it, and a group that is 1
+  at both ends of a block is not multiplied at all, so with every slider at 100 the mix is bit for bit what it was (check: surround). Rewind copies
+  the voice with its group; the gains are the player's settings and stay. The game's hook is after CSoundBufferDS::CreateSoundBuffer (0x667D0): it reads
+  the sample's name (CSample + 0x10) and sorts it by `src/game/sound_group_rules.h`, every time and group 0 too (the guest's buffers are pooled). The
+  rules (the sound's folder, else a word or prefix in its file name, else a short list of the loose files in chars\common; dialogue from 850 up in
+  gen_dialogue.rpe is Buffy's grunts for `bfy` and the others' efforts for every other speaker, who are in Enemies) were worked out from the disc's 3228
+  sound names and 10 levels' plays; `tools/check_sound_groups.sh` checks them on made up names and, given the survey's list, on all 3228. Weapons and
+  hits, the interface, story dialogue and music are in no group. `DSOUND_STATS=1` logs each group's energy before and after its gain every 2 s.
+  The SDK got three things for it that any game can use: `cfg::Desc::step` (a slider's own step, drags snap to it), `after` (listed after another
+  setting) and `menu_only`.
