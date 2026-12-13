@@ -68,6 +68,10 @@ struct HudObject {
     const char* name = "";
     hudplace::Tracker tracker;
     int logged = -1;  // the mode last logged for it
+    int forced = -1;  // a hudplace::Mode it always takes, whatever it drew (-1: placed by what it drew)
+    hudplace::Mode Mode() const {
+        return forced >= 0 ? hudplace::Mode(forced) : tracker.Current(float(kGuestW), kConsoleAspect / app::WideAspect());
+    }
 };
 std::array<HudObject, 24> g_objects;
 size_t g_object_count = 0;
@@ -103,11 +107,14 @@ HudObject* FindObject(uint32_t self, const char* name) {
 struct HudScope {
     HudObject* object = nullptr;
     bool outer = false;
-    explicit HudScope(uint32_t self, const char* name) {
+    // forced: the edge a piece always goes to. For text anchored to a corner by the game whose width changes (an item's name, a
+    // right-justified caption): measured, a long line reaches past the middle and would stay there.
+    explicit HudScope(uint32_t self, const char* name, int forced = -1) {
         outer = t_hud_depth++ == 0;
         if (!outer || !g_in_level || !app::Get().hud_edges || !app::Widescreen() || MoviePlaying()) return;
         object = FindObject(self, name);
-        t_hud_mode = object->tracker.Current(float(kGuestW), kConsoleAspect / app::WideAspect());
+        object->forced = forced;
+        t_hud_mode = object->Mode();
         object->tracker.Begin();
         // the draws an earlier object pushed itself come out inside SetScreenHud: they are that object's, not this one's to measure
         d3d::SetScreenHud(uint32_t(t_hud_mode));
@@ -124,7 +131,7 @@ struct HudScope {
         t_hud_object = nullptr;
         t_hud_mode = hudplace::Mode::Centre;
         object->tracker.End(Now());
-        const hudplace::Mode now = object->tracker.Current(float(kGuestW), kConsoleAspect / app::WideAspect());
+        const hudplace::Mode now = object->Mode();
         if (!object->tracker.known.Empty() && int(now) != object->logged && g_logged_objects < 64) {
             g_logged_objects++;
             LOGR("widescreen: HUD %s at %08X drew x %.0f to %.0f of 640: %s%s", object->name, object->self, object->tracker.known.x0,
@@ -155,7 +162,8 @@ void PlaceScreenSpace(const gpu::State& s, float x0, float x1, float, float, flo
 }  // namespace
 
 // the PostRender of each class of the HUD's own objects (map symbols ?PostRender@<class>@@UAEXABUTGRenderParams@@@Z), thiscall: ecx is the
-// object. The pause screen, the dialogue and TIP windows, the letterbox, the fader and the inventory are not in this list.
+// object. The pause screen, the dialogue and TIP windows, the letterbox, the fader and the inventory are not in this list (the
+// inventory's item message and the level's caption are placed below).
 X86_EXTERN_FUNC(__imp__sub_00107F70);
 X86_FUNC(sub_00107F70) {  // IHUDManager
     HudScope scope(ctx.ecx, "IHUDManager");
@@ -190,6 +198,22 @@ X86_EXTERN_FUNC(__imp__sub_00236360);
 X86_FUNC(sub_00236360) {  // IWeaponStatDisplay
     HudScope scope(ctx.ecx, "IWeaponStatDisplay");
     __imp__sub_00236360(ctx, base);
+}
+
+// Two more pieces of the HUD, drawn by objects that are not the HUD's own and anchored to a corner by the game (issue #14), so each
+// goes to its edge whatever it drew. The item's message ("Stake" between two marks, 5 s after an item is picked up) is drawn by
+// IInventory::RenderGotMessage at x 78 to 108 + its width, above the weapon panel: to the left edge with it. IInventory::PostRender
+// itself is not hooked, as it also draws the whole-screen inventory. The level's opening caption (place and time, the level table's
+// introtext) is ILevelProperties::PostRender, right-justified at x 560 for introtextlocation 1 (top right), which every level uses.
+X86_EXTERN_FUNC(__imp__sub_002272C0);
+X86_FUNC(sub_002272C0) {  // IInventory::RenderGotMessage
+    HudScope scope(ctx.ecx, "IInventory::RenderGotMessage", int(hudplace::Mode::Left));
+    __imp__sub_002272C0(ctx, base);
+}
+X86_EXTERN_FUNC(__imp__sub_0010E4F0);
+X86_FUNC(sub_0010E4F0) {  // ILevelProperties
+    HudScope scope(ctx.ecx, "ILevelProperties", int(hudplace::Mode::Right));
+    __imp__sub_0010E4F0(ctx, base);
 }
 
 // TIF_Render_Implement::View_InternalSetup builds the projection and the culling planes from the half fields of view, so
