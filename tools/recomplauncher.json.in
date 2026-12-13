@@ -138,6 +138,12 @@
     },
 
     {
+      "id": "volume", "label": "Volume", "group": "Audio",
+      "help": "The whole game's sound. Over 100% raises quiet sound for quiet speakers or headphones; a limiter keeps the loudest moments from crackling.",
+      "slider": { "key": "audio/volume", "min": 0, "max": 200, "step": 10, "format": "%d" },
+      "defaults": { "audio/volume": "100" }
+    },
+    {
       "id": "speakers", "label": "Speakers", "group": "Audio",
       "help": "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels (a surround receiver or speakers; headphones with Windows Sonic or Dolby Atmos on count too), stereo otherwise. In 5.1 the sounds that come from a place in the game move between the front and back speakers; music stays in front.",
       "choices": [

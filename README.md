@@ -489,6 +489,10 @@ except where it says otherwise.
   headphones", also in its launcher) plays that 5.1 mix through Apple's spatial audio renderer for headphones and AirPods, so the sounds come
   from around you; auto never picks it, and Windows does not offer it (a settings file that says it there plays stereo). It changes while you
   play. The log's `audio: speakers` line says what is playing and why.
+- `[audio] volume` (0 to 200, 100 by default) is the whole game's sound, set in the menu (F10) or the launcher. 100 is the game as it plays; below it
+  the sound is plainly quieter, and above it louder (for quiet speakers or headphones) through a soft limiter that leaves sound up to 80% of the
+  loudest the output can play as it is and bends the rest, so a boost does not crackle. It covers everything you hear, the menu's sounds too, and
+  changes while you play. The log's `audio: volume` line says the volume when it is not 100, and each time it changes.
 - `[audio] menu_sounds` (on by default), or the menu's "Menu sounds" (F10, on the Game page), gives the F10 menu small sounds of its own as you move
   around it, change a setting, open and close it. The program makes them itself (there are no sound files), at one quiet level, and plays them over the
   game's sound, so the closing sound is heard as the game goes on. `false` keeps the menu silent.

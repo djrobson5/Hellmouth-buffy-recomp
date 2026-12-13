@@ -463,3 +463,11 @@ What this port changed:
   card takes (gpu/msaa.h, sdk/tools/checks/check_msaa.sh). The setting is now shown on the Mac.
 - **Wide taps on Vulkan (issue #14, 2026-12-12).** Vulkan sets kTexWide as Direct3D 12 does, so a pass shrinking an upscaled target averages
   each tap over console texels (check: pixel flags). The final picture is averaged down whenever it is drawn larger than shown.
+- **Master volume (issues #13 and #14, 2026-12-12).** `[audio] volume` (a whole percentage, 0 to 200, 100 by default; "Volume" on the Game page, live
+  on both platforms) is applied once, by `audio::VolumeStage` (`sdk/runtime/audio/volume.h`, no platform code), to each finished 10 ms block: in
+  `xaudio2.cpp` and `host/audio_sdl.cpp` after the game's mix, the speaker layout (and on a Mac the spatial mixer) and the menu's sounds, just before the
+  dump, the same gain on every channel. 100 leaves the block untouched, bit for bit; below it the gain is plain; above it `SoftLimit` keeps a sample up
+  to 0.8 as it is and bends the rest with 0.8 + 0.2 tanh((x - 0.8) / 0.2), the curve of the mixer's own soft clip, so the output never passes full scale.
+  A change moves the gain in a straight line over one block (no click) and logs `audio: volume N%` (also at the start, when it is not 100).
+  `tools/describe-settings.json` and both `recomplauncher*.json.in` have the setting; `sdk/tools/checks/surround_check.cpp` (check: surround) and
+  `settings_filter_check.cpp` check it.
