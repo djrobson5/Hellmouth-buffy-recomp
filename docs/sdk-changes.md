@@ -448,8 +448,18 @@ What this port changed:
 - **The Dock icon has Apple's shape (2026-12-10).** macOS shows a window icon as it is given, so the full-square picture sat in the Dock as a
   hard square. `SetAppIcon` (sdk/host/main.cpp) now scales the menu picture's part into a rounded square on Apple's grid (824 in 1024,
   corners of 185, as tools/make_icon.py) with transparent space around it, 512 px, a pixel of soft edge (`AppleIconShape`).
+  2026-12-12: on macOS 26 and later the Dock fits the picture into the grid itself, so the icon came out at about 0.8 of the other
+  icons' size; there the shape now fills the canvas (corners in proportion, 185 of 824), and earlier macOS keeps the grid
+  (`host::DockFitsIcon`, window_mac.mm).
 
 - **120 frames a second is a declared feature (Q382, 2026-12-10).** `display.high_frame_rate` is behind the feature `high_frame_rate`
   (settings_list.cpp `Needs`, and `KnownFeatures`): a game that doesn't list it doesn't show the setting, has it forced off, and its F6
   (sdk/host/main.cpp) and the `BUFFY_HIGH_FRAME_RATE` carry-over (host and harness) do nothing. A game not made ready for 120 only ran twice as
   fast (Chaos Bleeds' window test). Hellmouth lists it. sdk/tools/checks/settings_filter_check.cpp has it in its table.
+
+- **Anti-aliasing on Vulkan (issue #14, 2026-12-12).** The `anti_aliasing` setting (MSAA 2x/4x/8x) did nothing on Vulkan. Frame-size
+  targets now get a multisampled twin as in d3d12.cpp; the plain image is resolved from it when read (colour vkCmdResolveImage, depth and
+  stencil by sample zero through VK_KHR_depth_stencil_resolve), pipelines carry the count, and the count is the setting lowered to what the
+  card takes (gpu/msaa.h, sdk/tools/checks/check_msaa.sh). The setting is now shown on the Mac.
+- **Wide taps on Vulkan (issue #14, 2026-12-12).** Vulkan sets kTexWide as Direct3D 12 does, so a pass shrinking an upscaled target averages
+  each tap over console texels (check: pixel flags). The final picture is averaged down whenever it is drawn larger than shown.

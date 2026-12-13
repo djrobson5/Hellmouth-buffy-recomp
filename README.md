@@ -281,8 +281,8 @@ ships with the exe and is only read (the splash, subtitles, achievement pictures
 `--name value` or `--name=value`.
 
 **Renderer.** Vulkan is the default on Windows (`[graphics] renderer = 1`), as it is on the Mac: the renderer this port's features were
-built on. Direct3D 12 stays selectable, and is used when Vulkan cannot start. Vulkan lacks the anti-aliasing choices, HDR and the
-upscalers that Direct3D 12 has.
+built on. Direct3D 12 stays selectable, and is used when Vulkan cannot start. Vulkan lacks HDR and the upscalers that Direct3D 12
+has.
 
 **The first start.** The game's code is made on the player's PC from their own disc, so a release carries none of it. When
 `<data>\build\Buffy.dll` is missing, or its stamp is not the one the executable expects (an update of the program, or another copy
