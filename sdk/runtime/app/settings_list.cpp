@@ -106,12 +106,8 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "Smooths jagged edges (MSAA). Higher costs speed, most of all with a high render resolution.", nullptr,
          &s.msaa, nullptr, 0, 0, {"0", "2", "4", "8"}, nullptr, nullptr, {"Off", "2x", "4x", "8x"}},
         {"graphics", "smaa", Type::Bool, "SMAA",
-#ifdef _WIN32
          "Smooths jagged edges after the picture is drawn, including the outlines of leaves and grass that "
          "anti-aliasing misses. Works with anti-aliasing on or off; costs very little.",
-#else
-         "Smooths jagged edges after the picture is drawn. Costs very little.",
-#endif
          &s.smaa},
         {"graphics", "upscaler", Type::Choice, "Upscaler",
          "Draws the game smaller and rebuilds a sharp, smooth picture from several frames: faster, and it smooths jagged "
@@ -179,11 +175,11 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
         {"graphics", "renderer", Type::Choice, "Renderer",
 #ifdef _WIN32
          "Vulkan is the default: the renderer this game's own features were built on. Direct3D 12 has what Vulkan still lacks, "
-         "the anti-aliasing choices, HDR and the upscalers, so choose it for those. If Vulkan can't start, Direct3D 12 is used. "
+         "HDR and the upscalers, so choose it for those. If Vulkan can't start, Direct3D 12 is used. "
          "Takes effect at the next start.",
 #else
          "Direct3D 12 is the tested renderer. Vulkan is still being made: it draws the game but is untested and lacks "
-         "anti-aliasing, HDR and the upscalers. If it can't start, Direct3D 12 is used. Takes effect at the next start.",
+         "HDR and the upscalers. If it can't start, Direct3D 12 is used. Takes effect at the next start.",
 #endif
          nullptr, &s.renderer, nullptr, 0, 0, {"0", "1"}, nullptr, nullptr,
 #ifdef _WIN32
@@ -358,7 +354,7 @@ std::vector<cfg::Desc> SettingsList() {
 namespace {
 // the menu's settings, by platform (the renderer and host of each act on different ones); the game's own are GameInfo::live_settings
 const char* const kLiveMac[] = {
-    "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent",
+    "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent", "graphics.anti_aliasing",
     "graphics.smaa", "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening",
     "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
     "textures.replace", "textures.dump", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
