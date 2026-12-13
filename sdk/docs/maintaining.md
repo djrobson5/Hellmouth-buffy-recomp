@@ -78,7 +78,9 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   change them changes the checks; a game's own `GameInfo` is the game's to check: it stores its `--describe-settings` output and compares.
   A game's own option (`GameInfo::options`) may carry a slider `step`, be listed right `after` another setting (`audio.volume`), and be
   `menu_only` (in the menu and the settings file, left out of `--describe-settings`, so no launcher lists it): the menu model check has the
-  step, the settings filter check the order.
+  step, the settings filter check the order. The menu may also have a button row (`menu::Env::actions`: a label, help, the `after` setting it sits
+  under and a callback; no setting, so not in the settings file or `--describe-settings`): the menu model check runs one. The same check has the rule
+  for who shows an achievement's note (`app/achievement_notes.h`: Wayfarer's lock, RecompLauncher asking to hide it, a full screen game).
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
 Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers

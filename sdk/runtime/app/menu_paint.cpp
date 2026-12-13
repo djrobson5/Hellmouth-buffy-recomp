@@ -649,9 +649,11 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
                         value_left = right - tw;
                         break;
                     }
-                    case RowKind::Link: {
-                        const float tw = g.Width(g.Exo4(), 14, "OPEN \xE2\x80\xBA", 2);
-                        g.TextAt(g.Exo4(), 14, right - tw, cy, "OPEN \xE2\x80\xBA", kLink, 1, 2);
+                    case RowKind::Link:
+                    case RowKind::Action: {
+                        const char* word = r.kind == RowKind::Link ? "OPEN \xE2\x80\xBA" : "RUN \xE2\x80\xBA";
+                        const float tw = g.Width(g.Exo4(), 14, word, 2);
+                        g.TextAt(g.Exo4(), 14, right - tw, cy, word, kLink, 1, 2);
                         value_left = right - tw;
                         break;
                     }

@@ -128,15 +128,18 @@ void Menu::Refresh() {
         if (!IsLiveOn(env_.windows, d) || d.type == cfg::Type::String) continue;
         const int p = std::clamp(PageOf(d), 0, 2);
         const RowKind kind = d.type == cfg::Type::Bool ? RowKind::Bool : d.type == cfg::Type::Choice ? RowKind::Choice : RowKind::Slider;
-        items_[p].push_back({kind, i, 0});
+        items_[p].push_back({kind, i, 0, 0});
+        // a button row sits right under the setting it names
+        for (size_t a = 0; a < env_.actions.size(); a++)
+            if (env_.actions[a].after == std::string(d.section) + "." + d.key) items_[p].push_back({RowKind::Action, 0, 0, a});
         // the key list's door sits under the keyboard's own switches
         if (p == 1 && kb && !linked && std::strcmp(d.section, "keyboard") == 0 && std::strcmp(d.key, "player") == 0) {
-            items_[1].push_back({RowKind::Link, 0, 0});
+            items_[1].push_back({RowKind::Link, 0, 0, 0});
             linked = true;
         }
     }
-    if (kb && !linked) items_[1].push_back({RowKind::Link, 0, 0});
-    for (size_t i = 0; i < ach_.size(); i++) items_[3].push_back({RowKind::Achievement, 0, i});
+    if (kb && !linked) items_[1].push_back({RowKind::Link, 0, 0, 0});
+    for (size_t i = 0; i < ach_.size(); i++) items_[3].push_back({RowKind::Achievement, 0, i, 0});
     pages_.clear();
     for (int p = 0; p < 4; p++)
         if (!items_[p].empty()) pages_.push_back({p, kPageNames[p]});
@@ -188,6 +191,10 @@ Row Menu::ItemRow(int item) const {
         case RowKind::Link:
             r.label = "Keyboard keys";
             r.help = "Change which keys press each button. Opens the key list.";
+            return r;
+        case RowKind::Action:
+            r.label = env_.actions[it.act].label;
+            r.help = env_.actions[it.act].help;
             return r;
         case RowKind::Achievement: {
             const AchRow& a = ach_[it.ach];
@@ -316,7 +323,7 @@ Result Menu::MoveFocus(int to) {
 Result Menu::Change(int dir) {
     if (focus_ < 0 || focus_ >= ItemCount()) return R(audio::MenuCue::Edge);
     const Item it = items_[page_][size_t(focus_)];
-    if (it.kind == RowKind::Link || it.kind == RowKind::Achievement) return R(audio::MenuCue::Edge);
+    if (it.kind == RowKind::Link || it.kind == RowKind::Achievement || it.kind == RowKind::Action) return R(audio::MenuCue::Edge);
     const cfg::Desc d = list_[it.desc];  // a copy: Refresh replaces the list
     float level = 0;
     bool on = false;
@@ -361,7 +368,7 @@ Result Menu::SetFraction(int item, float f) {
     return R(audio::MenuCue::Adjust, float(nv - d.min) / float(std::max<int64_t>(1, d.max - d.min)));
 }
 
-Result Menu::Activate() {
+Result Menu::Activate(double now) {
     if (focus_ < 0 || focus_ >= ItemCount()) return {};
     const Item it = items_[page_][size_t(focus_)];
     switch (it.kind) {
@@ -371,6 +378,12 @@ Result Menu::Activate() {
             ClearNote();
             return R(audio::MenuCue::Select);
         case RowKind::Achievement: return R(audio::MenuCue::Select);
+        case RowKind::Action: {  // a button: it changes no setting, so nothing to save
+            const ActionRow& a = env_.actions[it.act];
+            const ActionResult res = a.run ? a.run() : ActionResult{};
+            if (!res.note.empty()) SetNote(res.note, res.bad, now);
+            return R(res.bad ? audio::MenuCue::Edge : audio::MenuCue::Select);
+        }
         case RowKind::Choice: {  // a choice goes round: the last is followed by the first
             const cfg::Desc d = list_[it.desc];
             const int cur = ChoiceIndex(d), offered = int(cfg::Offered(d));
@@ -409,7 +422,7 @@ Result Menu::ListPress(Button b, double now) {
         case Button::Down: return MoveFocus(focus_ + 1);
         case Button::Left: return Change(-1);
         case Button::Right: return Change(1);
-        case Button::Accept: return Activate();
+        case Button::Accept: return Activate(now);
         case Button::PagePrev: return GoPage(-1);
         case Button::PageNext: return GoPage(1);
         case Button::Back:
@@ -596,7 +609,6 @@ Result Menu::Press(Button b, Source s, double now) {
 }
 
 Result Menu::PickRow(int item, double now) {
-    (void)now;
     if (!open_ || keys_screen_ || dialog_ != Dialog::None || item < 0 || item >= ItemCount()) return {};
     source_ = Source::Mouse;
     if (item != focus_) {
@@ -604,7 +616,7 @@ Result Menu::PickRow(int item, double now) {
         ScrollTo(scroll_, item);
         return R(audio::MenuCue::Move);
     }
-    return items_[page_][size_t(item)].kind == RowKind::Slider ? Result{} : Activate();
+    return items_[page_][size_t(item)].kind == RowKind::Slider ? Result{} : Activate(now);
 }
 
 Result Menu::DragSlider(int item, float fraction, double now) {
@@ -754,6 +766,7 @@ Panel Menu::Info() const {
     }
     p.kicker = std::string(kPageNames[page_]) + "  \xC2\xB7  " + std::to_string(focus_ + 1) + " OF " + std::to_string(ItemCount());
     p.foot = r.kind == RowKind::Link ? A + "  OPENS THE KEY LIST"
+           : r.kind == RowKind::Action ? A + "  DOES IT NOW"
            : r.kind == RowKind::Bool ? "TAKES EFFECT AT ONCE"
                                      : "\xE2\x86\x90 \xE2\x86\x92  CHANGE   \xC2\xB7   TAKES EFFECT AT ONCE";
     return p;

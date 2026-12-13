@@ -3,7 +3,7 @@
 // when one is earned ([achievements] notify), and lists them on the in-game menu's Achievements page.
 //
 // A launcher watching the game (LauncherShowsNotes) shows the note instead. So does RecompLauncher when it has asked for it (Recomp
-// Achievements, below).
+// Achievements, below), except in a full screen game on the Mac, where its pop-up cannot show: then the game's own note stays (app/achievement_notes.h).
 //
 // Recomp Achievements: when RecompLauncher starts the game it sets RL_SESSION, and each game process connects (Connect) and sends it
 // every achievement the game earns as an event named by its id, once for each id in a process, even one earned before (so what was earned
@@ -47,6 +47,7 @@
 
 #include <imgui.h>
 
+#include "app/achievement_notes.h"
 #include "app/app.h"
 #include "core/log.h"
 
@@ -65,6 +66,7 @@ std::map<std::string, uint64_t> g_counters;
 struct Toast {
     std::string id, title, desc;
     double shown = -1;  // ImGui time it went up, -1 not yet
+    bool test = false;  // the menu's test note: shown whoever else shows notes, never carried to the next process
 };
 std::deque<Toast> g_toasts;
 
@@ -110,6 +112,19 @@ bool QuietNotes() {
     return false;
 #endif
 }
+
+// the window is full screen (Mac): RecompLauncher's note can't be seen over it
+bool FullScreenHere() {
+#ifdef _WIN32
+    return false;
+#else
+    return app::g_full_screen_size.load() != 0;
+#endif
+}
+
+// RecompLauncher shows the notes and the game's stay hidden: asked, and the game is not full screen. (The Wayfarer lock is not looked at here:
+// it is read once, when an achievement is earned, as a file lock costs more than a frame can spend.)
+bool QuietHidesNotes() { return QuietNotes() && !FullScreenHere(); }
 
 // lock held: the reasons the launcher doesn't have yet
 void SendCasual() {
@@ -253,9 +268,12 @@ void Unlock(const char* id) {
             std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", std::localtime(&t));
             g_unlocked[id] = when;
             Save();
-            const bool launcher = LauncherShowsNotes() || QuietNotes();
-            LOGR("achievements: earned \"%s\" (%s)%s", d->title, id, launcher ? ", shown by the launcher" : "");
-            if (app::Get().achievement_notes && !launcher) g_toasts.push_back({d->id, d->title, d->desc});
+            const NoteBy by = WhoShowsNote({LauncherShowsNotes(), QuietNotes(), FullScreenHere()});
+            const bool notify = app::Get().achievement_notes;
+            const char* why = NoteReason(by);
+            LOGR("achievements: earned \"%s\" (%s)%s%s%s", d->title, id, why ? ", " : "", why ? why : "",
+                 !notify && ShownByGame(by) ? ", no note: [achievements] notify is off" : "");
+            if (notify && ShownByGame(by)) g_toasts.push_back({d->id, d->title, d->desc});
         }
     }
 #ifdef XBE_RL_ACHIEVEMENTS
@@ -370,8 +388,9 @@ void Flush() {
     if (g_loaded && (!app::kGame.achievements.empty() || !g_counters.empty())) Save();
     std::string ids;
     // a launcher that shows the notes (and asked for ours to be hidden) has shown these, if only as ours were not up
-    if (!QuietNotes())
-        for (const Toast& t : g_toasts) ids += (ids.empty() ? "" : ",") + t.id;
+    if (!QuietHidesNotes())
+        for (const Toast& t : g_toasts)
+            if (!t.test) ids += (ids.empty() ? "" : ",") + t.id;
     SetCarriedNotes(ids.empty() ? nullptr : ids.c_str());
     std::string reasons;
     for (const std::string& r : g_casual) reasons += (reasons.empty() ? "" : ",") + r;
@@ -391,13 +410,35 @@ void* Icon(const std::string& id) {
     return app::g_ui_picture(folder / (id + ".png"));
 }
 
+// the in-game menu's "Show a test note": the same note as an earned achievement's, through the same drawing, with nothing earned, saved or sent.
+// It shows whoever else shows notes (it tests this drawing, and a hidden note is what it is there to find out about), and with [achievements] notify
+// off too, but then it returns false: real notes do not show with that off, and the menu says so. One at a time: pressing it again starts it over.
+// The picture is the first achievement's.
+bool TestNote() {
+    std::lock_guard lock(g_lock);
+    Load();
+    g_toasts.erase(std::remove_if(g_toasts.begin(), g_toasts.end(), [](const Toast& t) { return t.test; }), g_toasts.end());
+    Toast t;
+    t.id = app::kGame.achievements.empty() ? std::string() : app::kGame.achievements.front().id;
+    t.title = "Test note";
+    t.desc = "This is how an achievement note looks.";
+    t.test = true;
+    g_toasts.push_back(std::move(t));
+    const bool on = app::Get().achievement_notes;
+    LOGR("achievements: test note shown from the menu (notes are %s)", on ? "on" : "off");
+    return on;
+}
+
 // the renderer's ImGui frame (UiLock held): the newest note in the bottom right corner for six seconds
 void DrawNotes(float scale) {
     std::lock_guard lock(g_lock);
     if (g_toasts.empty()) return;
-    if (QuietNotes()) {  // RecompLauncher shows the note
-        g_toasts.clear();
-        return;
+    if (QuietHidesNotes()) {  // RecompLauncher shows the note (not over a full screen game: then the game's stays); the menu's test note stays
+        const size_t before = g_toasts.size();
+        g_toasts.erase(std::remove_if(g_toasts.begin(), g_toasts.end(), [](const Toast& t) { return !t.test; }), g_toasts.end());
+        if (g_toasts.size() != before)
+            LOGR("achievements: %zu note(s) not shown here: %s", before - g_toasts.size(), NoteReason(NoteBy::RecompLauncher));
+        if (g_toasts.empty()) return;
     }
     double now = ImGui::GetTime();
     Toast& t = g_toasts.front();
@@ -417,7 +458,7 @@ void DrawNotes(float scale) {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
     ImGui::SetWindowFontScale(scale);
-    if (void* icon = Icon(t.id)) {
+    if (void* icon = t.id.empty() ? nullptr : Icon(t.id)) {
         const float side = ImGui::GetFontSize() * 3.6f;
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::Dummy(ImVec2(side, side));

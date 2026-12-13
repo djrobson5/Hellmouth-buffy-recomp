@@ -37,6 +37,7 @@ uint64_t Add(const char* name, uint64_t n);   // adds and returns the new total
 void Flush();                                 // write what's not written yet (at exit and before a level restart)
 std::filesystem::path SavedFile();            // achievements.txt: where what is earned is kept
 void DrawNotes(float scale);                  // the renderer's ImGui frame: "Achievement earned" in the corner
+bool TestNote();                              // the in-game menu's test note: queues a note that unlocks and sends nothing, shown whoever else shows notes. False: [achievements] notify is off (real notes will not show)
 // the in-game menu's Achievements page: each of the game's achievements, in its order, with what is earned (when, as achievements.txt has it)
 struct Entry {
     std::string id, title, desc, when;

@@ -79,6 +79,7 @@ struct Rig {
         e.default_keys = [](uint32_t a) { return std::string(keys::kDefaults[a]); };
         e.keys_apply = [this](const keys::Map& m, const keys::Outcome&) { map = m; };
         e.setting_changed = [](const cfg::Desc&) {};
+        e.actions.push_back({"achievements.notify", "Show a test note", "Shows a note like the one an earned achievement gets, in the corner of the screen.", [] { return ActionResult{}; }});
         return e;
     }
 };

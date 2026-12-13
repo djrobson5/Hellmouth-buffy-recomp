@@ -5,6 +5,7 @@
 // there are, the keyboard keys screen (waiting for a key and its five seconds, binding, moving a key from another action, the refused hotkeys,
 // taking a key away, putting them all back), the two questions, the hints that follow the last input, the open and close transition, the
 // sound each event calls for, and the held direction's repeat. tools/checks/check_menu_model.sh builds and runs it.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "app/achievement_notes.h"
 #include "app/menu_model.h"
 
 namespace app {
@@ -70,6 +72,7 @@ struct Rig {
     std::vector<std::string> changed;     // the settings the menu said it changed
     std::vector<uint32_t> touched;        // the actions each key change touched
     std::vector<std::string> unlisted;    // (never filled: a place for a check to look)
+    std::vector<ActionRow> actions;       // button rows
 
     Rig() { Defaults(); }
     void Defaults() {
@@ -99,6 +102,7 @@ struct Rig {
             touched.push_back(o.touched);
         };
         e.setting_changed = [this](const cfg::Desc& d) { changed.push_back(Key(d)); };
+        e.actions = actions;
         return e;
     }
 };
@@ -867,6 +871,87 @@ int main() {
               "opening again a quarter of the way up carries on from there");
         Check(m.Close(20).closed && SameFloat(m.Transition(20.15), 0) && SameFloat(m.Transition(20.0), 1), "closing from fully open takes 150 ms");
         Check(m.IsOpen() == false && m.Press(Button::Down, Source::Key, 20.05).sound.cue == MenuCue::None, "a closing menu takes no buttons");
+    }
+
+    // ---- a button row: it runs its callback, changes no setting, and is in no list of settings ----
+    for (bool windows : {false, true}) {
+        const std::string p = windows ? "windows: " : "mac: ";
+        Rig rig;
+        rig.windows = windows;
+        int runs = 0;
+        bool refuse = false;
+        rig.actions.push_back({"achievements.notify", "Show a test note", "Shows a note.", [&] {
+                                   runs++;
+                                   return ActionResult{refuse ? "Notes are off." : "A note is showing.", refuse};
+                               }});
+        rig.actions.push_back({"nonesuch.key", "Never listed", "", [&] {
+                                   runs += 100;
+                                   return ActionResult{};
+                               }});  // its setting is not on the menu: no row
+        Menu m(rig.MakeEnv());
+        m.Open(0, Source::Key);
+        std::vector<std::string> want = Expected(windows, 2, true);
+        want.insert(std::find(want.begin(), want.end(), "achievements.notify") + 1, "<Show a test note>");
+        ToPage(m, 2, 0);
+        Check(Shown(m) == want, p + "the Game page has the button right under Achievement notes, and none for a setting that is not there");
+        for (int page : {0, 1}) {
+            ToPage(m, page, 0);
+            Check(Shown(m) == Expected(windows, page, true), p + "page " + std::to_string(page) + " has no button");
+        }
+        ToPage(m, 2, 0);
+        const int at = IndexOf(m, "achievements.notify") + 1;
+        FocusOn(m, at, 0);
+        const Row row = m.ItemRow(at);
+        Check(row.kind == RowKind::Action && row.label == "Show a test note" && row.help == "Shows a note." && row.desc == nullptr, p + "the row is an action with its own label and help");
+        Check(m.Info().foot.find("DOES IT NOW") != std::string::npos && m.Info().kicker == "GAME  \xC2\xB7  " + std::to_string(at + 1) + " OF " + std::to_string(m.ItemCount()), p + "the panel says what it does");
+        Result r = m.Press(Button::Right, Source::Key, 1);
+        Check(Cue(r) == MenuCue::Edge && runs == 0, p + "an arrow does not run it");
+        r = m.Press(Button::Accept, Source::Key, 1);
+        Check(Cue(r) == MenuCue::Select && runs == 1 && !r.save && m.Note(1) == "A note is showing." && !m.NoteBad() && !m.Dirty() && rig.changed.empty(),
+              p + "accept runs it once with the select sound, shows its line, and changes and saves nothing");
+        refuse = true;
+        r = m.Press(Button::Accept, Source::Key, 2);
+        Check(Cue(r) == MenuCue::Edge && runs == 2 && m.Note(2) == "Notes are off." && m.NoteBad() && !m.Dirty(), p + "a refusal has the edge sound and a bad note");
+        m.PickRow(at - 1, 3);
+        Check(runs == 2, p + "a click on another row only moves the focus");
+        m.PickRow(at, 3);
+        Check(runs == 2 && m.Focus() == at, p + "the first click on the row focuses it");
+        m.PickRow(at, 3);
+        Check(runs == 3, p + "a click on the focused row runs it");
+        m.Close(4);
+        Check(runs == 3 && rig.changed.empty(), p + "closing runs nothing and nothing was changed");
+    }
+    {
+        // a row's callback left null: nothing happens, with the select sound
+        Rig rig;
+        rig.actions.push_back({"achievements.notify", "Quiet", "", nullptr});
+        Menu m(rig.MakeEnv());
+        m.Open(0, Source::Key);
+        ToPage(m, 2, 0);
+        FocusOn(m, IndexOf(m, "achievements.notify") + 1, 0);
+        const Result r = m.Press(Button::Accept, Source::Key, 1);
+        Check(Cue(r) == MenuCue::Select && m.Note(1).empty(), "an action with no callback does nothing");
+    }
+
+    // ---- who shows an achievement's note (app/achievement_notes.h) ----
+    {
+        using namespace ach;
+        const char* names[] = {"here", "Wayfarer", "RecompLauncher", "here, full screen"};
+        int ok = 0;
+        for (int bits = 0; bits < 8; bits++) {
+            const NoteFacts f{bool(bits & 1), bool(bits & 2), bool(bits & 4)};
+            // Wayfarer's lock wins; else asked to hide: RecompLauncher's, or the game's own when full screen; else the game's
+            const NoteBy want = f.wayfarer_lock ? NoteBy::Wayfarer : f.quiet ? (f.full_screen ? NoteBy::HereFullScreen : NoteBy::RecompLauncher) : NoteBy::Here;
+            const NoteBy got = WhoShowsNote(f);
+            const bool shows = !f.wayfarer_lock && (!f.quiet || f.full_screen);
+            ok += got == want && ShownByGame(got) == shows;
+            if (got != want) std::printf("     lock %d quiet %d full screen %d: %s, wanted %s\n", f.wayfarer_lock, f.quiet, f.full_screen, names[int(got)], names[int(want)]);
+        }
+        Check(ok == 8, "a note: Wayfarer's lock wins; RecompLauncher asking to hide it hides it, unless the game is full screen; else the game shows it");
+        Check(NoteReason(NoteBy::Here) == nullptr && std::string(NoteReason(NoteBy::Wayfarer)) == "Wayfarer shows it (lock held)" &&
+                  std::string(NoteReason(NoteBy::RecompLauncher)) == "RecompLauncher asked to show it" &&
+                  std::string(NoteReason(NoteBy::HereFullScreen)) == "shown here: full screen, RecompLauncher's note can't show over it",
+              "the log's three reasons for a note that is not the plain one");
     }
 
     // ---- the held direction ----
