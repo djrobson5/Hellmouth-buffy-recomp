@@ -11,7 +11,8 @@
 # Checks: surround (the 5.1 pan gains and, on a Mac, Spatial headphones), vk reuse (the Vulkan renderer's reuse of the draw before), mips
 # (generated mip chains), ao shaders and shadow shaders (compiled to SPIR-V and validated), pixel flags (the pixel shader and key of a texture flag
 # such as kTexWide, compiled to SPIR-V and validated), key edit (the menu's key rules), menu model and menu
-# paint (the in-game menu's rules and look, over the made up game of tools/checks/fixture), settings filter (the game-aware settings list), split
+# paint (the in-game menu's rules and look, over the made up game of tools/checks/fixture), msaa (anti-aliasing's sample counts and its carry-over
+# pass, compiled to SPIR-V and validated), settings filter (the game-aware settings list), split
 # (a vertex program's per vertex and per pixel parts, and VertexProgramHlsl's output against its stored hash), xbe icon (the XBE's dashboard
 # icon), and tools/render_states.py --check (the render state headers against the XDK layouts). Those that compile gpu/state.h with no game
 # (mips, shadow shaders, pixel flags, vk reuse, split) run once for each XDK that has render state numbers (runtime/gpu/render_states_<build>.h: 4432
@@ -72,6 +73,7 @@ done
 C="$HERE"
 counted surround "$LOGS/check-surround.log" "bash '$C/check_surround.sh'"
 counted "ao shaders" "$LOGS/check-ao.log" "bash '$C/check_ao.sh'"
+counted msaa "$LOGS/check-msaa.log" "bash '$C/check_msaa.sh'"
 counted "key edit" "$LOGS/check-key-edit.log" "bash '$C/check_key_edit.sh'"
 counted "xbe icon" "$LOGS/check-xbe-icon.log" "bash '$C/check_xbe_icon.sh'"
 counted "menu model" "$LOGS/check-menu-model.log" "bash '$C/check_menu_model.sh'"
