@@ -488,3 +488,17 @@ What this port changed:
   hits, the interface, story dialogue and music are in no group. `DSOUND_STATS=1` logs each group's energy before and after its gain every 2 s.
   The SDK got three things for it that any game can use: `cfg::Desc::step` (a slider's own step, drags snap to it), `after` (listed after another
   setting) and `menu_only`.
+- **Achievement notes: who shows them, a test note, progress (2026-12-13).** Three changes to the SDK's achievements and menu.
+  (1) `app/achievement_notes.h`: one rule says who shows an earned achievement's note (Wayfarer's lock first, then RecompLauncher asking the game to
+  hide its own, which no longer applies when the Mac window is full screen: RecompLauncher's Big Picture mode makes the game a full screen Space
+  that its pop-up is never drawn over, and the player saw nothing). It is used when an achievement is earned, when notes are drawn and when
+  they are carried to the next process of a level restart; the earned line in the log gives the reason (`Wayfarer shows it (lock held)`,
+  `RecompLauncher asked to show it`, `shown here: full screen, RecompLauncher's note can't show over it`, or the note being off). A note may show
+  twice if RecompLauncher ever does draw over a full screen game. (2) `menu::Env::actions` (`ActionRow`, `RowKind::Action`): a button row on the
+  menu that runs a callback and is listed under a named setting; it is in no settings file, `--describe-settings` or launcher
+  (`tools/describe-settings.json` is unchanged). The overlay has one, "Show a test note" under Achievement notes, which calls `ach::TestNote()`:
+  the note is drawn through the normal path (the first achievement's picture, "Test note"), shown whoever else shows notes and with the setting off
+  too (then the menu says real notes will not show), unlocks nothing and writes nothing. (3) `ach::Def::counter` and `target`: the Achievements
+  page shows "82 / 100" on a row that has them until it is earned (capped at the target; `ach::Entry::count`, `menu::AchRow`, `Row::progress`).
+  `src/common/game_info.cpp` sets them for `kills_100`, `kills_250`, `kills_500` (counter `kills`), `kills_pole_20` and `kills_crossbow_5`, through
+  `Counted(...)` round the entry so that `tools/check_recomp_achievements.py` reads the entry as before.

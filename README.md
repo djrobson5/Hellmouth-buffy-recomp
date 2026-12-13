@@ -405,10 +405,14 @@ The original game has no achievements, so Hellmouth adds 28: one for each boss, 
 Hard, and a few jokes. They are part of the game and need nothing else installed.
 
 - **When you earn one,** a note appears in the bottom right corner for six seconds, with a picture cut from your own disc.
-  `[achievements] notify = false` in the settings file turns the note off.
+  `[achievements] notify = false` in the settings file turns the note off. The Game page of the in-game menu has a "Show a test note" button right
+  under that setting: it shows the same note with nothing earned, saved or sent, to check that it shows. When RecompLauncher shows its own
+  pop-up the game's note stays hidden, except on a Mac with the game full screen (RecompLauncher's Big Picture mode), where its pop-up can't be
+  seen over the game: there the game shows its own. The log says which it was (`achievements: earned ..., <why>`).
 - **The list** is on the Achievements page of the in-game menu: press F10 (fn+F10 on a Mac keyboard), then Q and E (or Page Up
   and Page Down), a controller's shoulder buttons, or click the page's name. Descriptions name places rather than bosses, so it's safe to
-  read, and it shows what each is worth and the time you earned it.
+  read, and it shows what each is worth and the time you earned it; for the kill achievements that count something (100, 250 and 500
+  enemies, 20 pole kills, 5 crossbow kills) it shows the count so far, such as "82 / 100", until you earn it.
 - **Your progress** is a plain text file, `~/Library/Application Support/Buffy/logs/achievements.txt` for the app, or
   `achievements.txt` beside the executable when it's run on its own.
 - **In RecompLauncher** the game supports Recomp Achievements: what you earn here is sent to the launcher too (`tools/recomp-achievements.json` is its list).

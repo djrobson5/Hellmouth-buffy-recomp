@@ -14,6 +14,14 @@ void GameInit() {
     sound_groups::Init();  // the sound sliders' gains go to the mixer
 }
 
+// an achievement counted by a running total (ach::Add, ach::Count; game/achievements.cpp): the in-game menu's Achievements page shows the total over the
+// target ("82 / 100") until it is earned. Written round the entry so that tools/check_recomp_achievements.py still reads the entry's own braces.
+ach::Def Counted(ach::Def def, const char* counter, uint32_t target) {
+    def.counter = counter;
+    def.target = target;
+    return def;
+}
+
 // the game's own settings: the checkpoints, and the six sound sliders (listed after Volume in the menu and the settings file, not in a launcher)
 std::vector<app::Option> GameOptions() {
     std::vector<app::Option> o = {{"gameplay", "mid_level_checkpoints", cfg::Type::Bool, "Mid-level checkpoints",
@@ -70,12 +78,12 @@ const app::GameInfo app::kGame = {
         {"game_finished", "She Saved the World. A Lot.", "Finish the game, played from its start.", 50},
         {"game_hard", "Five by Five", "Finish the game on Hard, played from its start.", 50},
         {"kills_1", "Into Every Generation", "Kill your first enemy.", 5},
-        {"kills_100", "Mr. Pointy", "Kill 100 enemies.", 10},
-        {"kills_250", "Bored Now", "Kill 250 enemies.", 10},
-        {"kills_500", "The Slayer", "Kill 500 enemies.", 25},
-        {"kills_pole_20", "Smashed", "Kill 20 enemies with pole weapons: shovels, bats, axes and the like.", 10},
+        Counted({"kills_100", "Mr. Pointy", "Kill 100 enemies.", 10}, "kills", 100),
+        Counted({"kills_250", "Bored Now", "Kill 250 enemies.", 10}, "kills", 250),
+        Counted({"kills_500", "The Slayer", "Kill 500 enemies.", 25}, "kills", 500),
+        Counted({"kills_pole_20", "Smashed", "Kill 20 enemies with pole weapons: shovels, bats, axes and the like.", 10}, "kills_pole", 20),
         {"kill_soaker", "Something Blue", "Kill an enemy with the Super Soaker.", 10},
-        {"kills_crossbow_5", "Choices", "Kill 5 enemies with the crossbow.", 5},
+        Counted({"kills_crossbow_5", "Choices", "Kill 5 enemies with the crossbow.", 5}, "kills_crossbow", 5),
         {"secret_1", "Research Party", "Find a secret.", 5},
         {"secret_level", "What's My Line?", "Find every secret in a level with at least 3.", 10},
         {"secret_30", "The Watcher's Diary", "Find 30 secrets.", 25},
