@@ -30,7 +30,7 @@ src_check() {  # name, grep -c pattern, minimum count
     n=$(grep -cE "$2" "$VK")
     if [ "$n" -ge "$3" ]; then echo "PASS  vk.cpp: $1 ($n)"; else echo "FAIL  vk.cpp: $1 (found $n, want at least $3)"; rc=1; fi
 }
-bare=$(grep -n "VK_SAMPLE_COUNT_1_BIT" "$VK" | grep -v "^\s*//" | grep -c "rasterizationSamples")
+bare=$(grep -n "rasterizationSamples" "$VK" | grep -vE "^[0-9]+:[[:space:]]*//" | grep -c "VK_SAMPLE_COUNT_1_BIT")
 if [ "$bare" -eq 0 ]; then echo "PASS  vk.cpp: no pipeline is built for a fixed single sample"; else echo "FAIL  vk.cpp: $bare pipeline(s) built with VK_SAMPLE_COUNT_1_BIT"; rc=1; fi
 src_check "PipeKey has the sample count" "^        uint32_t samples;" 1
 src_check "PipeKey is checked for padding" "static_assert\\(sizeof\\(PipeKey\\)" 1
@@ -40,4 +40,18 @@ src_check "the masked clear is by sample count" "clear_pipes_\\[4\\]\\[16\\]" 1
 src_check "the draw key is set from the target pair" "k\\.samples = UseMs\\(rt, ds\\)" 1
 src_check "the carry-over pass is made for the count" "msaa::kUpHlsl, 10, \"psmain\", kColorFormat, false, false, samples_" 1
 src_check "the depth resolve takes the first sample" "VK_RESOLVE_MODE_SAMPLE_ZERO_BIT" 2
+
+# the plain image is read after the twin is resolved into it: each reader calls ReadyRes in its own body (a function defined at column 0), and
+# each write made outside a draw into a twin ends with MsWritten's barrier (the layout stays, so ToLayout records nothing)
+calls() {  # function, what its body has to contain (an extended regex), what that means
+    if awk -v fn="VkBackend::$1\\\\(" -v pat="$2" '$0 ~ "^[A-Za-z].*" fn {f=1} f && $0 ~ pat {found=1} f && /^}/ {f=0} END {exit !found}' "$VK"; then
+        echo "PASS  vk.cpp: $1 $3"
+    else
+        echo "FAIL  vk.cpp: $1 does not $3"; rc=1
+    fi
+}
+for fn in BindTexture Copy Sync BlitToScreen SceneDone SoftShadowFade; do calls $fn 'ReadyRes[(]' "calls ReadyRes before it reads a target's plain image"; done
+for fn in MakeMs ReadyMs ClearMsStencil ReadyRes; do calls $fn 'MsWritten[(]' "orders its writes into a twin before the next rendering (MsWritten)"; done
+calls SceneDone 'ReadyMs[(]' "carries the colour target into its twin before the multiply pass"
+calls SoftShadowFade 'ClearMsStencil[(]' "clears the twin's stencil after the mask"
 exit $rc
