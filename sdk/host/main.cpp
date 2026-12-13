@@ -199,11 +199,14 @@ void CloseLogOnCrash() {
 // until the window is up). A build outside an app has nothing for macOS to take an icon from, and the Dock would show a bare executable's:
 // icon.png beside it, when there is one.
 // A Mac app icon is a rounded square on Apple's grid (a shape of 824 in a 1024 canvas, corners of 185: tools/make_icon.py), with
-// transparent space around it; macOS shows a window icon as it is given, so a full-square picture would sit in the Dock as a hard
-// square. The picture's part (whole texels x0..x1, y0..y1) is scaled bilinearly into that shape, the corners with a pixel of soft edge.
-std::vector<uint8_t> AppleIconShape(const gpu::pack::Image& image, int x0, int y0, int x1, int y1, int size) {
+// transparent space around it; a full-square picture would sit in the Dock as a hard square. Up to macOS 15 the Dock shows a window
+// icon as it is given, so the shape is drawn on the grid. macOS 26 and later fit the picture into the grid themselves (on the grid
+// already, it came out at 0.8 of the other icons' size), so there the shape fills the canvas, with corners in the same proportion. The
+// picture's part (whole texels x0..x1, y0..y1) is scaled bilinearly into that shape, the corners with a pixel of soft edge.
+std::vector<uint8_t> AppleIconShape(const gpu::pack::Image& image, int x0, int y0, int x1, int y1, int size, bool fill) {
     std::vector<uint8_t> out(size_t(size) * size_t(size) * 4, 0);
-    const float shape = float(size) * 824.0f / 1024.0f, corner = float(size) * 185.0f / 1024.0f, edge = (float(size) - shape) / 2;
+    const float shape = fill ? float(size) : float(size) * 824.0f / 1024.0f, corner = shape * 185.0f / 824.0f,
+                edge = (float(size) - shape) / 2;
     const int width = int(image.width);
     const uint8_t* src = image.levels[0].data();
     const float sw = float(x1 - x0), sh = float(y1 - y0);
@@ -250,7 +253,7 @@ void SetAppIcon(SDL_Window* window) {
     const int x0 = std::clamp(int(u0 * float(width) + 0.5f), 0, width - 1), x1 = std::clamp(int(u1 * float(width) + 0.5f), x0 + 1, width);
     const int y0 = std::clamp(int(v0 * float(height) + 0.5f), 0, height - 1), y1 = std::clamp(int(v1 * float(height) + 0.5f), y0 + 1, height);
     constexpr int kIconSize = 512;  // what the Dock draws at most on a Retina screen, at its largest magnification
-    std::vector<uint8_t> icon = AppleIconShape(image, x0, y0, x1, y1, kIconSize);
+    std::vector<uint8_t> icon = AppleIconShape(image, x0, y0, x1, y1, kIconSize, host::DockFitsIcon());
     if (SDL_Surface* surface = SDL_CreateSurfaceFrom(kIconSize, kIconSize, SDL_PIXELFORMAT_RGBA32, icon.data(), kIconSize * 4)) {
         SDL_SetWindowIcon(window, surface);
         SDL_DestroySurface(surface);

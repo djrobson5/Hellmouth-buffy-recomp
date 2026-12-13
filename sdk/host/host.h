@@ -27,6 +27,9 @@ void FpsOverlayUpdate(double fps);
 // asks macOS for the HDR headroom it already gives the desktop, so that it never ramps the screen's brightness while the game
 // plays (window_mac.mm). Any thread.
 void LayerKeepHeadroom(void* metal_layer, double headroom);
+// macOS 26 and later fit an app's icon picture into the icon grid themselves: a picture already on the grid comes out smaller than
+// the other icons in the Dock
+bool DockFitsIcon();
 
 // a level restart's window (window_mac.mm). Window thread.
 void WindowSeen(SDL_Window* window, bool seen);  // there and drawing either way; also opens without macOS's animation
