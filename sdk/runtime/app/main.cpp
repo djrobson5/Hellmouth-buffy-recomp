@@ -512,7 +512,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return app::kExitOk;
     }
     if (app::Args().describe) {
-        Print(cfg::Describe(app::SettingsList(), app::kGame.presets));
+        std::vector<cfg::Desc> list;  // what a launcher can offer: not the settings that are the menu's alone (cfg::Desc::menu_only)
+        for (const cfg::Desc& d : app::SettingsList())
+            if (!d.menu_only) list.push_back(d);
+        Print(cfg::Describe(list, app::kGame.presets));
         return app::kExitOk;
     }
     SetUnhandledExceptionFilter(app::WriteCrashDump);

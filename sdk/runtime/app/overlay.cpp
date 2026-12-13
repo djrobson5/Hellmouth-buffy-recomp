@@ -331,9 +331,10 @@ void* (*g_ui_picture)(const std::filesystem::path& png) = nullptr;
 
 #ifndef _WIN32
 // A launcher offers the menu's settings, those the menu can't change as they're read as the game starts, the game's own
-// options (GameInfo::options, on the game's page), and the keys the menu lists. The rest of the file does nothing on this host, and renderer's other choice is the CPU's picture.
+// options (GameInfo::options, on the game's page; not those marked menu_only), and the keys the menu lists. The rest of the file does nothing on this host, and renderer's other choice is the CPU's picture.
 std::string LauncherFields(const cfg::Desc& d) {
     const std::string k = std::string(d.section) + "." + d.key;
+    if (d.menu_only) return {};  // the menu and the settings file alone
     if (std::string(d.section) == "keyboard" && d.type == cfg::Type::String)
         return "\"page\": \"Keys\", \"advanced\": true";
     for (const auto& o : kGame.options)

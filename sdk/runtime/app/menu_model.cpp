@@ -49,6 +49,8 @@ int64_t SliderStep(int64_t min, int64_t max) {
     return range <= 50 ? 1 : range <= 100 ? 5 : range <= 200 ? 10 : 25;
 }
 
+int64_t SliderStep(const cfg::Desc& d) { return d.step > 0 ? d.step : SliderStep(d.min, d.max); }
+
 void ActionLabels(const char* out[keys::kCount]) {
     for (uint32_t i = 0; i < keys::kCount; i++) {
         out[i] = keys::kLabels[i];
@@ -329,7 +331,7 @@ Result Menu::Change(int dir) {
         SetChoice(d, nv);
         level = float(nv) / float(std::max(1, offered - 1));
     } else {
-        const int64_t cur = SliderValue(d), nv = std::clamp(cur + dir * SliderStep(d.min, d.max), d.min, d.max);
+        const int64_t cur = SliderValue(d), nv = std::clamp(cur + dir * SliderStep(d), d.min, d.max);
         if (nv == cur) return R(audio::MenuCue::Edge);
         if (d.type == cfg::Type::Float && d.real) *d.real = float(nv) / 100.0f;
         else if (d.value) *d.value = uint32_t(nv);
@@ -344,7 +346,10 @@ Result Menu::Change(int dir) {
 Result Menu::SetFraction(int item, float f) {
     if (item < 0 || item >= ItemCount() || items_[page_][size_t(item)].kind != RowKind::Slider) return {};
     const cfg::Desc d = list_[items_[page_][size_t(item)].desc];
-    const int64_t cur = SliderValue(d), nv = std::clamp<int64_t>(d.min + std::llround(double(std::clamp(f, 0.0f, 1.0f)) * double(d.max - d.min)), d.min, d.max);
+    // a slider with a step of its own (Desc::step) takes only the values on it, a drag too
+    const double reach = double(std::clamp(f, 0.0f, 1.0f)) * double(d.max - d.min);
+    const int64_t cur = SliderValue(d),
+                  nv = std::clamp<int64_t>(d.min + (d.step > 0 ? std::llround(reach / double(d.step)) * d.step : std::llround(reach)), d.min, d.max);
     focus_ = item;
     ScrollTo(scroll_, item);
     if (nv == cur) return {};

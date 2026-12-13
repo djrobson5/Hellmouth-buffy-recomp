@@ -34,6 +34,18 @@ const std::vector<std::string>& ScreenNames() {
 #if defined(VARIANT_BARE) || defined(VARIANT_FULL) || defined(VARIANT_RECOMP) || defined(VARIANT_BAD)
 namespace {
 [[maybe_unused]] bool InMenus() { return false; }
+#if defined(VARIANT_FULL)
+// two sliders of the game's own that ask to be listed right after the host's Volume, in the menu and the file only, in steps of 10
+uint32_t g_level[2] = {100, 100};
+bool g_extra = true;
+cfg::Desc Slider(const char* key, uint32_t& level) {
+    cfg::Desc d{"audio", key, cfg::Type::Int, "A game's slider", "Listed after Volume.", nullptr, &level, nullptr, 0, 100};
+    d.step = 10;
+    d.after = "audio.volume";
+    d.menu_only = true;
+    return d;
+}
+#endif
 }  // namespace
 // a game made for the check: only the strings the structure needs
 const app::GameInfo app::kGame = {
@@ -44,7 +56,7 @@ const app::GameInfo app::kGame = {
     .settings = "settings.toml",
     .version = "check 0",
 #if defined(VARIANT_FULL)
-    .options = {{"gameplay", "extra", cfg::Type::Bool, "Extra", "A game's own.", nullptr}},
+    .options = {{"gameplay", "extra", cfg::Type::Bool, "Extra", "A game's own.", &g_extra}, Slider("first", g_level[0]), Slider("second", g_level[1])},
 #endif
 #if defined(VARIANT_BAD)
     .presets = {{"wide", {{"graphics.widescreen", "true"}, {"display.vsync", "true"}, {"graphics.nothing", "1"}}}},
@@ -280,6 +292,26 @@ int main(int argc, char** argv) {
     Check(Has(shown, "discord.enabled") && Has(shown, "discord.app_id"), "full game: the Discord settings are shown with an application id");
     Check(Has(shown, "controls.a") && Has(shown, "controls.right_trigger"), "full game: [controls] is shown");
     Check(Has(shown, "gameplay.extra"), "full game: the game's own settings are shown");
+    {
+        // Desc::after: an option listed right after the host's Volume, two of them in the order the game gave, not with the game's other options
+        size_t volume = 0, first = 0, second = 0, extra = 0, textures = 0, speakers = 0;
+        for (size_t i = 0; i < shown.size(); i++) {
+            if (shown[i] == "audio.volume") volume = i;
+            if (shown[i] == "audio.first") first = i;
+            if (shown[i] == "audio.second") second = i;
+            if (shown[i] == "audio.speakers") speakers = i;
+            if (shown[i] == "gameplay.extra") extra = i;
+            if (shown[i] == "textures.replace") textures = i;
+        }
+        Check(volume && first == volume + 1 && second == volume + 2 && speakers == volume + 3, "full game: options that ask are listed right after Volume, in their order, before Speakers");
+        Check(extra && extra < textures && extra < volume, "full game: an option that does not ask is listed with the game's, before the textures");
+        bool carried = false, menu_only = false;
+        for (const cfg::Desc& d : list)
+            if (Key(d) == "audio.first") carried = d.step == 10 && d.min == 0 && d.max == 100, menu_only = d.menu_only;
+        Check(carried && menu_only, "full game: the step and menu_only of an option are kept in the list");
+        const std::string text = cfg::Text(list);
+        Check(text.find("first = 100") != std::string::npos && text.find("second = 100") != std::string::npos, "full game: a menu_only option is in the settings file, with its value");
+    }
     Check(Removed().empty(), "full game: nothing is left out");
     Check(Problems().empty(), "full game: no problems");
 

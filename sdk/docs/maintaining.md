@@ -76,6 +76,9 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   game, `tools/checks/fixture/game_info.cpp`. It is shaped like a real game's declaration (a setting of its own, the host's feature settings,
   the checked ones, achievements, a picture), and the checks' counts come from it. A change to the SDK's settings or menu that is meant to
   change them changes the checks; a game's own `GameInfo` is the game's to check: it stores its `--describe-settings` output and compares.
+  A game's own option (`GameInfo::options`) may carry a slider `step`, be listed right `after` another setting (`audio.volume`), and be
+  `menu_only` (in the menu and the settings file, left out of `--describe-settings`, so no launcher lists it): the menu model check has the
+  step, the settings filter check the order.
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
 Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers

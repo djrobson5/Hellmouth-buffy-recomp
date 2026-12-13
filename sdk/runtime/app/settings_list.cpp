@@ -2,6 +2,7 @@
 // platform code, so the list can be checked anywhere.
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <string>
 
 #include "app/app.h"
@@ -344,14 +345,31 @@ void ApplyGameSettings(Settings& s) {
         if (d.flag && (Hidden(d) || Unchecked(d))) *d.flag = false;
 }
 
+namespace {
+std::string Key(const cfg::Desc& d) { return std::string(d.section) + "." + d.key; }
+bool HasKey(const std::vector<cfg::Desc>& l, const char* key) {
+    return std::any_of(l.begin(), l.end(), [&](const cfg::Desc& d) { return Key(d) == key; });
+}
+}  // namespace
+
 // the host's settings the game supports, then the game's; the defaults are the values here before Load
 std::vector<cfg::Desc> SettingsList() {
     std::vector<cfg::Desc> l;
     for (cfg::Desc& d : HostSettings(Get()))
         if (!Hidden(d)) l.push_back(std::move(d));
-    // the game's own settings go with the graphics ones, before textures
+    // the game's own settings go with the graphics ones, before textures; one that asks (Desc::after) goes right after the setting it names
     auto at = std::find_if(l.begin(), l.end(), [](const cfg::Desc& d) { return std::string(d.section) == "textures"; });
-    l.insert(at, kGame.options.begin(), kGame.options.end());
+    std::vector<const cfg::Desc*> anchored;
+    for (const cfg::Desc& o : kGame.options) {
+        if (o.after && HasKey(l, o.after)) anchored.push_back(&o);
+        else at = l.insert(at, o) + 1;
+    }
+    std::map<std::string, size_t> placed;  // by anchor: how many options already sit after it, so that they keep their order
+    for (const cfg::Desc* o : anchored) {
+        auto anchor = std::find_if(l.begin(), l.end(), [&](const cfg::Desc& d) { return Key(d) == o->after; });
+        if (anchor == l.end()) l.push_back(*o);  // an anchor that is another option, listed later
+        else l.insert(anchor + std::ptrdiff_t(1 + placed[o->after]++), *o);
+    }
     return l;
 }
 

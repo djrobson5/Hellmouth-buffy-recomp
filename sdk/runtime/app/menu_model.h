@@ -252,9 +252,11 @@ private:
     double from_at_ = 0;
 };
 
-// A slider's step with the arrows. cfg::Desc has no step, so it follows the range (Float ranges are in hundredths): up to 50 wide 1, to 100
+// A slider's step with the arrows. Without cfg::Desc::step it follows the range (Float ranges are in hundredths): up to 50 wide 1, to 100
 // 5, to 200 10, wider 25.
 int64_t SliderStep(int64_t min, int64_t max);
+// the step of this setting's slider: its own (cfg::Desc::step) or the range's
+int64_t SliderStep(const cfg::Desc& d);
 
 // the actions' names as the menu shows them: the game's own for the buttons it names
 void ActionLabels(const char* out[keys::kCount]);

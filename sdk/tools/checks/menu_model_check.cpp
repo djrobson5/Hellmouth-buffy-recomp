@@ -424,7 +424,7 @@ int main() {
             app::Settings plain;
             for (const cfg::Desc& d : app::SettingsList()) {
                 if (!app::IsLiveOn(windows, d) || (d.type != cfg::Type::Int && d.type != cfg::Type::Float)) continue;
-                const int64_t presses = (d.max - d.min) / SliderStep(d.min, d.max);
+                const int64_t presses = (d.max - d.min) / SliderStep(d);
                 if (presses > 60 || presses < 2) {
                     few = false;
                     worst += " " + Key(d) + "=" + std::to_string(presses);
@@ -433,6 +433,30 @@ int main() {
             (void)plain;
         }
         Check(few, "every live slider takes between 2 and 60 presses from end to end" + (worst.empty() ? std::string() : " (not:" + worst + ")"));
+    }
+    {
+        // a slider with a step of its own (cfg::Desc::step): the arrows move by it and a drag lands on it
+        Rig rig;
+        uint32_t level = 40;
+        cfg::Desc d{"graphics", "sharpening", cfg::Type::Int, "Stepped slider", "0 to 100 by 10.", nullptr, &level, nullptr, 0, 100};
+        d.step = 10;
+        rig.made_up = {d};
+        Menu m(rig.MakeEnv());
+        m.Open(0, Source::Key);
+        Check(SliderStep(d) == 10 && SliderStep(0, 100) == 5, "a slider's own step is used, and the range's rule is left as it was for the others");
+        m.Press(Button::Right, Source::Key, 0);
+        Check(level == 50, "a stepped slider: right moves by its step (40 to 50)");
+        m.Press(Button::Left, Source::Key, 0);
+        m.Press(Button::Left, Source::Key, 0);
+        Check(level == 30, "a stepped slider: left moves by its step (30)");
+        m.DragSlider(0, 0.46f, 0);
+        Check(level == 50, "a stepped slider dragged to 46% lands on 50");
+        m.DragSlider(0, 0.44f, 0);
+        Check(level == 40, "a stepped slider dragged to 44% lands on 40");
+        m.DragSlider(0, 1.0f, 0);
+        Check(level == 100 && Cue(m.Press(Button::Right, Source::Key, 0)) == MenuCue::Edge, "a stepped slider reaches its end by a drag, and right of the end is refused");
+        m.DragSlider(0, 0.0f, 0);
+        Check(level == 0 && Cue(m.Press(Button::Left, Source::Key, 0)) == MenuCue::Edge, "a stepped slider reaches 0 by a drag, and left of 0 is refused");
     }
 
     // ---- the menu sounds setting ----
