@@ -1,4 +1,4 @@
-// The 5.1 pan gains and the choice of the speaker mode (runtime/audio/surround.h), the master volume (volume.h) and the dump's WAV writer (wav_dump.h) run on this Mac over directions as a 3D voice has
+// The 5.1 pan gains and the choice of the speaker mode (runtime/audio/surround.h), the master volume (volume.h), the sound groups' gains (sound_groups.h) and the dump's WAV writer (wav_dump.h) run on this Mac over directions as a 3D voice has
 // them in the listener's own axes (right, up, ahead) and over the setting and the device's channel counts, with no game and no device. Prints a PASS or FAIL line for each case; exits 1 if any is wrong.
 // tools/checks/check_surround.sh builds and runs it.
 #include <cmath>
@@ -8,6 +8,7 @@
 #include <cstring>
 #include <vector>
 
+#include "audio/sound_groups.h"
 #include "audio/surround.h"
 #include "audio/volume.h"
 #include "audio/wav_dump.h"
@@ -331,6 +332,55 @@ int main(int argc, char** argv) {
             z.Apply(f2.data(), 4, 2);
             Check(f2[0] == 0.0f && f2[7] == 0.0f, "an empty block still takes the change; the next one is at the new volume");
         }
+    }
+    // the sound groups (sound_groups.h): the gains a title's sliders set for its groups of sounds
+    {
+        using audio::SoundGroups;
+        constexpr uint32_t kBlock = 480;
+        SoundGroups groups;
+        // nothing set: every group is 1 throughout every block, so the mixer touches no sample (the mix is bit for bit what it was)
+        bool all_one = true;
+        for (int blocks = 0; blocks < 3; blocks++) {
+            const SoundGroups::Block b = groups.Begin();
+            for (uint32_t g = 0; g < audio::kMaxSoundGroups; g++) all_one = all_one && !b.Scaled(g) && b.At(g, 0, kBlock) == 1.0f && b.At(g, kBlock - 1, kBlock) == 1.0f;
+        }
+        Check(all_one, "sound groups: none set, every group is 1 and no sample is scaled");
+        groups.Set(3, 1.0f);
+        groups.Set(4, 1.0f);
+        Check(!groups.Begin().Scaled(3), "sound groups: set to 1, a group is still left alone");
+        // group 0 and a number that is no group cannot be changed
+        groups.Set(0, 0.0f);
+        groups.Set(audio::kMaxSoundGroups, 0.0f);
+        groups.Set(1000, 0.0f);
+        const SoundGroups::Block still = groups.Begin();
+        bool fixed = true;
+        for (uint32_t g = 0; g < audio::kMaxSoundGroups; g++) fixed = fixed && !still.Scaled(g);
+        Check(fixed && groups.Asked(0) == 1.0f && groups.Asked(1000) == 1.0f, "sound groups: group 0 and a number that is no group stay at 1");
+        // a change arrives in a straight line over the block that sees it, ends exactly on the new gain, and holds
+        groups.Set(5, 0.0f);
+        groups.Set(6, 0.5f);
+        const SoundGroups::Block fall = groups.Begin();
+        bool straight = Near(fall.At(5, 0, kBlock), 1.0f - 1.0f / kBlock, 1e-6f) && fall.At(5, kBlock - 1, kBlock) == 0.0f && fall.At(6, kBlock - 1, kBlock) == 0.5f;
+        bool falling = true;
+        for (uint32_t i = 1; i < kBlock; i++) falling = falling && fall.At(5, i, kBlock) <= fall.At(5, i - 1, kBlock);
+        Check(straight && falling && fall.Scaled(5) && fall.Scaled(6) && !fall.Scaled(7), "sound groups: a change runs in a straight line over one block and ends on the new gain");
+        const SoundGroups::Block held = groups.Begin();
+        bool steady = held.Scaled(5) && held.Scaled(6);
+        for (uint32_t i = 0; i < kBlock; i++) steady = steady && held.At(5, i, kBlock) == 0.0f && held.At(6, i, kBlock) == 0.5f;
+        Check(steady, "sound groups: the block after a change holds the new gain");
+        // back to 1: the block that sees it ends on exactly 1, and the next leaves the group alone again
+        groups.Set(5, 1.0f);
+        const SoundGroups::Block back = groups.Begin();
+        const SoundGroups::Block after = groups.Begin();
+        Check(back.Scaled(5) && back.At(5, kBlock - 1, kBlock) == 1.0f && !after.Scaled(5), "sound groups: back to 1 lands exactly on 1, and the group is left alone again");
+        // a gain is kept between 0 and kMaxGroupGain
+        groups.Set(8, -3.0f);
+        groups.Set(9, 100.0f);
+        Check(groups.Asked(8) == 0.0f && groups.Asked(9) == audio::kMaxGroupGain, "sound groups: a gain is kept between 0 and the largest");
+        // an empty block and a block of one frame end on the new gain
+        groups.Set(10, 0.25f);
+        const SoundGroups::Block one = groups.Begin();
+        Check(one.At(10, 0, 1) == 0.25f && one.At(10, 0, 0) == 0.25f, "sound groups: a block of one frame (or none) ends on the new gain");
     }
     std::printf("%d directions\n", n);
     return g_fail;
