@@ -8,7 +8,7 @@
 #
 #   --logs <folder>  where the logs go (default out/gates-sdk in the game, or in Greenlight)
 #
-# Checks: surround (the 5.1 pan gains and, on a Mac, Spatial headphones), vk reuse (the Vulkan renderer's reuse of the draw before), mips
+# Checks: surround (the 5.1 pan gains, the master volume and, on a Mac, Spatial headphones), vk reuse (the Vulkan renderer's reuse of the draw before), mips
 # (generated mip chains), ao shaders and shadow shaders (compiled to SPIR-V and validated), pixel flags (the pixel shader and key of a texture flag
 # such as kTexWide, compiled to SPIR-V and validated), key edit (the menu's key rules), menu model and menu
 # paint (the in-game menu's rules and look, over the made up game of tools/checks/fixture), msaa (anti-aliasing's sample counts and its carry-over

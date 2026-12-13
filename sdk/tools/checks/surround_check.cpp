@@ -1,4 +1,4 @@
-// The 5.1 pan gains and the choice of the speaker mode (runtime/audio/surround.h) and the dump's WAV writer (wav_dump.h) run on this Mac over directions as a 3D voice has
+// The 5.1 pan gains and the choice of the speaker mode (runtime/audio/surround.h), the master volume (volume.h) and the dump's WAV writer (wav_dump.h) run on this Mac over directions as a 3D voice has
 // them in the listener's own axes (right, up, ahead) and over the setting and the device's channel counts, with no game and no device. Prints a PASS or FAIL line for each case; exits 1 if any is wrong.
 // tools/checks/check_surround.sh builds and runs it.
 #include <cmath>
@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "audio/surround.h"
+#include "audio/volume.h"
 #include "audio/wav_dump.h"
 #include "audio/wave_format.h"
 
@@ -190,6 +191,146 @@ int main(int argc, char** argv) {
         two.Close();
         Wav stereo((dir + "dump_check2.wav").c_str());
         Check(stereo.U16(22) == 2 && stereo.U32(40) == 3 && stereo.U32(76) == 0 && stereo.bytes.size() == 80, "a stereo file has the stereo mask and an empty data chunk");
+    }
+    // the master volume (volume.h): the gain and the limiter that both sound outputs apply to the finished block
+    {
+        using audio::SoftLimit;
+        using audio::VolumeStage;
+        // a block of 2 channels: a ramp up and down through zero, and a few peaks, as a mix would have
+        std::vector<float> mix(480 * 2);
+        for (size_t i = 0; i < mix.size(); i++) mix[i] = std::sin(float(i) * 0.37f) * (0.2f + 0.8f * float(i % 97) / 96.0f);
+        auto applied = [&](uint32_t percent) {
+            VolumeStage v(percent);
+            std::vector<float> b = mix;
+            v.Apply(b.data(), 480, 2);
+            return b;
+        };
+        Check(applied(100) == mix, "volume 100%: the block is exactly as it was");
+        {
+            VolumeStage v;
+            std::vector<float> b = mix;
+            v.Apply(b.data(), 480, 2);
+            Check(b == mix && v.Percent() == 100, "a volume stage starts at 100% and leaves the block alone");
+        }
+        {
+            const std::vector<float> half = applied(50);
+            bool ok = true;
+            for (size_t i = 0; i < mix.size(); i++) ok = ok && half[i] == mix[i] * 0.5f;
+            Check(ok, "volume 50%: every sample halved");
+            const std::vector<float> q = applied(25);
+            ok = true;
+            for (size_t i = 0; i < mix.size(); i++) ok = ok && q[i] == mix[i] * 0.25f;
+            Check(ok, "volume 25%: plain gain");
+        }
+        {
+            const std::vector<float> off = applied(0);
+            bool ok = true;
+            for (float f : off) ok = ok && f == 0.0f;
+            Check(ok, "volume 0%: silence");
+        }
+        // below the knee the limiter does nothing: the sound is plain gain
+        Check(audio::VolumeGain(100) == 1.0f && audio::VolumeGain(200) == 2.0f && audio::VolumeGain(50) == 0.5f && audio::VolumeGain(999) == 2.0f,
+              "the gain is the percentage over 100, and 200% is the most");
+        {
+            // an input kept low enough that 200% stays under the knee: the output is plain gain
+            std::vector<float> quiet(480 * 2);
+            for (size_t i = 0; i < quiet.size(); i++) quiet[i] = 0.39f * std::sin(float(i) * 0.21f);
+            VolumeStage v(200);
+            std::vector<float> b = quiet;
+            v.Apply(b.data(), 480, 2);
+            bool ok = true;
+            for (size_t i = 0; i < quiet.size(); i++) ok = ok && b[i] == quiet[i] * 2.0f;
+            Check(ok, "volume 200%: sound that stays under the knee is plain gain");
+        }
+        {
+            // the limiter's curve
+            bool identity = true, odd = true, bound = true, mono = true;
+            float last = SoftLimit(-1000.0f);
+            for (float x = -1000.0f; x <= 1000.0f; x += x < 3.0f && x > -3.0f ? 0.0007f : 0.5f) {
+                const float y = SoftLimit(x);
+                if (std::fabs(x) <= audio::kLimiterKnee) identity = identity && y == x;
+                odd = odd && SoftLimit(-x) == -y;
+                bound = bound && std::fabs(y) <= 1.0f;
+                mono = mono && y >= last;
+                last = y;
+            }
+            Check(identity, "the limiter leaves every sample up to the knee as it is");
+            Check(odd, "the limiter bends a negative sample as it does a positive one");
+            Check(bound, "the limiter's output is never above full scale, up to 1000 times it");
+            Check(mono, "the limiter only rises with the sample (never a louder sample coming out quieter)");
+            const float k = audio::kLimiterKnee;
+            Check(SoftLimit(k) == k && std::fabs(SoftLimit(k + 1e-4f) - k) < 1.1e-4f && SoftLimit(k + 1e-4f) > k, "the limiter is continuous at the knee");
+            Check(std::fabs((SoftLimit(k + 1e-3f) - k) / 1e-3f - 1.0f) < 1e-2f, "and leaves it at the slope it came in at: a smooth bend, not a corner");
+            Check(SoftLimit(1.0f) < 1.0f && SoftLimit(1.0f) > k && SoftLimit(2.0f) > SoftLimit(1.0f) && SoftLimit(2.0f) < 1.0f,
+                  "a sample at full scale and one at twice it both land between the knee and 1");
+            Check(SoftLimit(100.0f) == 1.0f && SoftLimit(-100.0f) == -1.0f, "a very loud sample comes out at full scale");
+        }
+        {
+            // over 100%: every output under full scale, even from a block that is already at it
+            std::vector<float> loud(480 * 6);
+            for (size_t i = 0; i < loud.size(); i++) loud[i] = (i % 3 == 0 ? 1.0f : -1.0f) * (0.5f + 0.5f * std::sin(float(i) * 0.05f));
+            bool ok = true, mono = true;
+            for (uint32_t pct : {101u, 120u, 150u, 200u}) {
+                VolumeStage v(pct);
+                std::vector<float> b = loud;
+                v.Apply(b.data(), 480, 6);
+                for (float f : b) ok = ok && std::fabs(f) <= 1.0f;
+            }
+            Check(ok, "volume over 100%: no sample above full scale, on 6 channels too");
+            // a higher volume is never quieter for the same sample: up to 100% (plain gain) and from 101% (the limiter over the gain) each way. Across
+            // 100% a sample above the knee is bent down a little (the game's mix is already under 1, so the limiter has nothing to catch at 100%)
+            for (size_t i = 0; i < loud.size(); i++)
+                for (uint32_t lo : {0u, 101u}) {
+                    float prev = 0;
+                    for (uint32_t pct = lo; pct <= (lo ? 200u : 100u); pct++) {
+                        VolumeStage v(pct);
+                        float s = std::fabs(loud[i]);
+                        v.Apply(&s, 1, 1);
+                        mono = mono && s >= prev;
+                        prev = s;
+                    }
+                }
+            Check(mono, "a sample is never quieter at a higher volume (0 to 100%, and 101 to 200%)");
+            // the same gain on every channel
+            std::vector<float> same(480 * 6, 0.3f);
+            VolumeStage v(150);
+            v.Apply(same.data(), 480, 6);
+            bool even = true;
+            for (float f : same) even = even && f == same[0];
+            Check(even && std::fabs(same[0] - 0.45f) < 1e-6f, "the same gain on every channel");
+        }
+        {
+            // a change of volume takes a block to arrive, in a straight line, and then holds
+            VolumeStage v(100);
+            Check(!v.Set(100) && v.Set(50) && !v.Set(50) && v.Percent() == 50 && v.Set(999) && v.Percent() == 200, "Set says when the volume changed; above 200 counts as 200");
+            VolumeStage w(100);
+            w.Set(50);
+            std::vector<float> b(480, 1.0f);
+            w.Apply(b.data(), 480, 1);
+            bool straight = std::fabs(b[0] - (1.0f - 0.5f / 480.0f)) < 1e-6f && b[479] == 0.5f, falling = true;
+            for (size_t i = 1; i < b.size(); i++) falling = falling && b[i] <= b[i - 1];
+            std::vector<float> c(480, 1.0f);
+            w.Apply(c.data(), 480, 1);
+            bool steady = true;
+            for (float f : c) steady = steady && f == 0.5f;
+            Check(straight && falling && steady, "a change of volume runs in a straight line over one block, then holds");
+            VolumeStage x(50);
+            x.Set(100);
+            std::vector<float> d(480, 0.5f);
+            x.Apply(d.data(), 480, 1);
+            std::vector<float> e(480, 0.7f);
+            x.Apply(e.data(), 480, 1);
+            bool back = d[479] == 0.5f;
+            for (float f : e) back = back && f == 0.7f;
+            Check(back, "coming back to 100% ends at exactly 100%: the block after is untouched");
+            VolumeStage z(100);
+            z.Set(0);
+            std::vector<float> n(0);
+            z.Apply(n.data(), 0, 2);
+            std::vector<float> f2(8, 1.0f);
+            z.Apply(f2.data(), 4, 2);
+            Check(f2[0] == 0.0f && f2[7] == 0.0f, "an empty block still takes the change; the next one is at the new volume");
+        }
     }
     std::printf("%d directions\n", n);
     return g_fail;

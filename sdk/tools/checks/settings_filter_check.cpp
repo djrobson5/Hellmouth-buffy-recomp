@@ -248,7 +248,7 @@ int main(int argc, char** argv) {
     Check(!Has(shown, "discord.enabled") && !Has(shown, "discord.app_id"), "bare game: no Discord settings without an application id");
     Check(!Has(shown, "controls.a"), "bare game: no [controls] without remap_controls");
     for (const char* k : {"display.mode", "display.vsync", "graphics.anti_aliasing", "graphics.brightness", "graphics.colour_look", "textures.replace",
-                          "input.vibration", "audio.speakers", "audio.menu_sounds", "window.pause_unfocused", "keyboard.enabled", "keyboard.player"})
+                          "input.vibration", "audio.volume", "audio.speakers", "audio.menu_sounds", "window.pause_unfocused", "keyboard.enabled", "keyboard.player"})
         Check(Has(shown, k), std::string("bare game: the general setting ") + k + " is shown");
     // a settings file from a player (or an older build) holds values for settings this game doesn't have; checked ones take the file's value
     const std::string stale =
@@ -351,6 +351,14 @@ int main(int argc, char** argv) {
             if (Key(d) == "audio.menu_sounds") on_game_page = app::IsLiveOn(windows, d) && app::PageOf(d) == 2;
         Check(on_game_page, std::string("the fixture game: Menu sounds is on the Game page of the ") + (windows ? "Windows" : "Mac") + " menu");
     }
+    // Volume is on both platforms' menus, on the Game page with Speakers: a whole percentage from 0 to 200, 100 by default
+    for (bool windows : {false, true}) {
+        bool on_game_page = false;
+        for (const cfg::Desc& d : list)
+            if (Key(d) == "audio.volume") on_game_page = app::IsLiveOn(windows, d) && app::PageOf(d) == 2 && d.type == cfg::Type::Int && d.min == 0 && d.max == 200;
+        Check(on_game_page, std::string("the fixture game: Volume (0 to 200) is on the Game page of the ") + (windows ? "Windows" : "Mac") + " menu");
+    }
+    Check(s.volume == 100 && ValueIs(list, "audio.volume", "100"), "the fixture game: Volume is 100 by default");
     // the settings text starts the same: the hidden ones are not written
     Check(cfg::Text(list).find("join_ip") == std::string::npos && cfg::Text(list).find("mouse_menus") == std::string::npos,
           "the fixture game: the settings file no longer carries join_ip or mouse_menus");

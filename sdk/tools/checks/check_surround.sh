@@ -1,5 +1,5 @@
 #!/bin/bash
-# The 5.1 pan gains and the choice of the speaker mode (runtime/audio/surround.h): tools/checks/surround_check.cpp built here (clang++, no
+# The 5.1 pan gains and the choice of the speaker mode (runtime/audio/surround.h) and the master volume (runtime/audio/volume.h): tools/checks/surround_check.cpp built here (clang++, no
 # libraries) and run over directions, settings and device channel counts. On a Mac also "Spatial headphones" (host/spatial_mac.cpp):
 # tools/checks/spatial_check.cpp drives the AUSpatialMixer through its interface with noise (where each channel lands, the level against plain
 # stereo, the ceiling, making and destroying the unit again); elsewhere that part says it is skipped.

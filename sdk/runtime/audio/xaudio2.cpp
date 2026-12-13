@@ -4,7 +4,8 @@
 // device is mixed down by it (by its default matrix: from what FAudio, the open XAudio2, has for 6 to 2 channels, a front channel at 0.2945 as SDL's mix-down has it,
 // not heard here). A change of the setting while playing that changes the channels lets the queue play out and makes a new source voice.
 // Spatial headphones is a Mac setting: it plays stereo here (ChooseSpeakersNoSpatial).
-// AUDIO_DUMP=<file.wav> writes what is sent to the device (after the pause and mute) as a WAV of 32 bit float samples with the mode's channels:
+// [audio] volume (audio/volume.h) is the last stage, over the whole block, the menu's sounds included; the log's peak is the game's mix before it.
+// AUDIO_DUMP=<file.wav> writes what is sent to the device (after the pause, mute and volume) as a WAV of 32 bit float samples with the mode's channels:
 // a file of its own for each speaker mode the run has, and for each instance after the first (see DumpPath in wav_dump.h).
 // The log says, 10 s and 60 s after the sound starts, how much XAudio2 has played and how loud the game's mix was, so a report of no sound
 // tells a device that takes nothing (XAudio2 under Wine) from a game that sends silence; a refused voice start or piece is logged too.
@@ -32,6 +33,7 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include "audio/menu_sound.h"
+#include "audio/volume.h"
 #include "audio/wav_dump.h"
 #include "audio/wave_format.h"
 #include "core/log.h"
@@ -118,6 +120,9 @@ void StartOutput(Mixer render) {
         // spatial headphones is a Mac output: said at the start and each time the setting is changed to it
         auto warnSpatial = [&] { if (setting == 3) LOGW("audio: speakers spatial headphones is a Mac setting, so stereo is played"); };
         warnSpatial();
+        // [audio] volume: the last stage of the output, on what the device gets; said at the start when it is not 100, and at each change
+        VolumeStage volume(app::Get().volume);
+        if (volume.Percent() != 100) LOGR("audio: volume %u%%", volume.Percent());
 
         constexpr uint32_t kFrames = kRate / 100, kSlots = 4;
         std::vector<float> bufs(size_t(kSlots) * kFrames * kMaxChannels);
@@ -297,6 +302,9 @@ void StartOutput(Mixer render) {
             // the menu's sounds go over whatever is there, the game's mix or the silence: held or not (the close sound plays as the game resumes), on the
             // front pair of 5.1 and on both of stereo; after the peak above, which is the game's mix
             menu_sound::Mix(b, kFrames, channels);
+            // the master volume goes over all of it, the menu's sounds too: the last thing done to what the device gets (and the dump)
+            if (volume.Set(app::Get().volume)) LOGR("audio: volume %u%%", volume.Percent());
+            volume.Apply(b, kFrames, channels);
             dump.Write(b, kFrames);
             if (!voice) {
                 // without a voice the mixer still takes its time: the game waits on its sounds ending

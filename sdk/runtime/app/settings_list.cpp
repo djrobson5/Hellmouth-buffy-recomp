@@ -233,6 +233,10 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "How far the triggers must be pulled to count as pressed, in % of their travel. 0 leaves it to the game, as "
          "on the Xbox.",
          nullptr, &s.trigger_threshold, nullptr, 0, 90}),
+        Unit("%", {"audio", "volume", Type::Int, "Volume",
+         "The whole game's sound. Over 100% raises quiet sound for quiet speakers or headphones; a limiter keeps the loudest moments from "
+         "crackling. 100% is as the game plays it.",
+         nullptr, &s.volume, nullptr, 0, 200}),
         {"audio", "speakers", Type::Choice, "Speakers",
          "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels " SPEAKERS_AUTO ", stereo otherwise. "
          "In 5.1 the sounds that come from a place in the game move between the front and the back speakers as it did on the Xbox "
@@ -357,14 +361,14 @@ const char* const kLiveMac[] = {
     "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent", "graphics.anti_aliasing",
     "graphics.smaa", "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening",
     "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
-    "textures.replace", "textures.dump", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
+    "textures.replace", "textures.dump", "audio.volume", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
     "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity",
     "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify", "audio.menu_sounds"};
 const char* const kLiveWindows[] = {
     "display.show_fps", "display.vsync", "display.render_percent", "graphics.upscaler", "graphics.upscaler_quality", "graphics.anti_aliasing",
     "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening", "graphics.smooth_2d",
     "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges", "graphics.movie_display",
-    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.speakers", "input.vibration", "input.stick_deadzone",
+    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.volume", "audio.speakers", "input.vibration", "input.stick_deadzone",
     "input.trigger_threshold", "window.pause_unfocused", "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y", "keyboard.mouse_menus", "keyboard.enabled",
     "keyboard.player", "achievements.notify", "discord.enabled", "audio.menu_sounds"};
 }  // namespace

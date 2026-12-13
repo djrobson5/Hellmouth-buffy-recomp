@@ -60,7 +60,8 @@ checks, and toml++ and Dear ImGui for the menu checks. Those two are taken from 
 of the game or of Greenlight left behind, else cloned at the tags `cmake/XbeRecomp.cmake` names (the first time needs the network). What the
 checks build goes under `build/sdk-checks` of the game or of Greenlight, never inside `sdk/` (`GREENLIGHT_CHECKS_OUT` moves it).
 
-- **surround**: the 5.1 pan gains and the choice of speaker mode, and on a Mac "Spatial headphones" through the system's mixer.
+- **surround**: the 5.1 pan gains and the choice of speaker mode, the master volume (`audio/volume.h`: 100% as it was, plain gain below,
+  a soft limiter above), and on a Mac "Spatial headphones" through the system's mixer.
 - **vk reuse**: the Vulkan renderer's reuse of the draw before, over made up draws, and that every function of `vk.cpp` that records a
   command says so.
 - **mips**, **ao shaders**, **shadow shaders**: the generated mip chains, and the occlusion and soft shadow shaders compiled to SPIR-V and
