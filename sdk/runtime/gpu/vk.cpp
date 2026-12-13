@@ -356,6 +356,7 @@ private:
         bool target = false;
         uint32_t width = 1, height = 1;        // the console's, for its texture coordinates
         uint32_t bound_w = 1, bound_h = 1;     // of the picture bound: a texture pack's may be larger
+        float wide = 0;                        // kTexWide: host texels per console texel of the target read into a smaller one
     };
     struct PipeKey {
         VkShaderModule vs, ps;
@@ -1908,6 +1909,14 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
             sb.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             return;
         }
+        // a pass shrinking an upscaled target (the glow chain) averages each tap over a console texel (D3D12's kTexWide: BindTargetTexture),
+        // else taps one console texel apart land on single pixels and skip the rest: exact at 2x, ghosting above it
+        const float up = float(t.w) / float(t.gw);
+        if (rt && up > kUpscaledMin && (t.gw > rt->gw || t.gh > rt->gh)) {
+            sb.wide = up;
+            info.flags |= kTexWide;
+            LOG_FIRST(1, "vulkan: wide taps on a target read into a smaller one (%ux%u at %.2fx into %ux%u)", t.gw, t.gh, up, rt->gw, rt->gh);
+        }
         ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         sb.view = t.view;
         sb.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -2645,6 +2654,13 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             if (sb[i].target && !(info[i].flags & kTexExact)) {
                 c.texsize[i][2] = -0.5f / float(sb[i].width);
                 c.texsize[i][3] = -0.5f / float(sb[i].height);
+                // a 3 console texel box per tap keeps the console chain's glow width and brightness (D3D12's FillTexelConstants)
+                if (sb[i].wide > 0) {
+                    const float n = std::ceil(kGlowBoxTexels * sb[i].wide * 0.5f);
+                    c.spread[i][0] = kGlowBoxTexels / (n * float(sb[i].width));
+                    c.spread[i][1] = kGlowBoxTexels / (n * float(sb[i].height));
+                    c.spread[i][2] = n;
+                }
             }
         }
         const auto& t = s.tss[size_t(i)];

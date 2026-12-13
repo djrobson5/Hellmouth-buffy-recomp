@@ -65,6 +65,8 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   command says so.
 - **mips**, **ao shaders**, **shadow shaders**: the generated mip chains, and the occlusion and soft shadow shaders compiled to SPIR-V and
   validated.
+- **pixel flags**: the pixel shader a texture flag changes (`kTexWide`, the glow chain's wide taps; `kTexSharp`; `kTexSmooth`): each puts its
+  own tap function in the source, each has its own pixel key (the Vulkan renderer's shader cache is keyed by it), and each compiles to SPIR-V.
 - **key edit**, **xbe icon**: the rules for changing a key from the menu, and the XBE's dashboard icon decoded from small files made by the
   check.
 - **split**: a vertex program's per vertex and per pixel parts, and that `VertexProgramHlsl` still writes what it did (below).
@@ -74,7 +76,7 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   change them changes the checks; a game's own `GameInfo` is the game's to check: it stores its `--describe-settings` output and compares.
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
-Mips, shadow shaders, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers
+Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers
 (4432 and 5455, as `<check> (XDK <build>)`); `GREENLIGHT_STATE_XDK=<build>` does the same for one script by hand.
 
 ### The vertex program HLSL
