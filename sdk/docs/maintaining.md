@@ -81,6 +81,8 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   step, the settings filter check the order. The menu may also have a button row (`menu::Env::actions`: a label, help, the `after` setting it sits
   under and a callback; no setting, so not in the settings file or `--describe-settings`): the menu model check runs one. The same check has the rule
   for who shows an achievement's note (`app/achievement_notes.h`: Wayfarer's lock, RecompLauncher asking to hide it, a full screen game).
+  An achievement may name a counter and a target (`ach::Def::counter`, `target`): the Achievements page shows "82 / 100" on it until it is earned
+  (the menu model check; the menu paint check draws it), and nothing else does.
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
 Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers

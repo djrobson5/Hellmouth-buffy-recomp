@@ -484,7 +484,14 @@ std::vector<Entry> Entries() {
     std::vector<Entry> out;
     for (const Def& d : app::kGame.achievements) {
         const auto it = g_unlocked.find(d.id);
-        out.push_back({d.id, d.title, d.desc, it != g_unlocked.end() ? it->second : std::string(), d.points, it != g_unlocked.end()});
+        const bool earned = it != g_unlocked.end();
+        Entry e{d.id, d.title, d.desc, earned ? it->second : std::string(), d.points, earned};
+        if (!earned && d.counter && *d.counter && d.target) {  // g_counters directly: Count takes g_lock, which is held
+            const auto c = g_counters.find(d.counter);
+            e.count = c == g_counters.end() ? 0 : c->second;
+            e.target = d.target;
+        }
+        out.push_back(std::move(e));
     }
     return out;
 }

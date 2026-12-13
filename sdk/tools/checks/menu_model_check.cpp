@@ -66,6 +66,7 @@ struct Rig {
     bool windows = false;
     bool keyboard = true, sounds = true;
     bool achievements = true;
+    bool progress = false;  // counters on the achievements
     bool sounds_from_setting = false;  // sounds_on reads [audio] menu_sounds, as the painter's does
     std::vector<cfg::Desc> made_up;  // when not empty, the settings list
     keys::Map map;
@@ -89,9 +90,10 @@ struct Rig {
         e.achievements = [this] {
             std::vector<AchRow> v;
             if (achievements) {
-                v.push_back({"First", "Do the first thing.", true, "2026-12-01", "first", 10});
-                v.push_back({"Second", "Do the second thing.", false, "", "second", 25});
-                v.push_back({"Third", "Do the third thing.", false, "", "third", 0});
+                v.push_back({"First", "Do the first thing.", true, "2026-12-01", "first", 10, progress ? 100u : 0u, progress ? 100u : 0u});
+                v.push_back({"Second", "Do the second thing.", false, "", "second", 25, progress ? 82u : 0u, progress ? 100u : 0u});
+                v.push_back({"Third", "Do the third thing.", false, "", "third", 0, progress ? 250u : 0u, progress ? 100u : 0u});
+                if (progress) v.push_back({"Fourth", "Do the fourth thing.", false, "", "fourth", 5, 0, 5});
             }
             return v;
         };
@@ -871,6 +873,31 @@ int main() {
               "opening again a quarter of the way up carries on from there");
         Check(m.Close(20).closed && SameFloat(m.Transition(20.15), 0) && SameFloat(m.Transition(20.0), 1), "closing from fully open takes 150 ms");
         Check(m.IsOpen() == false && m.Press(Button::Down, Source::Key, 20.05).sound.cue == MenuCue::None, "a closing menu takes no buttons");
+    }
+
+    // ---- progress on the Achievements page: "82 / 100" on a row with a counter that is not yet earned, never past the target ----
+    {
+        Rig rig;
+        rig.progress = true;
+        Menu m(rig.MakeEnv());
+        m.Open(0, Source::Key);
+        ToPage(m, 3, 0);
+        Check(m.ItemCount() == 4 && m.ItemRow(0).progress.empty() && m.ItemRow(1).progress == "82 / 100" && m.ItemRow(2).progress == "100 / 100" && m.ItemRow(3).progress == "0 / 5",
+              "progress: none on an earned row, 82 / 100, a count past the target shown as the target, 0 / 5");
+        Check(m.Info().foot.find("\xC2\xB7  100 / 100") == std::string::npos && m.Info().foot == "EARNED  \xC2\xB7  10 POINTS  \xC2\xB7  2026-12-01", "progress: an earned row's panel has no count");
+        m.Press(Button::Down, Source::Key, 0);
+        Check(m.Info().foot == "NOT EARNED YET  \xC2\xB7  25 POINTS  \xC2\xB7  82 / 100", "progress: the panel adds it after the points: " + m.Info().foot);
+        m.Press(Button::Down, Source::Key, 0);
+        Check(m.Info().foot == "NOT EARNED YET  \xC2\xB7  100 / 100", "progress: an achievement worth nothing still says its count: " + m.Info().foot);
+        Check(m.Info().kicker == "1 OF 4 EARNED", "progress: the earned count is the achievements, not the counters");
+        // with no counters anywhere the rows are as they were
+        Rig plain;
+        Menu p(plain.MakeEnv());
+        p.Open(0, Source::Key);
+        ToPage(p, 3, 0);
+        bool none = true;
+        for (int i = 0; i < p.ItemCount(); i++) none = none && p.ItemRow(i).progress.empty();
+        Check(none && p.ItemCount() == 3, "progress: a game with no counters shows none");
     }
 
     // ---- a button row: it runs its callback, changes no setting, and is in no list of settings ----

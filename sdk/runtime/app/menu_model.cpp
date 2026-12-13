@@ -204,6 +204,7 @@ Row Menu::ItemRow(int item) const {
             r.points = a.points;
             r.earned = a.earned;
             r.value = a.earned ? a.when : std::string();
+            if (!a.earned && a.target) r.progress = std::to_string(std::min<uint64_t>(a.count, a.target)) + " / " + std::to_string(a.target);
             return r;
         }
         default: break;
@@ -761,7 +762,8 @@ Panel Menu::Info() const {
         for (const AchRow& a : ach_) earned += a.earned;
         p.kicker = std::to_string(earned) + " OF " + std::to_string(ach_.size()) + " EARNED";
         const std::string points = r.points ? "  \xC2\xB7  " + std::to_string(r.points) + (r.points == 1 ? " POINT" : " POINTS") : std::string();
-        p.foot = r.earned ? "EARNED" + points + (r.value.empty() ? std::string() : "  \xC2\xB7  " + r.value) : "NOT EARNED YET" + points;
+        p.foot = r.earned ? "EARNED" + points + (r.value.empty() ? std::string() : "  \xC2\xB7  " + r.value)
+                          : "NOT EARNED YET" + points + (r.progress.empty() ? std::string() : "  \xC2\xB7  " + r.progress);
         return p;
     }
     p.kicker = std::string(kPageNames[page_]) + "  \xC2\xB7  " + std::to_string(focus_ + 1) + " OF " + std::to_string(ItemCount());

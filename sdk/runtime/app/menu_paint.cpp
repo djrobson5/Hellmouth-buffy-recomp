@@ -609,18 +609,26 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
                     case RowKind::Achievement: {
                         std::string text = r.kind == RowKind::Bool ? r.value : (r.points ? std::to_string(r.points) + " PTS" + (r.earned ? "  \xE2\x9C\x93" : "") : (r.earned ? "\xE2\x9C\x93" : ""));
                         const bool lit = r.kind == RowKind::Bool ? r.on : r.earned;
-                        if (text.empty()) break;  // an achievement worth nothing, not earned: no pill
-                        const float pw = std::max(64.0f, g.Width(g.Mono(), 14, text, 2) + 24), ph = 24;
-                        const float px = right - pw;
-                        if (lit) {
-                            g.Glow(px, cy - ph * 0.5f, pw, ph, Same(12), 12, kLime, 0.6f);
-                            g.Fill(px, cy - ph * 0.5f, pw, ph, Same(12), kLime, 1);
-                        } else {
-                            g.Stroke(px, cy - ph * 0.5f, pw, ph, Same(12), kLime, 0.35f);
+                        // an achievement worth nothing, not earned: no pill
+                        if (!text.empty()) {
+                            const float pw = std::max(64.0f, g.Width(g.Mono(), 14, text, 2) + 24), ph = 24;
+                            const float px = right - pw;
+                            if (lit) {
+                                g.Glow(px, cy - ph * 0.5f, pw, ph, Same(12), 12, kLime, 0.6f);
+                                g.Fill(px, cy - ph * 0.5f, pw, ph, Same(12), kLime, 1);
+                            } else {
+                                g.Stroke(px, cy - ph * 0.5f, pw, ph, Same(12), kLime, 0.35f);
+                            }
+                            const float tw = g.Width(g.Mono(), 14, text, 2);
+                            g.TextAt(g.Mono(), 14, px + (pw - tw) * 0.5f, cy, text, lit ? kDark : kMuted, 1, 2);
+                            value_left = px;
                         }
-                        const float tw = g.Width(g.Mono(), 14, text, 2);
-                        g.TextAt(g.Mono(), 14, px + (pw - tw) * 0.5f, cy, text, lit ? kDark : kMuted, 1, 2);
-                        value_left = px;
+                        // the count towards it ("82 / 100"), left of the pill
+                        if (!r.progress.empty()) {
+                            const float tw = g.Width(g.Mono(), 14, r.progress, 1), px = value_left - 14 - tw;
+                            g.TextAt(g.Mono(), 14, px, cy, r.progress, kBody, 1, 1);
+                            value_left = px;
+                        }
                         break;
                     }
                     case RowKind::Slider: {

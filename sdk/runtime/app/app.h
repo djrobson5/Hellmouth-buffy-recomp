@@ -22,6 +22,10 @@ struct Def {
     const char* title;
     const char* desc;
     uint32_t points = 0;  // what it is worth, as the game's list for RecompLauncher says (tools/recomp-achievements.json); 0: none, the menu shows no points
+    // progress: the name of the counter (Count, Add) that counts towards it and the number it is earned at; the in-game menu's Achievements page shows
+    // "82 / 100" on it until it is earned, and nothing else does (not the launchers, not achievements.txt). Null name or 0: none.
+    const char* counter = nullptr;
+    uint32_t target = 0;
 };
 void Start();                                 // at start: what's earned so far, and the list for the launcher
 // Recomp Achievements (RecompLauncher's, third_party/rl-achievements; built in with XBE_RL_ACHIEVEMENTS, else these do nothing). Only
@@ -43,6 +47,8 @@ struct Entry {
     std::string id, title, desc, when;
     uint32_t points = 0;
     bool earned = false;
+    uint64_t count = 0;   // its counter as it stands (not capped), when it has one and it is not earned
+    uint32_t target = 0;  // what the counter counts to; 0: no progress to show
 };
 std::vector<Entry> Entries();
 void* MenuIcon(const std::string& id);        // the achievement's <id>.png as g_ui_picture gives it; null if there is none or no way to draw it. The renderer's ImGui frame

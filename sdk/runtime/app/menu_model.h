@@ -55,6 +55,8 @@ struct AchRow {
     std::string when;  // when it was earned, as the list shows it
     std::string id;    // the achievement's id: its picture is <id>.png
     uint32_t points = 0;  // what it is worth (0: the game gives none)
+    uint64_t count = 0;   // the counter towards it as it stands, and what it counts to (0: none); shown capped at the target, and only until it is earned
+    uint32_t target = 0;
 };
 
 // a button row: it runs something when chosen and changes no setting. `after` is the "section.key" of the (listed) setting it sits right under, on that
@@ -98,6 +100,7 @@ struct Row {
     bool earned = false;            // Achievement
     std::string id;                 // Achievement: its id (for its picture)
     uint32_t points = 0;            // Achievement
+    std::string progress;           // Achievement: "82 / 100" for one with a counter, not yet earned; else empty
     const cfg::Desc* desc = nullptr;  // the setting (valid until the next Refresh)
 };
 

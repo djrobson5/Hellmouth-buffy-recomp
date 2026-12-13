@@ -128,7 +128,7 @@ menu::Menu& Model() {
         e.sounds_on = [] { return Get().menu_sounds; };
         e.achievements = [] {
             std::vector<menu::AchRow> rows;
-            for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points});
+            for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points, a.count, a.target});
             return rows;
         };
         // the Game page's "Show a test note", right under Achievement notes (the setting is listed only for a game with achievements)

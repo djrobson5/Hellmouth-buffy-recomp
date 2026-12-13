@@ -72,7 +72,9 @@ struct Rig {
                                     "Becoming Seven", "Doubleland", "Restful", "Prophecy of Tests"};
             for (int i = 0; i < 12; i++)
                 v.push_back({titles[i], "Beat the boss of the place number " + std::to_string(i + 1) + ", with a description that is a little long to see how it wraps.", i < 3,
-                             i < 3 ? "2026-12-0" + std::to_string(i + 1) + " 20:15" : "", "ach" + std::to_string(i), uint32_t(i == 11 ? 25 : i == 5 ? 0 : 10)});
+                             i < 3 ? "2026-12-0" + std::to_string(i + 1) + " 20:15" : "", "ach" + std::to_string(i), uint32_t(i == 11 ? 25 : i == 5 ? 0 : 10),
+                             // a counter: earned (nothing shown), short of the target, past it, with no points (the count has the row to itself)
+                             uint64_t(i == 0 ? 100 : i == 3 ? 82 : i == 4 ? 250 : i == 5 ? 7 : 0), uint32_t(i == 0 || i == 3 || i == 4 || i == 5 ? 100 : 0)});
             return v;
         };
         e.keys_now = [this] { return map; };
