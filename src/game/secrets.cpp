@@ -64,6 +64,7 @@ uint32_t Rd(uint32_t va) { return Ok(va) ? kernel::R32(va) : 0; }
 struct Node {
     uint32_t addr = 0, vtable = 0, id = 0;
     std::string cls;
+    bool relay = false;  // an ITriggerMulti
     bool Alive() const { return addr && Ok(addr, 0x300) && kernel::R32(addr) == vtable && kernel::R32(addr + kObjectId) == id; }
 };
 
@@ -157,7 +158,10 @@ Node MakeNode(const World& w, uint32_t addr) {
     n.vtable = kernel::R32(addr);
     n.id = kernel::R32(addr + kObjectId);
     const auto it = w.def_of.find(addr);
-    if (it != w.def_of.end()) n.cls = DefName(it->second);
+    if (it != w.def_of.end()) {
+        n.cls = DefName(it->second);
+        n.relay = it->second == kRelayDef;
+    }
     return n;
 }
 
@@ -186,8 +190,7 @@ Level ReadLevel(X86Context& ctx) {
         s.counter = MakeNode(w, o);
         for (uint32_t a : into(o)) s.acts.push_back(MakeNode(w, a));
         for (const Node& a : s.acts) {
-            const auto it = w.def_of.find(a.addr);
-            if (it == w.def_of.end() || it->second != kRelayDef) continue;
+            if (!a.relay) continue;
             s.relay = true;
             for (uint32_t r : secretassist::ChainRoots(a.addr, into)) s.roots.push_back(MakeNode(w, r));
         }
@@ -222,6 +225,127 @@ void LogLevel(const Level& l) {
     }
 }
 
+// ---- Buffy, and what is left to find (the pause screen's line and the arrow)
+
+constexpr uint32_t kPlayerAxisZ = 0x234;  // the matrix at +0x21C is the x, y and z axes (3 floats each), then the translation at +0x240: z is where she faces
+constexpr uint32_t kOperatorNew = 0x2BC1A0;
+
+bool g_hint = false;   // [gameplay] secret_hint
+bool g_arrow = false;  // [gameplay] secret_arrow
+
+// where Buffy is and the unit vector of the ground she faces (x and z; y is up)
+struct Pose {
+    secretassist::Vec3 at;
+    float fx = 0, fz = 1;
+};
+
+bool PlayerPose(Pose& pose) {
+    const uint32_t game = Rd(kGame), p = game ? Rd(game + 0xF0) : 0;
+    if (!p || !Ok(p, kPosition + 12)) return false;
+    pose.at = {F32(p + kPosition), F32(p + kPosition + 4), F32(p + kPosition + 8)};
+    float fx = F32(p + kPlayerAxisZ), fz = F32(p + kPlayerAxisZ + 8);
+    const float n = std::sqrt(fx * fx + fz * fz);
+    if (!std::isfinite(pose.at.x + pose.at.y + pose.at.z) || !(n > 1e-3f)) return false;
+    pose.fx = fx / n;
+    pose.fz = fz / n;
+    return true;
+}
+
+// the secrets that are not found yet, as they are now: where each can be reached (an activator that is there, or the end of the chain behind a relay), how
+// many are not there yet (a pickup the level hides until something reveals it), and how many have no place at all (a relay nothing leads to, a counter nothing
+// fires)
+struct Open {
+    std::vector<secretassist::Vec3> spots;
+    int hidden = 0, unplaced = 0, unfound = 0;
+};
+
+Open ReadOpen() {
+    Open o;
+    for (const Secret& s : g_level.secrets) {
+        if (!s.counter.Alive() || Rd(s.counter.addr + kFound) != 0) continue;
+        o.unfound++;
+        bool ghosted = false, placed = false;
+        auto note = [&](const Node& n) {
+            float x, y, z;
+            if (!Position(n, x, y, z)) return;
+            if (kernel::G<uint8_t>(n.addr + kGhosted)) {
+                ghosted = true;
+                return;
+            }
+            o.spots.push_back({x, y, z});
+            placed = true;
+        };
+        for (const Node& a : s.acts) {
+            if (a.relay) continue;  // the ends of its chain are the places
+            note(a);
+        }
+        for (const Node& r : s.roots) note(r);
+        if (!placed) (ghosted ? o.hidden : o.unplaced)++;
+    }
+    return o;
+}
+
+// ---- the pause screen's lines
+
+constexpr uint32_t kMenuFindControl = 0x84, kControlRect = 0x08, kControlGetFont = 0x78, kFontOf = 0x14;
+constexpr uint32_t kSecretsText = 0x87;  // the pause screen's "Secrets Found: n/m" control. The screen's OnRender (0x223460) draws the label's own letters over
+                                         // the control's first line, in the game's gold, so a second line in the control would be doubled off its label
+constexpr uint32_t kGetBuffyManager = 0x217F30, kDrawBuffyString = 0x2180B0;
+constexpr uint32_t kHintColour = 0xFFBC8FFF;  // the label's own colour
+constexpr int kHintLineGap = 20;
+
+std::vector<std::string> g_hint_lines;  // what the pause screen shows under its count, set when it opens
+
+uint32_t Virt(X86Context& ctx, uint32_t obj, uint32_t slot, std::initializer_list<uint32_t> args) {
+    const uint32_t fn = obj ? Rd(Rd(obj) + slot) : 0;
+    if (!fn) return 0;  // a control the menu file does not have
+    const uint32_t saved = ctx.ecx;
+    ctx.ecx = obj;
+    const uint32_t r = kernel::CallGuest(ctx, fn, args);
+    ctx.ecx = saved;
+    return r;
+}
+
+// a string in guest memory for a call that draws it at once: one buffer, reused, put back by a rewind
+uint32_t GuestString(X86Context& ctx, const std::string& text) {
+    static uint32_t buf = 0, cap = 0, epoch = 0;
+    if (epoch != snapback::Epoch()) {  // a rewind put the guest's heap back: the buffer may be free memory now
+        epoch = snapback::Epoch();
+        buf = cap = 0;
+    }
+    if (text.size() + 1 > cap) {
+        cap = std::max<uint32_t>(64, uint32_t(text.size() + 1));
+        buf = kernel::CallGuest(ctx, kOperatorNew, {cap});
+        if (!buf) cap = 0;
+    }
+    if (!buf) return 0;
+    std::memcpy(kernel::HostPtr(buf), text.c_str(), text.size() + 1);
+    return buf;
+}
+
+// the game's own count for the level, which the pause screen's "Secrets Found: n/m" shows: the total (TScriptRunOptions +0x28) and what the counters hold
+// (ISecretCounter::GetCount adds their +0x274). The hint stops at none left, whatever the level's objects add up to.
+void Counts(int& found, int& total) {
+    found = 0;
+    for (const Secret& s : g_level.secrets)
+        if (s.counter.Alive()) found += int(Rd(s.counter.addr + kFound));
+    total = int(Rd(Rd(Rd(kGame) + 0x24) + 0x28));
+}
+
+std::vector<std::string> PauseLines() {
+    const Open open = ReadOpen();
+    int found, total;
+    Counts(found, total);
+    secretassist::HintInput in{total, found, open.hidden, ""};
+    Pose pose;
+    if (!open.spots.empty() && PlayerPose(pose)) {
+        std::vector<secretassist::Rel> rel;
+        for (const secretassist::Vec3& s : open.spots) rel.push_back(secretassist::Relative(pose.at, pose.fx, pose.fz, s));
+        in.nearest = secretassist::Direction(rel[size_t(secretassist::Nearest(rel))]);
+    }
+    return secretassist::HintLines(in);
+}
+
 }  // namespace
 
 namespace secrets {
@@ -249,3 +373,66 @@ void Frame(X86Context& ctx) {
 }
 
 }  // namespace secrets
+
+namespace secrets {
+
+std::vector<app::Option> Options() {
+    app::Option hint{"gameplay", "secret_hint", cfg::Type::Bool, "Secret hint on the pause screen",
+                     "Adds a line to the pause screen under Secrets Found: how many are left in the level and which way the nearest one is from where Buffy "
+                     "stands and faces. Never a distance. Changes at once.",
+                     &g_hint};
+    hint.after = "gameplay.mid_level_checkpoints";
+    hint.menu_only = true;
+    app::Option arrow{"gameplay", "secret_arrow", cfg::Type::Bool, "Secret arrow",
+                      "A small arrow at the edge of the screen points the way to the nearest secret not found yet, and fades as Buffy gets near. Changes at once.",
+                      &g_arrow};
+    arrow.after = "gameplay.mid_level_checkpoints";
+    arrow.menu_only = true;
+    return {hint, arrow};
+}
+
+std::vector<const char*> LiveSettings() { return {"gameplay.secret_hint", "gameplay.secret_arrow"}; }
+
+// GUI::TMenuPause::OnLoad has built the screen: what to say under the count is worked out now, with Buffy where she stands
+void PauseOpened() {
+    g_hint_lines.clear();
+    if (g_hint && g_in_level && g_have && g_level.epoch == snapback::Epoch()) g_hint_lines = PauseLines();
+}
+
+// GUI::TMenuPause::OnRender has drawn the screen: the lines go under the count, in the game's font, where the label of the count is drawn
+void PauseRender(X86Context& ctx, uint32_t menu) {
+    if (!g_hint || g_hint_lines.empty() || !Ok(menu, 0x60)) return;
+    // as OnRender draws its labels: not in the confirm box, and not while the manager's object says so (+0x2C0 and +0x2C8)
+    if (kernel::G<uint8_t>(menu + 0x49) || !Rd(menu + 0x50) || kernel::G<uint8_t>(menu + 0x54)) return;
+    const uint32_t manager = kernel::CallGuest(ctx, kGetBuffyManager, {});
+    const uint32_t gate = Rd(manager + 0x70);
+    if (!manager || !gate || ((Virt(ctx, gate, 0x2C0, {}) & 0xFF) && (Virt(ctx, gate, 0x2C8, {}) & 0xFF))) return;
+    const uint32_t control = Virt(ctx, menu, kMenuFindControl, {kSecretsText});
+    const uint32_t font = Rd(Virt(ctx, control, kControlGetFont, {}) + kFontOf);
+    if (!control || !font) return;
+    const uint32_t x = Rd(control + kControlRect), y = Rd(control + kControlRect + 4) + 4;
+    int line = 1;
+    for (const std::string& text : g_hint_lines) {
+        const uint32_t chars = GuestString(ctx, text);
+        if (!chars) return;
+        ctx.ecx = manager;
+        kernel::CallGuest(ctx, kDrawBuffyString, {chars, font, kHintColour, x, y + uint32_t(kHintLineGap * line++), 0xFFFFFFFFu, 0, 0});
+    }
+}
+
+}  // namespace secrets
+
+// GUI::TMenuPause::OnLoad: the pause screen is built (the mission's text, then "Secrets Found: n/m")
+X86_EXTERN_FUNC(__imp__sub_00223760);
+X86_FUNC(sub_00223760) {
+    __imp__sub_00223760(ctx, base);
+    secrets::PauseOpened();
+}
+
+// GUI::TMenuPause::OnRender
+X86_EXTERN_FUNC(__imp__sub_00223460);
+X86_FUNC(sub_00223460) {
+    const uint32_t menu = ctx.ecx;
+    __imp__sub_00223460(ctx, base);
+    secrets::PauseRender(ctx, menu);
+}

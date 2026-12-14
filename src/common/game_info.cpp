@@ -2,6 +2,7 @@
 
 #include "game/extras.h"
 #include "game/rewind.h"
+#include "game/secrets.h"
 #include "game/sound_groups.h"
 
 void WidescreenInit();  // game/widescreen.cpp
@@ -22,14 +23,23 @@ ach::Def Counted(ach::Def def, const char* counter, uint32_t target) {
     return def;
 }
 
-// the game's own settings: the checkpoints, and the six sound sliders (listed after Volume in the menu and the settings file, not in a launcher)
+// the game's own settings: the checkpoints, the two secret assists (listed after it, in the menu and the settings file, not in a launcher), and the six
+// sound sliders (listed after Volume, the same way)
 std::vector<app::Option> GameOptions() {
     std::vector<app::Option> o = {{"gameplay", "mid_level_checkpoints", cfg::Type::Bool, "Mid-level checkpoints",
                                    "When Buffy dies and you choose Resurrect, the game goes back to a point saved in memory about a minute earlier, "
                                    "instead of the start of the level. Read at the start of each level; saved games are not affected.",
                                    &snapback::g_checkpoints}};
+    for (app::Option& d : secrets::Options()) o.push_back(std::move(d));
     for (app::Option& d : sound_groups::Options()) o.push_back(std::move(d));
     return o;
+}
+
+// the settings the menu changes while playing: the sound sliders and the secret assists
+std::vector<const char*> GameLiveSettings() {
+    std::vector<const char*> k = sound_groups::LiveSettings();
+    for (const char* s : secrets::LiveSettings()) k.push_back(s);
+    return k;
 }
 }  // namespace
 
@@ -57,8 +67,8 @@ const app::GameInfo app::kGame = {
     // 13107.2 + 18204.44 (1 / its scale, 0x618C74)
     .stick_deadzone = 13107.2f / 32768,
     .stick_full = (13107.2f + 18204.44f) / 32768,
-    // the sound sliders change while playing; the menu tells the mixer's groups at once
-    .live_settings = sound_groups::LiveSettings(),
+    // the sound sliders change while playing; the menu tells the mixer's groups at once. The secret assists are read as they are drawn
+    .live_settings = GameLiveSettings(),
     .setting_changed = sound_groups::Changed,
     // what earns each is in game/achievements.cpp. The ids are permanent once released. Descriptions name places, not bosses:
     // the menu's page lists them all from the start.

@@ -492,6 +492,14 @@ except where it says otherwise.
   and choose Resurrect, the game goes back to a recent copy instead of loading the level again from its start. It is read when a level
   begins; `false` gives the game's own reload. Load Game and the saved games are untouched, and nothing is shown when a copy is taken
   or used. See "Mid-level checkpoints" below.
+- `[gameplay] secret_hint` (off by default), or the menu's "Secret hint on the pause screen" (F10, Game page, under Mid-level checkpoints), adds lines
+  to the pause screen under "Secrets Found: 1/3": how many are left in the level and which way the nearest one is from where Buffy stands and faces
+  ("2 left here", "nearest ahead-left"): ahead, behind, left, right or between, with "above" or "below" when it is on another floor, "right here"
+  when she is next to it. Never a distance. Some crystals are hidden until something happens in the level; those are counted but not pointed to
+  ("1 more appears after something happens"), and when the game's count is complete it says "All secrets found here". Where each secret is comes
+  from the level as it loads, by following the game's own links from each secret's counter to the thing that sets it off; nothing is stored or
+  shipped. It is a straight line, so a secret behind a wall or on another floor can be near and far to walk. It changes at once; the menu and the
+  settings file have it and the launcher does not. The log's `secrets:` lines list what the level held when it loaded.
 - `[audio] speakers` is `"auto"` (the default), `"stereo"`, `"5.1"` or, on a Mac, `"headphones"`. In 5.1 the sounds that come from a place in the
   game move between the front and back speakers as they did on the Xbox in surround, and music stays in front; auto uses 5.1 when the
   sound output has 6 or more channels (on Windows a headset with Windows Sonic for Headphones or Dolby Atmos on reports 8, so auto picks 5.1
