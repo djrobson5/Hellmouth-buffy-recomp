@@ -8,6 +8,8 @@ a Mac program, and the Xbox kernel and libraries are implemented on the Mac. It 
 
 <a href="https://recomplauncher.com/game/hellmouth-buffy-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/X7L02CDZ9E)
+
 > **No game files are included,** and no code generated from them. The app builds the game on your Mac from your own
 > copy of the disc, the first time it starts. What it builds contains the recompiled game, so please don't share it. Hellmouth is an unofficial fan
 > project, and isn't affiliated with or endorsed by the owners of *Buffy the Vampire Slayer*, The Collective, Fox Interactive,
