@@ -17,12 +17,43 @@ inline std::string Lower(std::string s) {
     return s;
 }
 
-// One entry of the disc's mission list (gameinfo\missionlist.txt), as TMapSequencer holds it: the map's name, and whether
-// it's one of the specials (the arenas and Buffy History 101) rather than a level of the story.
+// One entry of the disc's mission list (gameinfo\missionlist.txt), as TMapSequencer holds it: the map's name, whether
+// it's one of the specials (the arenas and Buffy History 101) rather than a level of the story, and how many secrets the
+// level has (0: none, or the line doesn't say).
 struct Entry {
     std::string map;
     bool special = false;
+    int secrets = 0;
 };
+
+// The secrets a level has, from the parameters its line of the mission list gives (TMapSequencer keeps them as one string
+// of words, "nocopydialog:1 AbilityLevel:1 secretcount:2 introtext=..."): the number after "secretcount:". 0 when the
+// parameters don't have it (the line of HUB04 doesn't) or what follows isn't a number.
+inline int SecretCount(const std::string& params) {
+    static const std::string key = "secretcount:";
+    const std::string lower = Lower(params);
+    for (size_t at = lower.find(key); at != std::string::npos; at = lower.find(key, at + 1)) {
+        if (at > 0 && !std::isspace(static_cast<unsigned char>(lower[at - 1]))) continue;  // the end of another word
+        size_t i = at + key.size();
+        int n = 0;
+        const size_t first = i;
+        while (i < lower.size() && std::isdigit(static_cast<unsigned char>(lower[i])) && n < 1000) n = n * 10 + (lower[i++] - '0');
+        return i > first ? n : 0;
+    }
+    return 0;
+}
+
+// the secrets of every level of the table, and the number of levels that have any
+inline int TotalSecrets(const std::vector<Entry>& table, size_t* levels_with = nullptr) {
+    int total = 0;
+    size_t with = 0;
+    for (const Entry& e : table) {
+        total += e.secrets;
+        if (e.secrets > 0) with++;
+    }
+    if (levels_with) *levels_with = with;
+    return total;
+}
 
 // A session file (.ses, 131,748 bytes) is a 0x24 byte header (version 0x00010013, 64 slots, the time played, the difficulty
 // and a signature), 64 records of 0x3A bytes, and 64 blobs of 0x7D0. A record is a visited byte, a variant byte and the map's

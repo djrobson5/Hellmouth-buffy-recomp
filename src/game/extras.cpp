@@ -252,7 +252,8 @@ void ExtendMenu(X86Context& ctx, uint32_t menu, uint32_t stream) {
 
 // ---- the levels
 // The mission list as TMapSequencer holds it: the count at +4, the array at +8, and 0x2C bytes to an entry: the map's name
-// (a TString, whose first field is the text) at +0, the level's name for the menus at +0x10, the special flag at +0x28.
+// (a TString, whose first field is the text) at +0, the line's parameters at +8 ("nocopydialog:1 AbilityLevel:1 secretcount:2
+// introtext=..."), the level's name for the menus at +0x10, the special flag at +0x28.
 std::vector<levels::Entry> Table(X86Context& ctx) {
     std::vector<levels::Entry> table;
     const uint32_t seq = kernel::CallGuest(ctx, kGetMapSequencer, {});
@@ -260,7 +261,17 @@ std::vector<levels::Entry> Table(X86Context& ctx) {
     const uint32_t count = kernel::R32(seq + 4), array = kernel::R32(seq + 8);
     for (uint32_t i = 0; i < count && array; i++) {
         const uint32_t e = array + i * 0x2C;
-        table.push_back({kernel::ReadCString(kernel::R32(e), 64), R8(e + 0x28) != 0});
+        const uint32_t params = kernel::R32(e + 8);
+        table.push_back({kernel::ReadCString(kernel::R32(e), 64), R8(e + 0x28) != 0,
+                         params ? levels::SecretCount(kernel::ReadCString(params, 1024)) : 0});
+    }
+    static bool logged = false;  // the totals, once: they come from the game's own list, so they say if the parameters were read
+    if (!logged && !table.empty()) {
+        logged = true;
+        size_t with = 0, story = 0;
+        for (const levels::Entry& e : table) story += e.special ? 0 : 1;
+        const int total = levels::TotalSecrets(table, &with);
+        LOGR("extras: mission list: %zu entries, %zu story levels, %d secrets in %zu levels", table.size(), story, total, with);
     }
     return table;
 }
