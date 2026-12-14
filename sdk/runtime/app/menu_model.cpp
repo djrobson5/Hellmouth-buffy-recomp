@@ -9,11 +9,13 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "core/guide.h"
+
 namespace app::menu {
 
 namespace {
 
-const char* const kPageNames[4] = {"PICTURE", "CONTROLS", "GAME", "ACHIEVEMENTS"};
+const char* const kPageNames[5] = {"PICTURE", "CONTROLS", "GAME", "ACHIEVEMENTS", "GUIDE"};
 constexpr uint32_t kF10 = 0x79;
 
 bool NumberChoices(const cfg::Desc& d) {
@@ -109,6 +111,14 @@ void Menu::ClampFocus() {
     kscroll_ = std::clamp(kscroll_, 0, std::max(0, KeyRowCount() - kVisibleRows));
     ScrollTo(kscroll_, krow_);
     kslot_ = std::clamp(kslot_, 0, Slots(krow_) - 1);
+    if (guide_) {
+        gpart_ = std::clamp(gpart_, 0, int(guide_->parts.size()) - 1);
+        const int rows = int(guide_->toc.size());
+        gfocus_ = std::clamp(gfocus_, 0, std::max(0, rows - 1));
+        gcscroll_ = std::clamp(gcscroll_, 0, std::max(0, rows - kGuideRows));
+        if (gfocus_ < gcscroll_) gcscroll_ = gfocus_;
+        if (gfocus_ >= gcscroll_ + kGuideRows) gcscroll_ = gfocus_ - kGuideRows + 1;
+    }
 }
 
 int Menu::Slots(int row) const {
@@ -118,6 +128,7 @@ int Menu::Slots(int row) const {
 }
 
 void Menu::Refresh() {
+    SyncGuide();
     list_ = env_.settings ? env_.settings() : std::vector<cfg::Desc>();
     ach_ = env_.achievements ? env_.achievements() : std::vector<AchRow>();
     for (auto& v : items_) v.clear();
@@ -143,6 +154,7 @@ void Menu::Refresh() {
     pages_.clear();
     for (int p = 0; p < 4; p++)
         if (!items_[p].empty()) pages_.push_back({p, kPageNames[p]});
+    if (guide_) pages_.push_back({kGuidePage, kPageNames[kGuidePage]});
     if (std::none_of(pages_.begin(), pages_.end(), [&](const PageView& v) { return v.id == page_; })) {
         page_ = pages_.empty() ? 0 : pages_[0].id;
         focus_ = scroll_ = 0;
@@ -179,6 +191,11 @@ void Menu::SetChoice(const cfg::Desc& d, int i) {
 
 void Menu::NotifyChanged(const cfg::Desc& d) {
     dirty_ = true;
+    // another text size makes the part another height: the block at the top now is the one to have at the top once the painter has said how it lays out
+    if (std::strcmp(d.section, "menu") == 0 && std::strcmp(d.key, "guide_text_size") == 0) {
+        gpend_ = GuideTopBlock();
+        glay_ok_ = false;
+    }
     if (env_.setting_changed) env_.setting_changed(d);
 }
 
@@ -289,6 +306,7 @@ Result Menu::Open(double now, Source how) {
     StopCapture();
     dialog_ = Dialog::None;
     keys_screen_ = false;
+    gcontents_ = false;
     ClearNote();
     Refresh();
     Result r = R(audio::MenuCue::Open);
@@ -297,12 +315,14 @@ Result Menu::Open(double now, Source how) {
 }
 
 Result Menu::FinishClose(double now) {
+    SavePlace();
     from_ = Transition(now);
     from_at_ = now;
     open_ = false;
     StopCapture();
     dialog_ = Dialog::None;
     keys_screen_ = false;
+    gcontents_ = false;
     ClearNote();
     Result r = R(audio::MenuCue::Close);
     r.closed = true;
@@ -400,6 +420,8 @@ Result Menu::Activate(double now) {
 }
 
 Result Menu::GoPageId(int id) {
+    if (page_ == kGuidePage && id != page_) SavePlace();
+    gcontents_ = false;
     page_ = id;
     focus_ = scroll_ = 0;
     keys_screen_ = false;
@@ -432,7 +454,9 @@ Result Menu::ListPress(Button b, double now) {
             dialog_ = Dialog::Quit;
             dialog_sel_ = 1;
             return R(audio::MenuCue::Dialog);
-        case Button::Remove: break;
+        case Button::Remove:
+        case Button::ScreenPrev:
+        case Button::ScreenNext: break;
     }
     return {};
 }
@@ -504,6 +528,8 @@ Result Menu::KeysPress(Button b, double now) {
             dialog_ = Dialog::Quit;
             dialog_sel_ = 1;
             return R(audio::MenuCue::Dialog);
+        case Button::ScreenPrev:
+        case Button::ScreenNext: break;
     }
     return {};
 }
@@ -561,6 +587,7 @@ Result Menu::AnswerDialog(bool yes, double now) {
         return R(audio::MenuCue::Off);
     }
     if (d == Dialog::Quit) {  // the menu stays up while the program ends
+        SavePlace();
         Result r = R(audio::MenuCue::Close);
         r.quit_game = true;
         r.save = TakeDirty();
@@ -606,10 +633,12 @@ Result Menu::Press(Button b, Source s, double now) {
             default: return {};
         }
     }
+    if (page_ == kGuidePage) return GuidePress(b, now);
     return keys_screen_ ? KeysPress(b, now) : ListPress(b, now);
 }
 
 Result Menu::PickRow(int item, double now) {
+    if (open_ && page_ == kGuidePage && dialog_ == Dialog::None) return GuidePick(item, now);
     if (!open_ || keys_screen_ || dialog_ != Dialog::None || item < 0 || item >= ItemCount()) return {};
     source_ = Source::Mouse;
     if (item != focus_) {
@@ -648,9 +677,17 @@ Result Menu::PickSlot(int row, int slot, double now) {
 }
 
 Result Menu::Scroll(int rows, double now) {
-    (void)now;
     if (!open_ || cap_.on || dialog_ != Dialog::None || rows == 0) return {};
     source_ = Source::Mouse;
+    if (page_ == kGuidePage) {
+        if (!guide_) return {};
+        if (!gcontents_) return GuideScrollTo(gtarget_ + float(rows) * GuideLine(), now, true);
+        const int n = int(guide_->toc.size()), to = std::clamp(gcscroll_ + rows, 0, std::max(0, n - kGuideRows));
+        if (to == gcscroll_) return {};
+        gcscroll_ = to;
+        gfocus_ = std::clamp(gfocus_, gcscroll_, gcscroll_ + kGuideRows - 1);
+        return R(audio::MenuCue::Move);
+    }
     int& scroll = keys_screen_ ? kscroll_ : scroll_;
     const int count = keys_screen_ ? KeyRowCount() : ItemCount();
     const int to = std::clamp(scroll + rows, 0, std::max(0, count - kVisibleRows));
@@ -713,6 +750,277 @@ Result Menu::ToggleSounds(double now) {
     return R(*d.flag ? audio::MenuCue::On : audio::MenuCue::Off);  // R asks the setting as it is now: turned off, it is silent
 }
 
+// ---- the Guide page ----
+
+namespace {
+constexpr float kDefaultLine = 27;  // a line of text when the painter has not said (design units)
+const char kArrow[] = "\xE2\x86\x92";
+}  // namespace
+
+// the guide the game has now: the first time one is seen (and when it changes) your place is read, so that the page opens where the last read stopped
+void Menu::SyncGuide() {
+    std::shared_ptr<const guide::Doc> g = env_.guide ? env_.guide() : nullptr;
+    if (g && g->parts.empty()) g = nullptr;
+    if (g == guide_) return;
+    guide_ = g;
+    gpart_ = 0;
+    gcontents_ = false;
+    gfocus_ = gcscroll_ = 0;
+    gtarget_ = gfrom_ = 0;
+    gfrom_at_ = 0;
+    glay_ok_ = false;
+    gpend_ = -1;
+    gtop_ = 0;
+    gsaved_.clear();
+    if (!guide_) return;
+    guide::Place place;
+    int block = 0;
+    if (env_.guide_place && guide::ParsePlace(env_.guide_place(), place)) {
+        const int part = guide::PartOf(*guide_, place);
+        if (part >= 0) {
+            gpart_ = part;
+            block = place.block;
+        }
+    }
+    gtop_ = block;
+    gpend_ = block > 0 ? block : -1;
+    gsaved_ = guide::FormatPlace(guide::PlaceOf(*guide_, gpart_, block));
+}
+
+void Menu::SavePlace() {
+    if (!guide_ || !env_.guide_place_save) return;
+    const std::string text = guide::FormatPlace(guide::PlaceOf(*guide_, gpart_, GuideTopBlock()));
+    if (text == gsaved_) return;
+    gsaved_ = text;
+    env_.guide_place_save(text);
+}
+
+int Menu::GuideTextSize() const {
+    for (const cfg::Desc& d : list_)
+        if (d.value && std::strcmp(d.section, "menu") == 0 && std::strcmp(d.key, "guide_text_size") == 0) return std::clamp(int(*d.value), 0, 2);
+    return 1;
+}
+
+bool Menu::GuideReading() const { return open_ && guide_ && page_ == kGuidePage && !gcontents_ && dialog_ == Dialog::None && !cap_.on; }
+
+Button Menu::SpaceButton(bool shift) const { return GuideReading() ? (shift ? Button::ScreenPrev : Button::ScreenNext) : Button::Accept; }
+
+float Menu::GuideScroll(double now) const {
+    const float k = 1.0f - std::exp(-float(std::max(0.0, now - gfrom_at_)) / float(kGuideEaseSeconds));
+    return gfrom_ + (gtarget_ - gfrom_) * k;
+}
+
+float Menu::GuideMax() const { return glay_ok_ ? std::max(0.0f, glay_.content - glay_.view) : 0.0f; }
+float Menu::GuideLine() const { return glay_ok_ && glay_.line > 0 ? glay_.line : kDefaultLine; }
+
+int Menu::GuideTopBlock() const {
+    if (!glay_ok_ || glay_.blocks.empty()) return gpend_ >= 0 ? gpend_ : gtop_;
+    int top = 0;
+    for (size_t i = 0; i < glay_.blocks.size(); i++)
+        if (glay_.blocks[i] <= gtarget_ + 1.0f) top = int(i);
+    return top;
+}
+
+void Menu::SetGuideLayout(const GuideLayout& l, double now) {
+    if (!guide_ || l.part != gpart_ || l.size != GuideTextSize()) return;
+    glay_ = l;
+    glay_ok_ = true;
+    if (gpend_ >= 0) {  // a place restored, or a text size changed: the block that was at the top goes there again
+        const float at = glay_.blocks.empty() ? 0.0f : glay_.blocks[size_t(std::clamp(gpend_, 0, int(glay_.blocks.size()) - 1))];
+        gpend_ = -1;
+        gtarget_ = gfrom_ = std::clamp(at, 0.0f, GuideMax());
+        gfrom_at_ = now;
+        return;
+    }
+    gtarget_ = std::clamp(gtarget_, 0.0f, GuideMax());
+    gfrom_ = std::clamp(gfrom_, 0.0f, GuideMax());
+}
+
+void Menu::GuideMoveTo(float target, double now) {
+    gfrom_ = GuideScroll(now);
+    gfrom_at_ = now;
+    gtarget_ = std::clamp(target, 0.0f, GuideMax());
+}
+
+Result Menu::GuideScrollTo(float target, double now, bool sound) {
+    if (!glay_ok_) return {};
+    const float to = std::clamp(target, 0.0f, GuideMax());
+    if (std::fabs(to - gtarget_) < 0.01f) return sound ? R(audio::MenuCue::Edge) : Result{};
+    GuideMoveTo(to, now);
+    return sound ? R(audio::MenuCue::Move) : Result{};
+}
+
+Result Menu::GuideScrollBy(float px, Source s, double now) {
+    if (!GuideReading() || px == 0) return {};
+    source_ = s;
+    return GuideScrollTo(gtarget_ + px, now, false);
+}
+
+Result Menu::GoPart(int to, audio::MenuCue cue) {
+    if (!guide_ || to < 0 || to >= int(guide_->parts.size())) return R(audio::MenuCue::Edge);
+    gcontents_ = false;
+    if (to != gpart_) {
+        gpart_ = to;
+        gtarget_ = gfrom_ = 0;
+        glay_ok_ = false;
+        gpend_ = -1;
+        gtop_ = 0;
+        SavePlace();
+    }
+    return R(cue);
+}
+
+Result Menu::PickGuidePart(int part, double now) {
+    (void)now;
+    if (!open_ || page_ != kGuidePage || dialog_ != Dialog::None || !guide_ || part < 0 || part >= int(guide_->parts.size())) return {};
+    source_ = Source::Mouse;
+    if (part == gpart_ && !gcontents_) return {};
+    return GoPart(part, audio::MenuCue::Page);
+}
+
+// the row of the contents that holds the part being read
+int Menu::GuideEntryOfPart() const {
+    const int heading = guide_->parts[size_t(gpart_)].heading;
+    for (size_t i = 0; i < guide_->toc.size(); i++)
+        if (guide_->toc[i].heading == heading) return int(i);
+    return 0;
+}
+
+Result Menu::GuideOpenContents() {
+    gcontents_ = true;
+    gfocus_ = GuideEntryOfPart();
+    gcscroll_ = std::clamp(gfocus_ - kGuideRows / 2, 0, std::max(0, int(guide_->toc.size()) - kGuideRows));
+    ClearNote();
+    return R(audio::MenuCue::Select);
+}
+
+// the focused row of the contents is read (the part being read again: just back to the reader, as it was)
+Result Menu::GuideOpenEntry(double now) {
+    (void)now;
+    const int part = guide_->toc[size_t(gfocus_)].part;
+    if (part == gpart_) {
+        gcontents_ = false;
+        return R(audio::MenuCue::Select);
+    }
+    return GoPart(part, audio::MenuCue::Select);
+}
+
+Result Menu::GuidePick(int row, double now) {
+    if (!guide_ || !gcontents_ || row < 0 || row >= int(guide_->toc.size())) return {};
+    source_ = Source::Mouse;
+    if (row != gfocus_) {
+        gfocus_ = row;
+        if (gfocus_ < gcscroll_) gcscroll_ = gfocus_;
+        if (gfocus_ >= gcscroll_ + kGuideRows) gcscroll_ = gfocus_ - kGuideRows + 1;
+        return R(audio::MenuCue::Move);
+    }
+    return GuideOpenEntry(now);
+}
+
+Result Menu::GuideContentsPress(Button b, double now) {
+    const int n = int(guide_->toc.size());
+    switch (b) {
+        case Button::Up:
+        case Button::Down: {
+            const int to = gfocus_ + (b == Button::Up ? -1 : 1);
+            if (to < 0 || to >= n) return R(audio::MenuCue::Edge);
+            gfocus_ = to;
+            if (gfocus_ < gcscroll_) gcscroll_ = gfocus_;
+            if (gfocus_ >= gcscroll_ + kGuideRows) gcscroll_ = gfocus_ - kGuideRows + 1;
+            return R(audio::MenuCue::Move);
+        }
+        case Button::Accept: return GuideOpenEntry(now);
+        case Button::Remove:
+        case Button::Back:
+            gcontents_ = false;
+            return R(audio::MenuCue::Off);
+        default: return {};
+    }
+}
+
+Result Menu::GuidePress(Button b, double now) {
+    if (!guide_) return {};
+    switch (b) {
+        case Button::PagePrev: return GoPage(-1);
+        case Button::PageNext: return GoPage(1);
+        case Button::Menu: return FinishClose(now);
+        case Button::Quit:
+            dialog_ = Dialog::Quit;
+            dialog_sel_ = 1;
+            return R(audio::MenuCue::Dialog);
+        default: break;
+    }
+    if (gcontents_) return GuideContentsPress(b, now);
+    const float line = GuideLine(), screen = std::max(line, glay_.view - line);
+    switch (b) {
+        case Button::Up: return GuideScrollTo(gtarget_ - float(kGuideLines) * line, now, true);
+        case Button::Down: return GuideScrollTo(gtarget_ + float(kGuideLines) * line, now, true);
+        case Button::ScreenPrev: return GuideScrollTo(gtarget_ - screen, now, true);
+        case Button::ScreenNext: return GuideScrollTo(gtarget_ + screen, now, true);
+        case Button::Left: return GoPart(gpart_ - 1, audio::MenuCue::Page);
+        case Button::Right: return GoPart(gpart_ + 1, audio::MenuCue::Page);
+        case Button::Remove: return GuideOpenContents();
+        case Button::Back: return FinishClose(now);
+        default: return {};
+    }
+}
+
+bool Menu::MoreAbove() const {
+    if (page_ == kGuidePage) return guide_ && (gcontents_ ? gcscroll_ > 0 : glay_ok_ && gtarget_ > 0.5f);
+    return (keys_screen_ ? kscroll_ : scroll_) > 0;
+}
+
+bool Menu::MoreBelow() const {
+    if (page_ == kGuidePage) return guide_ && (gcontents_ ? gcscroll_ + kGuideRows < int(guide_->toc.size()) : glay_ok_ && gtarget_ < GuideMax() - 0.5f);
+    return (keys_screen_ ? kscroll_ : scroll_) + kVisibleRows < (keys_screen_ ? KeyRowCount() : ItemCount());
+}
+
+GuideReaderView Menu::GuideReader() const {
+    GuideReaderView r;
+    if (!guide_) return r;
+    const int p = gpart_;
+    r.part = &guide_->parts[size_t(p)];
+    r.crumb = guide_->Crumb(p);
+    const std::pair<int, int> range = guide_->Section(p);
+    r.part_of = "PART " + std::to_string(p - range.first + 1) + " OF " + std::to_string(range.second - range.first + 1);
+    r.end = p + 1 < int(guide_->parts.size()) ? std::string(kArrow) + "  NEXT: " + guide_->Crumb(p + 1) : "END OF THE GUIDE";
+    return r;
+}
+
+GuideSideView Menu::GuideSide() const {
+    GuideSideView v;
+    if (!guide_) return v;
+    const bool pad = source_ == Source::Pad;
+    // the contents shows the section of the row with the focus; the reader, the one being read
+    const int p = gcontents_ ? guide_->toc[size_t(gfocus_)].part : gpart_;
+    v.title = guide_->SectionTitle(p);
+    v.facts = guide_->Facts(p);
+    const std::pair<int, int> range = guide_->Section(p);
+    for (int i = range.first; i <= range.second; i++) v.parts.push_back({guide_->parts[size_t(i)].title, i, i == gpart_});
+    if (gcontents_) {
+        v.kicker = "CONTENTS  \xC2\xB7  " + std::to_string(gfocus_ + 1) + " OF " + std::to_string(guide_->toc.size());
+        v.foot = std::string(pad ? "A" : "ENTER") + "  OPENS IT  \xC2\xB7  " + (pad ? "B" : "ESC") + "  BACK TO THE GUIDE";
+    } else {
+        v.kicker = guide_->author.empty() ? "GUIDE" : "GUIDE  \xC2\xB7  BY " + guide::Upper(guide_->author);
+        v.foot = "X  CONTENTS  \xC2\xB7  YOUR PLACE IS KEPT";
+    }
+    return v;
+}
+
+std::string Menu::GuideCredit() const { return guide_ ? guide_->Credit() : std::string(); }
+
+int Menu::GuideRowCount() const { return guide_ ? int(guide_->toc.size()) : 0; }
+
+GuideRowView Menu::GuideRowAt(int row) const {
+    GuideRowView v;
+    if (!guide_ || row < 0 || row >= int(guide_->toc.size())) return v;
+    const guide::Entry& e = guide_->toc[size_t(row)];
+    v.label = e.title;
+    v.level = e.level;
+    v.here = e.heading == guide_->parts[size_t(gpart_)].heading;
+    return v;
+}
+
 // ---- hints and the side panel ----
 
 std::vector<Hint> Menu::Hints() const {
@@ -726,6 +1034,16 @@ std::vector<Hint> Menu::Hints() const {
     if (cap_.on) return {pad ? h({"B", ""}, "Cancel") : h({"F10", ""}, "Cancel")};
     if (dialog_ != Dialog::None) return {h(accept, "Choose"), h(back, "Cancel")};
     std::vector<Hint> out;
+    if (page_ == kGuidePage) {
+        if (gcontents_) {
+            out = {h(accept, "Open"), h(back, "Back to the guide")};
+        } else {
+            out = {h({"\xE2\x86\x91\xE2\x86\x93", ""}, "Scroll"), h({pad ? "LT/RT" : "Space", ""}, "A screen"), h({"\xE2\x86\x90\xE2\x86\x92", ""}, "Previous / next part"),
+                   h(remove, "Contents"), h(back, "Back to the game")};
+        }
+        if (pages_.size() > 1) out.push_back(pages);
+        return out;
+    }
     if (keys_screen_) {
         out = {h(accept, krow_ == int(keys::kCount) ? "Reset" : "Change"), h(remove, "Remove"), h(back, "Back to Controls")};
     } else {
@@ -754,10 +1072,18 @@ Panel Menu::Info() const {
                          : "\xE2\x86\x90 \xE2\x86\x92  CHOOSE A KEY  \xC2\xB7  " + A + " CHANGE  \xC2\xB7  X REMOVE";
         return p;
     }
+    if (page_ == kGuidePage) {
+        const GuideSideView v = GuideSide();
+        p.label = v.title;
+        p.kicker = v.kicker;
+        p.foot = v.foot;
+        return p;
+    }
     const Row r = ItemRow(focus_);
     p.label = r.label;
     p.help = r.help;
     if (page_ == 3) {
+        if (!env_.achievements_credit.empty()) p.help += (p.help.empty() ? "" : "\n") + env_.achievements_credit;
         int earned = 0;
         for (const AchRow& a : ach_) earned += a.earned;
         p.kicker = std::to_string(earned) + " OF " + std::to_string(ach_.size()) + " EARNED";

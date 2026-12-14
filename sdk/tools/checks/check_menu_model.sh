@@ -10,8 +10,8 @@
 source "$(dirname "$0")/common.sh"
 check_begin menu-model
 need_toml
-clang++ -std=c++20 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -I"$RT" -isystem "$TOML_INCLUDE" \
-    "$HERE/menu_model_check.cpp" "$RT/app/menu_model.cpp" "$RT/app/settings_list.cpp" "$RT/core/settings_file.cpp" "$HERE/fixture/game_info.cpp" \
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -I"$RT" -isystem "$TOML_INCLUDE" -DGUIDE_FIXTURE="\"$HERE/fixture/guide.md\"" \
+    "$HERE/menu_model_check.cpp" "$RT/app/menu_model.cpp" "$RT/app/settings_list.cpp" "$RT/core/settings_file.cpp" "$RT/core/guide.cpp" "$HERE/fixture/game_info.cpp" \
     -o "$O/menu_model_check" || { echo "FAIL  menu_model_check does not compile"; exit 1; }
 rc=0
 "$O/menu_model_check" || rc=1

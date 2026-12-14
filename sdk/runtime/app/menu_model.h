@@ -2,19 +2,21 @@
 // The in-game menu's state and rules, with no drawing in it: the pages and their rows (from the settings list, as the menu shows it
 // on this platform), which row has the focus and the window of rows showing, a value changed with the arrows, the keyboard keys
 // screen (a row for each action, its keys and a slot for one more, waiting for a key, binding, taking a key away, putting them all back),
-// the quit and reset questions, which button hints to show (what the player last used), the open and close transition, and which
-// sound each event calls for. A painter (app/overlay.cpp) turns buttons and keys into events and paints what is asked of it; the
+// the quit and reset questions, the Guide page (the reader, the contents, your place and the text size: the part is read from core/guide.h),
+// which button hints to show (what the player last used), the open and close transition, and which sound each event calls for. A painter (app/overlay.cpp) turns buttons and keys into events and paints what is asked of it; the
 // model never reads a clock, a window or a setting by itself: time comes in with each event, the rest through Env.
 //
 // Not here: reading the controller and the window's messages, the keys held down since the menu opened (the painter's masks), the
 // pointer, saving the settings (the model says when: Result::save), and drawing.
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "app/app.h"
 #include "audio/menu_cue.h"
+#include "core/guide.h"
 #include "core/key_edit.h"
 
 namespace app::menu {
@@ -24,6 +26,10 @@ constexpr double kCaptureSeconds = 5;      // a wait for a key ends after this l
 constexpr double kNoteSeconds = 6;         // a note stays this long
 constexpr double kTransitionSeconds = 0.15;  // fully closed to fully open (Q377)
 constexpr double kBindGuardSeconds = 0.4;  // a click this soon after a key was bound is the one that bound it
+constexpr int kGuidePage = 4;              // the Guide page's id (0 picture, 1 controls, 2 game, 3 achievements)
+constexpr int kGuideRows = 7;              // rows of the guide's contents showing at once
+constexpr int kGuideLines = 3;             // lines a press of up or down scrolls the reader
+constexpr double kGuideEaseSeconds = 0.06; // a scroll of the reader settles this fast (the time constant of its ease)
 
 // the sound an event calls for. Adjust: value 0..1 is where the slider or choice now stands.
 struct Sound {
@@ -35,8 +41,9 @@ struct Sound {
 enum class Source : uint8_t { Pad, Key, Mouse };
 
 // The buttons the menu knows, whatever pressed them: Accept is Enter, Space or A; Back is Esc, Backspace or B; Remove is X or Delete;
-// Quit is Y; PagePrev and PageNext are Q and E, Page Up and Down, LB and RB; Menu is F10 or Start.
-enum class Button : uint8_t { Up, Down, Left, Right, Accept, Back, Remove, Quit, PagePrev, PageNext, Menu };
+// Quit is Y; PagePrev and PageNext are Q and E, Page Up and Down, LB and RB; Menu is F10 or Start. ScreenPrev and ScreenNext (LT and RT, and Space
+// when the Guide's reader is up: Menu::SpaceButton) scroll the reader a screen; nothing else uses them.
+enum class Button : uint8_t { Up, Down, Left, Right, Accept, Back, Remove, Quit, PagePrev, PageNext, Menu, ScreenPrev, ScreenNext };
 
 // What an event did, besides the sound.
 struct Result {
@@ -78,11 +85,15 @@ struct Env {
     std::function<bool()> keyboard_on;                      // [keyboard] enabled: the key list is there only then
     std::function<bool()> sounds_on;                        // [audio] menu_sounds; asked after a change, so turning it off is silent
     std::function<std::vector<AchRow>()> achievements;      // the Achievements page (none: no page)
+    std::string achievements_credit;                        // GameInfo::achievements_credit: under the description on that page
     std::function<keys::Map()> keys_now;                    // keys::Current
     std::function<std::string(uint32_t)> default_keys;      // DefaultKeys: an action's keys as the settings file has them by default
     std::function<void(const keys::Map&, const keys::Outcome&)> keys_apply;  // make these the keys (keys::Apply with the touched actions) and log
     std::function<void(const cfg::Desc&)> setting_changed;  // the menu changed this setting (the value is already set)
     std::vector<ActionRow> actions;                         // button rows (none: none)
+    std::function<std::shared_ptr<const guide::Doc>()> guide;  // the game's guide (null for none: the menu has no Guide page)
+    std::function<std::string()> guide_place;               // the text of the place file (guide::FormatPlace), empty for none
+    std::function<void(const std::string&)> guide_place_save;  // write it: the place changed (a part, the menu closing, another page)
 };
 
 enum class RowKind : uint8_t { Bool, Slider, Choice, Link, Achievement, Action };
@@ -126,8 +137,44 @@ struct Panel {
     std::string label, help, kicker, foot;
 };
 
+// What the painter learned of the part it drew, in the design's units, for the scrolling the model does. It is of one part at one text size; the model
+// ignores one of any other (the frame before a part or the size changed).
+struct GuideLayout {
+    int part = -1;
+    int size = -1;                // the text size it was made at (Menu::GuideTextSize)
+    float content = 0;            // the height of everything that scrolls
+    float view = 0;               // the height of the window it scrolls in
+    float line = 0;               // one line of the text
+    std::vector<float> blocks;    // where each block of the part starts
+};
+
+// the reader's two lines above the text, the end of it, and what is drawn from the part itself
+struct GuideReaderView {
+    std::string crumb;     // "LEVEL  ›  PART"
+    std::string part_of;   // "PART 2 OF 5"
+    std::string end;       // "→  NEXT: LEVEL  ›  PART" or "END OF THE GUIDE"
+    const guide::Part* part = nullptr;
+};
+// a row of the contents
+struct GuideRowView {
+    std::string label;
+    int level = 0;        // the heading's depth: 1 to 3; 0 for the text before the first heading
+    bool here = false;    // the part being read starts here
+};
+// the right panel
+struct GuidePartRow {
+    std::string label;
+    int part = 0;
+    bool current = false;
+};
+struct GuideSideView {
+    std::string kicker, title, foot;
+    const guide::Block* facts = nullptr;  // the ##'s facts box
+    std::vector<GuidePartRow> parts;      // the parts of the section
+};
+
 struct PageView {
-    int id = 0;               // 0 picture, 1 controls, 2 game, 3 achievements
+    int id = 0;               // 0 picture, 1 controls, 2 game, 3 achievements, 4 guide
     const char* name = "";    // "PICTURE"
 };
 
@@ -158,6 +205,7 @@ public:
     Result PickPage(int page_id, double now);       // a tab
     Result PickSlot(int row, int slot, double now); // a click on a key (or +) of the key list, or the reset row
     Result PickDialog(bool yes, double now);
+    Result PickGuidePart(int part, double now);     // a click on a part of the right panel's list: reads it (from the contents too)
     // The wheel, and the MORE marks: the window of rows moves by `rows` (negative: up), on the list or the key list, as far as there are rows; the focus follows
     // when it is left outside, to the nearest row showing, so it stays in sight. Nothing at either end (and nothing sounding), while waiting for a key, or with a
     // question up.
@@ -170,6 +218,30 @@ public:
     bool SoundsOn() const;
     Result ToggleSounds(double now);
 
+    // ---- the Guide page ----
+    // The page is there when the game has a guide (Env::guide). Its reader scrolls in the design's units; how tall the text is, is for the painter to
+    // say (SetGuideLayout, after each frame it draws the page), and until it has, a scroll does nothing. The place (a part and the block at the top) is
+    // read when the guide is first seen, and written (Env::guide_place_save) when the part changes, the page is left, or the menu closes.
+    bool HasGuide() const { return guide_ != nullptr; }
+    const guide::Doc* GuideDoc() const { return guide_.get(); }
+    bool GuideReading() const;     // the reader is showing (the Guide page, not its contents, no question up): Space is a screen of scrolling here
+    bool GuideContents() const { return page_ == kGuidePage && gcontents_; }
+    Button SpaceButton(bool shift) const;  // what the Space key is: Accept, but ScreenNext (ScreenPrev with Shift) in the reader
+    int GuidePart() const { return gpart_; }
+    int GuideTextSize() const;     // 0 small, 1 medium, 2 large ([menu] guide_text_size)
+    float GuideScroll(double now) const;   // where the text is drawn
+    int GuideTopBlock() const;     // the block at the top, as the place keeps it
+    void SetGuideLayout(const GuideLayout& layout, double now);
+    // the right stick and the wheel: a smooth scroll by `px`, no sound (the keys and the shoulder triggers go through Press)
+    Result GuideScrollBy(float px, Source s, double now);
+    GuideReaderView GuideReader() const;
+    GuideSideView GuideSide() const;
+    std::string GuideCredit() const;
+    int GuideRowCount() const;
+    GuideRowView GuideRowAt(int row) const;
+    int GuideFocus() const { return gfocus_; }       // the contents' row with the focus
+    int GuideRowScroll() const { return gcscroll_; }
+
     // Rebuild the rows from the settings now (the painter may do this each frame; Open and every change do it).
     void Refresh();
 
@@ -180,8 +252,8 @@ public:
     Row ItemRow(int item) const;
     int Focus() const { return focus_; }
     int Scroll() const { return scroll_; }
-    bool MoreAbove() const { return (keys_screen_ ? kscroll_ : scroll_) > 0; }
-    bool MoreBelow() const { return (keys_screen_ ? kscroll_ : scroll_) + kVisibleRows < (keys_screen_ ? KeyRowCount() : ItemCount()); }
+    bool MoreAbove() const;
+    bool MoreBelow() const;
 
     bool KeysScreen() const { return keys_screen_; }
     int KeyRowCount() const { return int(keys::kCount) + 1; }
@@ -241,6 +313,19 @@ private:
     Result StartCapture(int row, int slot, double now);
     Result AnswerDialog(bool yes, double now);
     Result ListPress(Button b, double now);
+    Result GuidePress(Button b, double now);
+    Result GuideContentsPress(Button b, double now);
+    Result GuideScrollTo(float target, double now, bool sound);
+    void GuideMoveTo(float target, double now);
+    float GuideMax() const;
+    float GuideLine() const;
+    Result GoPart(int to, audio::MenuCue cue);
+    Result GuideOpenContents();
+    Result GuideOpenEntry(double now);
+    Result GuidePick(int row, double now);
+    int GuideEntryOfPart() const;
+    void SyncGuide();
+    void SavePlace();
     void SetBool(const cfg::Desc& d, bool v);
     void NotifyChanged(const cfg::Desc& d);
     int ChoiceIndex(const cfg::Desc& d) const;
@@ -249,7 +334,7 @@ private:
     Env env_;
     std::vector<cfg::Desc> list_;
     std::vector<AchRow> ach_;
-    std::vector<Item> items_[4];
+    std::vector<Item> items_[5];
     std::vector<PageView> pages_;
     bool open_ = false;
     int page_ = 0, focus_ = 0, scroll_ = 0;
@@ -264,6 +349,18 @@ private:
     double last_bind_ = -1e9;
     Source source_ = Source::Key;
     bool dirty_ = false;
+    // the Guide page: the guide, the part being read and its scroll (where it is going, where it was and since when: eased between), what the painter
+    // has said of the part's height, the block to scroll to once it says (a restored place, a text size changed), the place as last written
+    std::shared_ptr<const guide::Doc> guide_;
+    int gpart_ = 0;
+    bool gcontents_ = false;
+    int gfocus_ = 0, gcscroll_ = 0;
+    float gtarget_ = 0, gfrom_ = 0;
+    double gfrom_at_ = 0;
+    GuideLayout glay_;
+    bool glay_ok_ = false;
+    int gpend_ = -1, gtop_ = 0;
+    std::string gsaved_;
     // the transition: where it was when the direction last changed, and when
     float from_ = 0;
     double from_at_ = 0;

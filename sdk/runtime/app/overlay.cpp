@@ -40,6 +40,7 @@
 #include "app/menu_paint.h"
 #include "app/overlay_font.h"
 #include "audio/menu_sound.h"
+#include "core/guide.h"
 #include "core/input.h"
 #include "core/key_edit.h"
 #include "core/keys.h"
@@ -131,6 +132,7 @@ menu::Menu& Model() {
             for (const ach::Entry& a : ach::Entries()) rows.push_back({a.title, a.desc, a.earned, a.when, a.id, a.points, a.count, a.target});
             return rows;
         };
+        if (kGame.achievements_credit) e.achievements_credit = kGame.achievements_credit;
         // the Game page's "Show a test note", right under Achievement notes (the setting is listed only for a game with achievements)
         e.actions.push_back({"achievements.notify", "Show a test note",
                              "Shows a note like the one an earned achievement gets, in the corner of the screen, to check that it shows (in a window or "
@@ -141,6 +143,13 @@ menu::Menu& Model() {
                                                               : "Shown, but Achievement notes is off: real ones will not show until it is on.",
                                                            !on};
                              }});
+        // the game's guide, if it has one (core/guide.h), and your place in it: a small file in the data folder, never in the app
+        e.guide = [] { return guide::Current(); };
+        e.guide_place = [] { return guide::ReadText(guide::PlaceFile(DataDir())); };
+        e.guide_place_save = [](const std::string& text) {
+            const std::filesystem::path file = guide::PlaceFile(DataDir());
+            if (!guide::WriteText(file, text)) LOGR("menu: the place in the guide could not be written to %s", file.string().c_str());
+        };
         e.keys_now = [] { return keys::Current(); };
         e.default_keys = [](uint32_t a) { return DefaultKeys(a); };
         e.keys_apply = ApplyKeys;
@@ -216,6 +225,8 @@ void FeedPads() {
         for (int i = 0; i < 8; i++) p.analog[i] = std::max(p.analog[i], q.analog[i]);
         if (std::abs(q.lx) > std::abs(p.lx)) p.lx = q.lx;
         if (std::abs(q.ly) > std::abs(p.ly)) p.ly = q.ly;
+        if (std::abs(q.rx) > std::abs(p.rx)) p.rx = q.rx;
+        if (std::abs(q.ry) > std::abs(p.ry)) p.ry = q.ry;
     }
     if (g_pads_fresh.exchange(false)) {
         last = p;
@@ -245,9 +256,20 @@ void FeedPads() {
                 int analog;
                 Button button;
             };
-            static const Face faces[] = {{0, Button::Accept}, {1, Button::Back}, {2, Button::Remove}, {3, Button::Quit}, {5, Button::PagePrev}, {4, Button::PageNext}};
+            // (the triggers, LT and RT, are a screen up and down in the Guide's reader; the model does nothing with them elsewhere)
+            static const Face faces[] = {{0, Button::Accept}, {1, Button::Back}, {2, Button::Remove}, {3, Button::Quit}, {5, Button::PagePrev}, {4, Button::PageNext},
+                                         {6, Button::ScreenPrev}, {7, Button::ScreenNext}};
             for (const Face& f : faces)
                 if (g_open.load() && analog_pressed(f.analog)) Apply(m.Press(f.button, menu::Source::Pad, now));
+            // the right stick scrolls the Guide's reader smoothly: up to kStickSpeed design units a second, from the dead zone out
+            static double stick_time = 0;
+            const double dt = std::clamp(now - stick_time, 0.0, 0.1);
+            stick_time = now;
+            if (g_open.load() && m.GuideReading() && std::abs(p.ry) > kDead) {
+                constexpr float kStickSpeed = 900.0f;
+                const float push = (float(std::abs(p.ry)) - float(kDead)) / (32767.0f - float(kDead));
+                Apply(m.GuideScrollBy((p.ry > 0 ? -1.0f : 1.0f) * push * kStickSpeed * float(dt), menu::Source::Pad, now));
+            }
             if (g_open.load() && (pressed(0x10) || (both && !both_was))) Apply(m.Press(Button::Menu, menu::Source::Pad, now));
         }
     }
@@ -272,17 +294,20 @@ void PollKeys(menu::Menu& m, double now) {
     static const Binding kBindings[] = {
         {ImGuiKey_UpArrow, Button::Up, true},       {ImGuiKey_DownArrow, Button::Down, true},       {ImGuiKey_LeftArrow, Button::Left, true},
         {ImGuiKey_RightArrow, Button::Right, true}, {ImGuiKey_Enter, Button::Accept, false},       {ImGuiKey_KeypadEnter, Button::Accept, false},
-        {ImGuiKey_Space, Button::Accept, false},    {ImGuiKey_Backspace, Button::Back, false},     {ImGuiKey_X, Button::Remove, false},
+        {ImGuiKey_Backspace, Button::Back, false},  {ImGuiKey_X, Button::Remove, false},
         {ImGuiKey_Delete, Button::Remove, false},   {ImGuiKey_Y, Button::Quit, false},             {ImGuiKey_Q, Button::PagePrev, false},
         {ImGuiKey_PageUp, Button::PagePrev, false}, {ImGuiKey_E, Button::PageNext, false},         {ImGuiKey_PageDown, Button::PageNext, false},
     };
     for (const Binding& b : kBindings)
         if (g_open.load() && ImGui::IsKeyPressed(b.key, b.repeat)) Apply(m.Press(b.button, menu::Source::Key, now));
+    // Space is Accept, except in the Guide's reader, where it is a screen down (with Shift, up): the model says which
+    if (g_open.load() && ImGui::IsKeyPressed(ImGuiKey_Space, false)) Apply(m.Press(m.SpaceButton(ImGui::GetIO().KeyShift), menu::Source::Key, now));
 }
 
 // XBE_MENU_OPEN=<screen>[:pad], for looking at the menu without pressing anything (screenshots, the draws' checks): a second or so into the run the
 // menu opens on that screen, with the keyboard's hints, or with the controller's after ":pad". Screens: picture, picture-scrolled, controls, game,
-// achievements, keys, keys-end, capture (waiting for a key), refused (a key the menu refuses, F6), quit, reset. Unset or empty: this does nothing.
+// achievements, guide (the Guide's reader, for a game that has one), guide-contents, keys, keys-end, capture (waiting for a key), refused (a key the menu
+// refuses, F6), quit, reset. Unset or empty: this does nothing.
 void DebugOpen(double now) {
     static const char* const env = std::getenv("XBE_MENU_OPEN");
     static bool done = !env || !*env;
@@ -317,6 +342,9 @@ void DebugOpen(double now) {
     } else if (screen == "achievements") {
         m.PickPage(3, now);
         m.Press(Button::Down, how, now);
+    } else if (screen == "guide" || screen == "guide-contents") {
+        m.PickPage(menu::kGuidePage, now);
+        if (screen == "guide-contents") m.Press(Button::Remove, how, now);
     } else if (screen == "keys" || screen == "keys-end" || screen == "capture" || screen == "refused") {
         to_keys();
         if (screen == "keys-end")
@@ -642,8 +670,11 @@ void DrawOverlay(double fps) {
         if ((pointer_ready && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) || io.MouseClicked[0]) m.PointerMoved();
         pointer_ready = true;
     }
-    // the wheel: a row for each notch (a trackpad's fractions add up to one)
-    if (g_open) {
+    // the wheel: a row for each notch (a trackpad's fractions add up to one); in the Guide's reader it scrolls smoothly, by what it turned
+    if (g_open && m.GuideReading()) {
+        wheel = 0;
+        if (io.MouseWheel != 0) Apply(m.GuideScrollBy(-io.MouseWheel * 80.0f, menu::Source::Mouse, now));
+    } else if (g_open) {
         wheel += io.MouseWheel;
         const int notches = int(wheel);
         if (notches) {
@@ -653,6 +684,8 @@ void DrawOverlay(double fps) {
     }
     std::vector<menu::Click> clicks;
     g_painter.Paint(in, clicks);
+    // what the painter learned of the reader's text (how tall it is), for the scrolling: the model reads it from the next press on
+    if (const menu::GuideLayout* layout = g_painter.GuideReport()) m.SetGuideLayout(*layout, now);
     for (const menu::Click& c : clicks) {
         if (!g_open) break;
         using menu::Click;
@@ -665,6 +698,8 @@ void DrawOverlay(double fps) {
             case Click::Sounds: Apply(m.ToggleSounds(now)); break;
             case Click::Scroll: Apply(m.Scroll(c.a, now)); break;
             case Click::Remove: Apply(m.RemoveSlot(c.a, c.b, now)); break;
+            case Click::GuideScreen: Apply(m.Press(c.a < 0 ? menu::Button::ScreenPrev : menu::Button::ScreenNext, menu::Source::Mouse, now)); break;
+            case Click::GuidePart: Apply(m.PickGuidePart(c.a, now)); break;
         }
     }
 }

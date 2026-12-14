@@ -46,11 +46,6 @@ void LayerKeepHeadroom(void* metal_layer, double headroom) {
     }
 }
 
-bool DockFitsIcon() {
-    if (@available(macOS 26.0, *)) return true;
-    return false;
-}
-
 }  // namespace host
 
 // what the green button and Window > Enter Full Screen (Control-Command-F) do instead of macOS's full screen

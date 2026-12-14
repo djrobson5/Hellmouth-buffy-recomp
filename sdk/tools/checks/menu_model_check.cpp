@@ -9,12 +9,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "app/achievement_notes.h"
 #include "app/menu_model.h"
+#include "core/guide.h"
 
 namespace app {
 // as the harness's Get(): the SDK's values, then what the game's declaration turns off
@@ -74,6 +76,9 @@ struct Rig {
     std::vector<uint32_t> touched;        // the actions each key change touched
     std::vector<std::string> unlisted;    // (never filled: a place for a check to look)
     std::vector<ActionRow> actions;       // button rows
+    std::shared_ptr<const guide::Doc> guide;  // the game's guide (none: no Guide page)
+    std::string place;                    // the place file's text
+    std::vector<std::string> place_writes;  // each text the menu wrote to it
 
     Rig() { Defaults(); }
     void Defaults() {
@@ -105,6 +110,12 @@ struct Rig {
         };
         e.setting_changed = [this](const cfg::Desc& d) { changed.push_back(Key(d)); };
         e.actions = actions;
+        e.guide = [this] { return guide; };
+        e.guide_place = [this] { return place; };
+        e.guide_place_save = [this](const std::string& t) {
+            place = t;
+            place_writes.push_back(t);
+        };
         return e;
     }
 };
@@ -157,6 +168,7 @@ void ToKeysScreen(Menu& m, double t) {
 }
 
 bool SameFloat(float a, float b) { return std::fabs(a - b) < 1e-4f; }
+bool SameFloat(float a, float b, float tolerance) { return std::fabs(a - b) < tolerance; }
 
 // a made up list with one setting of each kind of storage, under names the menu's lists have
 std::vector<cfg::Desc> MadeUp(app::Settings& s, bool& flag_choice, uint32_t& word, uint32_t& number, uint32_t& unoffered, std::string& text, uint32_t& whole,
@@ -226,6 +238,18 @@ int main() {
         m.Press(Button::Up, Source::Key, 0);
         m.Press(Button::Up, Source::Key, 0);
         Check(m.Info().foot.find("EARNED  \xC2\xB7  10 POINTS  \xC2\xB7  2026-12-01") == 0, p + "an earned row says so, its points and when");
+    }
+    {
+        Rig rig;
+        Env e = rig.MakeEnv();
+        e.achievements_credit = "List by someone.";
+        Menu m(e);
+        m.Open(0, Source::Key);
+        ToPage(m, 3, 0);
+        m.Press(Button::Down, Source::Key, 0);
+        Check(m.Info().help == "Do the second thing.\nList by someone.", "a credit line goes under the achievement's description");
+        ToPage(m, 0, 0);
+        Check(m.Info().help.find("List by someone.") == std::string::npos, "and only on the achievements page");
     }
     {
         Rig rig;
@@ -988,6 +1012,420 @@ int main() {
         Check(h.Update(true, 1.28) && !h.Update(true, 1.30) && h.Update(true, 1.33) && h.Update(true, 1.38), "held: after 0.275 s one press each 0.05 s");
         Check(h.Update(true, 5.0) && !h.Update(true, 5.0), "a long frame gives one press, not a burst");
         Check(!h.Update(false, 5.1) && h.Update(true, 5.2), "let go and pressed again: a press at once");
+    }
+
+    // ---- the Guide page ----
+    {
+        const std::string fixture = guide::ReadText(GUIDE_FIXTURE);
+        const auto doc = std::make_shared<const guide::Doc>(guide::Parse(fixture));
+        // the parts of the made up guide, by index (tools/checks/fixture/guide.md): 0 the first text, 1 Walkthrough, 2 The Salt Cellar, 3 Wren, 4 Tobias, 5 Wren (again),
+        // 6 Pews, 7 Bell, 8 Notes; and its contents' 12 rows: the first text, then each of the 11 headings
+        Check(doc->parts.size() == 9 && doc->toc.size() == 12, "the made up guide is as the guide check has it: 9 parts, 12 rows of contents");
+        auto layout = [](const Menu& m, std::vector<float> blocks, float content, float view = 300, float line = 27) {
+            GuideLayout l;
+            l.part = m.GuidePart();
+            l.size = m.GuideTextSize();
+            l.content = content;
+            l.view = view;
+            l.line = line;
+            l.blocks = std::move(blocks);
+            return l;
+        };
+        auto names = [](const Menu& m) {
+            std::string s;
+            for (const PageView& p : m.Pages()) s += std::string(s.empty() ? "" : ",") + p.name;
+            return s;
+        };
+        auto cues = [](const std::vector<Result>& rs) {
+            std::string s;
+            for (const Result& r : rs) s += std::to_string(int(r.sound.cue)) + " ";
+            return s;
+        };
+        (void)cues;
+
+        // without a guide there is no page, no setting, and nothing the new buttons do
+        {
+            Rig rig;
+            guide::SetCurrent(nullptr);
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            Check(!m.HasGuide() && names(m) == "PICTURE,CONTROLS,GAME,ACHIEVEMENTS" && m.PickPage(kGuidePage, 0).sound.cue == MenuCue::None && m.PageId() == 0,
+                  "no guide: no GUIDE page (the tabs are the four there were), and a click on one that is not there does nothing");
+            Check(IndexOf(m, "menu.guide_text_size") < 0 && (ToPage(m, 2, 0), IndexOf(m, "menu.guide_text_size") < 0), "no guide: the Game page has no Guide text size");
+            ToPage(m, 0, 0);
+            Check(m.SpaceButton(false) == Button::Accept && m.SpaceButton(true) == Button::Accept && !m.GuideReading(), "no guide: Space is Accept");
+            Check(m.Press(Button::ScreenNext, Source::Pad, 1).sound.cue == MenuCue::None && m.Press(Button::ScreenPrev, Source::Pad, 1).sound.cue == MenuCue::None,
+                  "the screen buttons do nothing on the settings pages");
+            m.Close(2);
+        }
+        // a guide with no parts is no guide
+        {
+            Rig rig;
+            rig.guide = std::make_shared<const guide::Doc>(guide::Parse("# Only a heading\n"));
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            Check(!m.HasGuide() && names(m) == "PICTURE,CONTROLS,GAME,ACHIEVEMENTS", "a guide with no parts has no page");
+        }
+
+        // the page, and the pages round it
+        for (bool windows : {false, true}) {
+            Rig rig;
+            rig.windows = windows;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            Check(m.HasGuide() && names(m) == "PICTURE,CONTROLS,GAME,ACHIEVEMENTS,GUIDE" && m.Pages().back().id == kGuidePage, std::string(windows ? "windows" : "mac") + ": the GUIDE tab comes after the others");
+            ToPage(m, 3, 0);
+            Result r = m.Press(Button::PageNext, Source::Key, 1);
+            Check(Cue(r) == MenuCue::Page && m.PageId() == kGuidePage && m.ItemCount() == 0 && m.GuideReading() && !m.GuideContents(), "the page button after Achievements is the Guide: the reader, no rows");
+            r = m.Press(Button::PageNext, Source::Key, 1);
+            Check(Cue(r) == MenuCue::Page && m.PageId() == 0, "the page after the Guide is the first again");
+            r = m.Press(Button::PagePrev, Source::Key, 1);
+            Check(m.PageId() == kGuidePage, "and one back from the first is the Guide");
+            Check(Cue(m.PickPage(2, 1)) == MenuCue::Page && !m.GuideReading() && Cue(m.PickPage(kGuidePage, 1)) == MenuCue::Page && m.GuideReading(), "a click on the tab goes to the page");
+        }
+
+        // the reader's header, the end of the part, the side
+        {
+            Rig rig;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            GuideReaderView v = m.GuideReader();
+            Check(m.GuidePart() == 0 && v.crumb == "MIREGLASS: THE INVENTED WALKTHROUGH" && v.part_of == "PART 1 OF 2" && v.part == &doc->parts[0] && v.end == "\xE2\x86\x92  NEXT: WALKTHROUGH",
+                  "with no place kept it opens at the first part: header, PART 1 OF 2, and what comes next: " + v.crumb + " / " + v.part_of + " / " + v.end);
+            GuideSideView s = m.GuideSide();
+            Check(s.kicker == "GUIDE  \xC2\xB7  BY OTTILIE MARSH" && s.title == doc->title && s.facts == nullptr && s.parts.size() == 2 && s.parts[0].current && !s.parts[1].current && s.foot == "X  CONTENTS  \xC2\xB7  YOUR PLACE IS KEPT",
+                  "the side panel: kicker with the author, the part's own title when there is no ##, the two parts of that run, X CONTENTS and your place");
+            for (int i = 0; i < 3; i++) m.Press(Button::Right, Source::Key, 1);
+            v = m.GuideReader();
+            Check(m.GuidePart() == 3 && v.crumb == "THE SALT CELLAR  \xE2\x80\xBA  WREN" && v.part_of == "PART 2 OF 4" && v.end == "\xE2\x86\x92  NEXT: THE SALT CELLAR  \xE2\x80\xBA  TOBIAS",
+                  "a ### part: LEVEL › PART, PART 2 OF 4 within its ##, and the next part: " + v.crumb + " / " + v.part_of + " / " + v.end);
+            s = m.GuideSide();
+            Check(s.title == "The Salt Cellar" && s.facts && s.facts->title == "At a glance" && s.facts->items.size() == 3 && s.parts.size() == 4 && s.parts[1].label == "Wren" && s.parts[1].current && s.parts[3].label == "Wren" && !s.parts[3].current &&
+                      s.parts[0].part == 2 && s.parts[3].part == 5,
+                  "the side panel: the ## as the title, its facts box, its four parts with this one marked (a repeated name is a part of its own)");
+            for (int i = 0; i < 6; i++) m.Press(Button::Right, Source::Key, 1);
+            v = m.GuideReader();
+            Check(m.GuidePart() == 8 && v.end == "END OF THE GUIDE" && v.part_of == "PART 1 OF 1", "at the last part: END OF THE GUIDE");
+            Result r = m.Press(Button::Right, Source::Key, 2);
+            Check(Cue(r) == MenuCue::Edge && m.GuidePart() == 8, "past the last part: the edge sound");
+            for (int i = 0; i < 9; i++) m.Press(Button::Left, Source::Key, 3);
+            r = m.Press(Button::Left, Source::Key, 3);
+            Check(Cue(r) == MenuCue::Edge && m.GuidePart() == 0, "before the first part: the edge sound");
+        }
+
+        // the hints
+        {
+            Rig rig;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Pad);
+            m.PickPage(kGuidePage, 0);
+            m.Press(Button::Up, Source::Pad, 0);  // (a click is the pointer's: the hints follow what was pressed last)
+            auto hints = [&] {
+                std::string s;
+                for (const Hint& h : m.Hints()) s += h.glyph + "=" + h.text + "; ";
+                return s;
+            };
+            const std::string pad = hints();
+            Check(pad == "\xE2\x86\x91\xE2\x86\x93=Scroll; LT/RT=A screen; \xE2\x86\x90\xE2\x86\x92=Previous / next part; X=Contents; B=Back to the game; LB/RB=Pages; ", "reader hints, controller: " + pad);
+            m.Press(Button::Remove, Source::Pad, 1);
+            const std::string pad2 = hints();
+            Check(pad2 == "A=Open; B=Back to the guide; LB/RB=Pages; ", "contents hints, controller: " + pad2);
+            m.Press(Button::Back, Source::Key, 2);
+            const std::string key = hints();
+            Check(key == "\xE2\x86\x91\xE2\x86\x93=Scroll; Space=A screen; \xE2\x86\x90\xE2\x86\x92=Previous / next part; X=Contents; Esc=Back to the game; Q / E=Pages; ", "reader hints, keyboard: " + key);
+        }
+
+        // scrolling: nothing until the painter has said how tall the part is; then lines, screens, the ends, the ease
+        {
+            Rig rig;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            Check(Cue(m.Press(Button::Down, Source::Key, 1)) == MenuCue::None && !m.MoreAbove() && !m.MoreBelow(), "before the painter has said how tall the part is, a scroll does nothing");
+            // a layout of another part, or of another size, is not this part's
+            GuideLayout l = layout(m, {0, 100, 200, 300}, 900);
+            l.part = 5;
+            m.SetGuideLayout(l, 1);
+            l.part = 0;
+            l.size = 2;
+            m.SetGuideLayout(l, 1);
+            Check(Cue(m.Press(Button::Down, Source::Key, 1)) == MenuCue::None, "a layout of another part or another text size is left unread");
+            m.SetGuideLayout(layout(m, {0, 100, 200, 300}, 900), 1);  // content 900, view 300: 600 to scroll
+            Check(m.MoreBelow() && !m.MoreAbove() && SameFloat(m.GuideScroll(1), 0), "a part taller than the window: MORE below, none above");
+            Result r = m.Press(Button::Down, Source::Key, 10);
+            Check(Cue(r) == MenuCue::Move && SameFloat(m.GuideScroll(10), 0) && m.GuideScroll(10.03) > 0 && m.GuideScroll(10.03) < 81 && SameFloat(m.GuideScroll(11), 81, 0.01f),
+                  "a press of down scrolls three lines (81 units), eased: part way a moment later, all of it after a second");
+            Check(m.MoreAbove() && m.GuideTopBlock() == 0, "scrolled: MORE above");
+            for (int i = 0; i < 3; i++) m.Press(Button::Down, Source::Key, 11);
+            Check(SameFloat(m.GuideScroll(12), 324, 0.01f) && m.GuideTopBlock() == 3, "four presses: 324 units, and the fourth block (at 300) is at the top");
+            r = m.Press(Button::ScreenNext, Source::Pad, 12);
+            Check(Cue(r) == MenuCue::Move && SameFloat(m.GuideScroll(13), 324 + 273, 0.01f) && m.MoreBelow(), "a screen scrolls the view less a line (273): 597, 3 short of the end (600)");
+            r = m.Press(Button::Down, Source::Key, 13);
+            Check(Cue(r) == MenuCue::Move && SameFloat(m.GuideScroll(14), 600, 0.01f) && !m.MoreBelow(), "down at 597 goes the 3 units left, to the end: no MORE below");
+            r = m.Press(Button::Down, Source::Key, 14);
+            Check(Cue(r) == MenuCue::Edge, "at the end: the edge sound");
+            r = m.Press(Button::ScreenPrev, Source::Pad, 15);
+            Check(Cue(r) == MenuCue::Move && SameFloat(m.GuideScroll(16), 327, 0.01f), "LT goes back a screen");
+            for (int i = 0; i < 10; i++) m.Press(Button::Up, Source::Key, 17);
+            Check(SameFloat(m.GuideScroll(18), 0, 0.01f) && Cue(m.Press(Button::Up, Source::Key, 18)) == MenuCue::Edge && !m.MoreAbove(), "up past the top: stops at 0 with the edge sound");
+            // smooth scrolling: no sound, any amount, clamped
+            r = m.GuideScrollBy(10.5f, Source::Pad, 19);
+            Check(r.sound.cue == MenuCue::None && SameFloat(m.GuideScroll(20), 10.5f, 0.01f) && m.LastSource() == Source::Pad, "the stick and the wheel scroll by any amount, with no sound");
+            r = m.GuideScrollBy(100000, Source::Mouse, 21);
+            Check(r.sound.cue == MenuCue::None && SameFloat(m.GuideScroll(22), 600, 0.01f) && m.GuideScrollBy(5, Source::Mouse, 23).sound.cue == MenuCue::None, "a smooth scroll stops at the end, silently");
+            // a window that is taller than the part: nothing to scroll
+            m.Press(Button::Right, Source::Key, 24);
+            m.SetGuideLayout(layout(m, {0, 50}, 200), 24);
+            Check(!m.MoreBelow() && !m.MoreAbove() && Cue(m.Press(Button::Down, Source::Key, 25)) == MenuCue::Edge && Cue(m.Press(Button::ScreenNext, Source::Key, 25)) == MenuCue::Edge, "a short part: nothing to scroll, the edge sound");
+            // a new part starts at the top, and needs its own layout
+            m.Press(Button::Right, Source::Key, 26);
+            Check(SameFloat(m.GuideScroll(26), 0) && Cue(m.Press(Button::Down, Source::Key, 27)) == MenuCue::None, "another part starts at the top and waits for its layout");
+        }
+
+        // Space is a screen of scrolling in the reader only
+        {
+            Rig rig;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            Check(m.SpaceButton(false) == Button::Accept, "Space on a settings page is Accept");
+            m.PickPage(kGuidePage, 0);
+            Check(m.GuideReading() && m.SpaceButton(false) == Button::ScreenNext && m.SpaceButton(true) == Button::ScreenPrev, "Space in the Guide's reader is a screen down, Shift+Space a screen up");
+            m.Press(Button::Quit, Source::Key, 1);
+            Check(!m.GuideReading() && m.SpaceButton(false) == Button::Accept, "with a question up, Space is Accept again");
+            m.Press(Button::Back, Source::Key, 1);
+            m.Press(Button::Remove, Source::Key, 2);
+            Check(m.GuideContents() && !m.GuideReading() && m.SpaceButton(false) == Button::Accept && m.SpaceButton(true) == Button::Accept, "in the contents, Space is Accept");
+            Check(Cue(m.Press(Button::ScreenNext, Source::Pad, 3)) == MenuCue::None && m.GuideContents(), "LT and RT do nothing in the contents");
+            m.Press(Button::Back, Source::Key, 3);
+            m.PickPage(2, 4);
+            Check(!m.GuideReading() && m.SpaceButton(false) == Button::Accept, "back on another page, Space is Accept");
+            Rig closed;
+            closed.guide = doc;
+            Menu c(closed.MakeEnv());
+            Check(!c.GuideReading() && c.SpaceButton(false) == Button::Accept, "with the menu shut, Space is Accept");
+        }
+
+        // the contents
+        {
+            Rig rig;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            for (int i = 0; i < 3; i++) m.Press(Button::Right, Source::Key, 1);  // Wren
+            Result r = m.Press(Button::Remove, Source::Key, 2);
+            Check(Cue(r) == MenuCue::Select && m.GuideContents() && m.GuideRowCount() == 12 && m.GuideFocus() == 3 && m.GuideRowAt(3).label == "Wren" && m.GuideRowAt(3).here && !m.GuideRowAt(5).here,
+                  "X opens the contents on the row of the part being read");
+            Check(m.GuideCredit() == "Mireglass: The Invented Walkthrough \xC2\xB7 by Ottilie Marsh \xC2\xB7 1.2 \xC2\xB7 2031 \xC2\xB7 The Mireglass Notebook", "the credit line is the front matter's, all fields");
+            Check(m.GuideRowAt(0).level == 0 && m.GuideRowAt(1).level == 1 && m.GuideRowAt(2).level == 2 && m.GuideRowAt(3).level == 3 && m.GuideRowAt(6).label == "The Drowned Chapel", "the rows: the first text, then every heading with its depth, those with no text of their own too");
+            GuideSideView s = m.GuideSide();
+            Check(s.kicker == "CONTENTS  \xC2\xB7  4 OF 12" && s.foot == "ENTER  OPENS IT  \xC2\xB7  ESC  BACK TO THE GUIDE" && s.title == "The Salt Cellar", "the side panel in the contents: CONTENTS 4 OF 12, the key names, the focused row's ##");
+            r = m.Press(Button::Up, Source::Key, 3);
+            Check(Cue(r) == MenuCue::Move && m.GuideFocus() == 2 && m.GuideReader().part == &doc->parts[3], "up moves the focus and not the part being read");
+            for (int i = 0; i < 4; i++) m.Press(Button::Down, Source::Key, 4);  // the Drowned Chapel row: not a part
+            s = m.GuideSide();
+            Check(m.GuideFocus() == 6 && s.title == "The Drowned Chapel" && s.parts.size() == 2 && s.parts[0].label == "Pews" && !s.parts[0].current, "the side panel follows the focus, a ## with no text of its own too, with the part being read marked only in its own ##");
+            Check(m.GuideRowScroll() + kGuideRows > m.GuideFocus() && m.GuideRowScroll() <= m.GuideFocus() && !m.MoreAbove() && m.MoreBelow(), "the window of rows has the focus in it, and MORE below");
+            r = m.Press(Button::Accept, Source::Key, 5);
+            Check(Cue(r) == MenuCue::Select && !m.GuideContents() && m.GuidePart() == 6 && m.GuideReader().crumb == "THE DROWNED CHAPEL  \xE2\x80\xBA  PEWS", "A on a heading with no text goes to its first part (Pews), back in the reader");
+            // the whole way down and up
+            m.Press(Button::Remove, Source::Key, 6);
+            for (int i = 0; i < 20; i++) m.Press(Button::Down, Source::Key, 7);
+            r = m.Press(Button::Down, Source::Key, 7);
+            Check(Cue(r) == MenuCue::Edge && m.GuideFocus() == 11 && !m.MoreBelow() && m.MoreAbove() && m.GuideRowScroll() == 5, "down past the last row: the edge sound; the window is the last seven rows (5 to 11)");
+            for (int i = 0; i < 20; i++) m.Press(Button::Up, Source::Key, 8);
+            r = m.Press(Button::Up, Source::Key, 8);
+            Check(Cue(r) == MenuCue::Edge && m.GuideFocus() == 0 && !m.MoreAbove() && m.GuideRowScroll() == 0, "up past the first: the edge sound");
+            r = m.Press(Button::Accept, Source::Key, 9);
+            Check(m.GuidePart() == 0 && !m.GuideContents(), "the first row is the first text");
+            // B and X again go back to the reader; the keys that do other things there do nothing
+            m.Press(Button::Remove, Source::Key, 10);
+            Check(Cue(m.Press(Button::Left, Source::Key, 10)) == MenuCue::None && Cue(m.Press(Button::Right, Source::Key, 10)) == MenuCue::None && m.GuideContents() && m.GuidePart() == 0, "left and right do nothing in the contents");
+            r = m.Press(Button::Back, Source::Key, 11);
+            Check(Cue(r) == MenuCue::Off && !m.GuideContents() && m.IsOpen(), "B goes back to the reader, not to the game");
+            m.Press(Button::Remove, Source::Key, 12);
+            r = m.Press(Button::Remove, Source::Key, 12);
+            Check(Cue(r) == MenuCue::Off && !m.GuideContents() && m.IsOpen(), "X again goes back to the reader too");
+            // the same part picked again keeps the place in it
+            m.SetGuideLayout(layout(m, {0, 100, 200}, 900), 13);
+            m.Press(Button::Down, Source::Key, 13);
+            m.Press(Button::Remove, Source::Key, 14);
+            r = m.Press(Button::Accept, Source::Key, 14);
+            Check(Cue(r) == MenuCue::Select && !m.GuideContents() && SameFloat(m.GuideScroll(15), 81, 0.01f), "choosing the part being read goes back to it where it was");
+            // the menu's close and the dialog
+            m.Press(Button::Remove, Source::Key, 16);
+            r = m.Press(Button::Menu, Source::Key, 16);
+            Check(r.closed && !m.IsOpen(), "F10 in the contents closes the menu");
+            m.Open(17, Source::Key);
+            Check(m.PageId() == kGuidePage && !m.GuideContents() && m.GuideReading(), "the menu opens on the page it closed on, always at the reader");
+        }
+
+        // the mouse
+        {
+            Rig rig;
+            rig.guide = doc;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            Result r = m.PickGuidePart(5, 1);
+            Check(Cue(r) == MenuCue::Page && m.GuidePart() == 5 && m.LastSource() == Source::Mouse, "a click on a part of the side list reads it");
+            Check(m.PickGuidePart(5, 2).sound.cue == MenuCue::None && m.PickGuidePart(99, 2).sound.cue == MenuCue::None && m.PickGuidePart(-1, 2).sound.cue == MenuCue::None, "the part being read, and a part that is not there: nothing");
+            m.Press(Button::Remove, Source::Key, 3);
+            r = m.PickGuidePart(7, 3);
+            Check(Cue(r) == MenuCue::Page && m.GuidePart() == 7 && !m.GuideContents(), "a click on the side list in the contents reads that part, back in the reader");
+            m.Press(Button::Remove, Source::Key, 4);
+            const int at = m.GuideFocus();
+            r = m.PickRow(at + 2, 4);
+            Check(Cue(r) == MenuCue::Move && m.GuideFocus() == at + 2 && m.GuideContents(), "a click on a row of the contents moves the focus to it");
+            r = m.PickRow(at + 2, 4);
+            Check(Cue(r) == MenuCue::Select && !m.GuideContents() && m.GuidePart() == doc->toc[size_t(at + 2)].part, "a click on the focused row opens it");
+            m.Press(Button::Remove, Source::Key, 5);
+            r = m.Scroll(-2, 5);
+            Check(Cue(r) == MenuCue::Move && m.GuideRowScroll() == 3 && m.GuideFocus() >= 3 && m.GuideFocus() < 3 + kGuideRows, "the wheel scrolls the contents' rows, and the focus stays among them");
+            Check(m.Scroll(-9, 5).sound.cue == MenuCue::Move && m.GuideRowScroll() == 0 && m.Scroll(-1, 5).sound.cue == MenuCue::None, "to the top, then nothing");
+            m.Press(Button::Back, Source::Key, 6);
+            Check(Cue(m.PickRow(0, 6)) == MenuCue::None, "a click on a row in the reader does nothing");
+            m.SetGuideLayout(layout(m, {0, 100}, 700), 7);
+            r = m.Scroll(2, 7);
+            Check(Cue(r) == MenuCue::Move && SameFloat(m.GuideScroll(8), 54, 0.01f), "a wheel step the old way in the reader is lines");
+        }
+
+        // your place: kept, and found again by the next run
+        {
+            Rig rig;
+            rig.guide = doc;
+            {
+                Menu m(rig.MakeEnv());
+                m.Open(0, Source::Key);
+                Check(rig.place_writes.empty(), "opening the menu writes no place");
+                m.PickPage(kGuidePage, 0);
+                m.Press(Button::Right, Source::Key, 1);
+                Check(rig.place_writes.size() == 1 && rig.place_writes[0] == guide::FormatPlace(guide::PlaceOf(*doc, 1, 0)), "changing the part writes the place");
+                m.SetGuideLayout(layout(m, {0, 120, 200, 280, 400}, 900), 2);
+                for (int i = 0; i < 3; i++) m.Press(Button::Down, Source::Key, 3);  // 243: the block that starts at 200 is at the top
+                Check(m.GuideTopBlock() == 2 && rig.place_writes.size() == 1, "scrolling writes nothing: the block at the top follows the scroll");
+                const Result r = m.Press(Button::Back, Source::Key, 4);
+                Check(r.closed && rig.place_writes.size() == 2 && rig.place == guide::FormatPlace(guide::PlaceOf(*doc, 1, 2)), "closing the menu writes the place, with the block at the top");
+                m.Open(5, Source::Key);
+                m.Press(Button::Back, Source::Key, 5.5);
+                Check(rig.place_writes.size() == 2, "opening and closing again, nothing changed: nothing is written again");
+            }
+            // the next run: the same file, a window of another size (so other heights)
+            Menu m(rig.MakeEnv());
+            m.Open(10, Source::Key);
+            m.PickPage(kGuidePage, 10);
+            Check(m.GuidePart() == 1 && rig.place_writes.size() == 2, "the next run opens at the part it stopped in, and writes nothing for that");
+            Check(Cue(m.Press(Button::Down, Source::Key, 10)) == MenuCue::None, "it waits for the painter before it scrolls");
+            m.SetGuideLayout(layout(m, {0, 150, 230, 300, 420}, 900), 11);
+            Check(SameFloat(m.GuideScroll(11), 230) && m.GuideTopBlock() == 2, "and puts the same block at the top once the painter has said where the blocks are");
+            m.Press(Button::Down, Source::Key, 12);  // 311: the block at 300
+            Check(m.GuideTopBlock() == 3, "scrolled on: block 3 at the top");
+            m.PickPage(2, 13);
+            Check(rig.place_writes.size() == 3 && rig.place == guide::FormatPlace(guide::PlaceOf(*doc, 1, 3)), "leaving the page writes the place");
+            m.PickPage(kGuidePage, 14);
+            m.PickPage(0, 15);
+            Check(rig.place_writes.size() == 3, "coming back and leaving with nothing changed writes nothing");
+            // quitting the game, from the Guide page, writes it too (the quit answer does not close the menu)
+            m.PickPage(kGuidePage, 16);
+            for (int i = 0; i < 3; i++) m.Press(Button::Down, Source::Key, 17);
+            m.Press(Button::Quit, Source::Key, 18);
+            m.Press(Button::Left, Source::Key, 18);
+            const Result q = m.Press(Button::Accept, Source::Key, 18);
+            Check(q.quit_game && rig.place_writes.size() == 4 && rig.place == guide::FormatPlace(guide::PlaceOf(*doc, 1, 4)), "answering the quit question with yes writes the place as well");
+        }
+        // repeated names: the second Wren is found by its occurrence, not taken for the first
+        {
+            Rig rig;
+            rig.guide = doc;
+            rig.place = guide::FormatPlace(guide::PlaceOf(*doc, 5, 1));
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            m.SetGuideLayout(layout(m, {0, 90, 180}, 700), 1);
+            Check(m.GuidePart() == 5 && SameFloat(m.GuideScroll(1), 90) && m.GuideTopBlock() == 1, "a place in the second of two parts with one name opens the second");
+            m.Press(Button::Left, Source::Key, 2);
+            m.Press(Button::Left, Source::Key, 2);
+            Check(m.GuidePart() == 3 && rig.place_writes.size() == 2 && rig.place == guide::FormatPlace(guide::PlaceOf(*doc, 3, 0)) && rig.place.find("occurrence=1") != std::string::npos, "and the first Wren is a place of its own (occurrence 1), written as it is reached");
+        }
+        // a place the guide cannot use: the first part
+        for (const std::string& bad : {std::string("part=nowhere\nblock=4\n"), std::string("part=walkthrough/the-salt-cellar/wren\noccurrence=3\nblock=1\n"), std::string("\x01\x02garbage"), std::string("block=3\n"), std::string()}) {
+            Rig rig;
+            rig.guide = doc;
+            rig.place = bad;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            m.SetGuideLayout(layout(m, {0, 90, 180}, 700), 1);
+            Check(m.GuidePart() == 0 && SameFloat(m.GuideScroll(1), 0) && m.GuideTopBlock() == 0, "a place that names no part of this guide opens at the first part, at the top: " + (bad.empty() ? std::string("(none)") : bad.substr(0, 12)));
+        }
+        // no place file support at all
+        {
+            Rig rig;
+            rig.guide = doc;
+            Env e = rig.MakeEnv();
+            e.guide_place = nullptr;
+            e.guide_place_save = nullptr;
+            Menu m(e);
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            m.Press(Button::Right, Source::Key, 1);
+            m.Press(Button::Back, Source::Key, 2);
+            Check(m.GuidePart() == 1 && !m.IsOpen(), "with nowhere to keep a place the page still works");
+        }
+
+        // the text size: a setting of the Game page that keeps the block at the top where it is
+        {
+            Rig rig;
+            rig.guide = doc;
+            guide::SetCurrent(doc);
+            app::Get().guide_text_size = 1;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            ToPage(m, 2, 0);
+            const int row = IndexOf(m, "menu.guide_text_size");
+            Check(row >= 0 && m.ItemRow(row).kind == RowKind::Choice && m.ItemRow(row).value == "Medium" && m.ItemRow(row).choices == 3 && m.GuideTextSize() == 1,
+                  "with a guide the Game page has Guide text size: Small, Medium or Large, Medium to start");
+            m.PickPage(kGuidePage, 1);
+            for (int i = 0; i < 3; i++) m.Press(Button::Right, Source::Key, 1);  // Wren
+            m.SetGuideLayout(layout(m, {0, 120, 200, 280, 400}, 900), 2);
+            for (int i = 0; i < 3; i++) m.Press(Button::Down, Source::Key, 3);   // 243: block 2 at the top
+            Check(m.GuideTopBlock() == 2, "text size: block 2 is at the top before the change");
+            ToPage(m, 2, 4);
+            FocusOn(m, row, 4);
+            Result r = m.Press(Button::Right, Source::Key, 4);
+            Check(Cue(r) == MenuCue::Adjust && m.GuideTextSize() == 2 && !rig.changed.empty() && rig.changed.back() == "menu.guide_text_size" && r.save == false && m.Dirty(), "Large: the setting changes at once and is saved when the menu closes");
+            m.PickPage(kGuidePage, 5);
+            GuideLayout old = layout(m, {0, 120, 200, 280, 400}, 900, 300, 27);  // a layout of the old size (the frame before the change)
+            old.size = 1;
+            m.SetGuideLayout(old, 5);
+            GuideLayout big = layout(m, {0, 170, 280, 390, 560}, 1150, 300, 31);
+            Check(big.size == 2 && Cue(m.Press(Button::Down, Source::Key, 5)) == MenuCue::None, "the layout of the old size is not read: nothing scrolls yet");
+            m.SetGuideLayout(big, 6);
+            Check(SameFloat(m.GuideScroll(6), 280) && m.GuideTopBlock() == 2, "Large: once the painter lays it out at the new size, block 2 is at the top again (280)");
+            ToPage(m, 2, 7);
+            FocusOn(m, row, 7);
+            m.Press(Button::Left, Source::Key, 7);
+            m.Press(Button::Left, Source::Key, 7);
+            Check(m.GuideTextSize() == 0 && app::Get().guide_text_size == 0, "Small");
+            m.PickPage(kGuidePage, 8);
+            m.SetGuideLayout(layout(m, {0, 100, 170, 240, 340}, 700, 300, 23), 8);
+            Check(SameFloat(m.GuideScroll(8), 170) && m.GuideTopBlock() == 2, "Small: block 2 again");
+            // the text size is a setting of the player's, kept in the menu's own file section
+            Check(cfg::Text(app::SettingsList()).find("[menu]") != std::string::npos, "the setting is in the settings file while the game has a guide");
+            app::Get().guide_text_size = 1;
+            // the guide goes (a player removed the file): the page goes, and the menu is back on a page that is there
+            rig.guide = nullptr;
+            guide::SetCurrent(nullptr);
+            m.Refresh();
+            Check(!m.HasGuide() && m.PageId() != kGuidePage && names(m) == "PICTURE,CONTROLS,GAME,ACHIEVEMENTS" && IndexOf(m, "menu.guide_text_size") < 0, "if the guide is gone the page and the setting are gone, and the menu is on a page that is there");
+        }
+        guide::SetCurrent(nullptr);
     }
 
     // every sound was called for by something

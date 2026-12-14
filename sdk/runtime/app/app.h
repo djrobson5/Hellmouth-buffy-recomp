@@ -121,6 +121,7 @@ struct Settings {
     uint32_t speakers = 0;                 // [audio] speakers: 0 auto (5.1 when the output device has 6 or more channels), 1 stereo, 2 5.1, 3 spatial headphones (Mac only)
     uint32_t volume = 100;                 // [audio] volume: 0 to 200, the master volume in % (audio/volume.h): over 100 raises the sound, through a soft limiter
     bool menu_sounds = true;               // [audio] menu_sounds: the in-game menu's own sounds (audio/menu_sound.h), at a fixed quiet level
+    uint32_t guide_text_size = 1;          // [menu] guide_text_size: the Guide page's text, 0 small, 1 medium, 2 large (only for a game that has a guide: core/guide.h)
     // [input], as ROTK Fix's controller options; 0 deadzone and threshold leave it to the game, as on the console
     uint32_t vibration = 100;              // 0 to 100, rumble strength
     uint32_t stick_deadzone = 0;           // 0 to 50, % of a stick's travel read as centred
@@ -167,7 +168,7 @@ std::vector<cfg::Desc> HostSettings(Settings& s);
 // isn't in GameInfo::checked. Both Get()s (the window host's in settings.cpp, the harness's) call it on the new Settings, before the file
 // is read: a hidden setting is never read, so it stays off whatever the file says; a checked-type one still takes the file's value.
 void ApplyGameSettings(Settings& s);
-bool Supports(const char* feature);  // the game lists it (GameInfo::features), or, for a derived one ("in_menus"), has what it names
+bool Supports(const char* feature);  // the game lists it (GameInfo::features), or, for a derived one ("in_menus", "guide"), has what it names
 bool Hidden(const cfg::Desc& d);     // the setting's feature is not supported
 bool Unchecked(const cfg::Desc& d);  // the setting needs a check and the game's list doesn't have it
 const std::vector<const char*>& KnownFeatures();  // the names GameInfo::features may hold
@@ -414,6 +415,9 @@ struct GameInfo {
     bool (*start_with_a_now)() = nullptr;
     // achievements: every one the game has, in the order the lists show them (empty: none)
     std::vector<ach::Def> achievements;
+    // a line under each achievement's description on the in-game menu's Achievements page (null: none), such as who made the
+    // list. Never in the corner note.
+    const char* achievements_credit = nullptr;
     // the game's id in RecompLauncher's catalogue, for Recomp Achievements (null: not connected); the version is `version` after its last space
     const char* recomp_achievements_id = nullptr;
     // Discord status: the game's Discord application id (its name is what Discord shows as the game), and what the

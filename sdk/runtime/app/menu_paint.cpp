@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "app/menu_fonts.h"
+#include "core/guide.h"
 
 namespace app::menu {
 
@@ -56,7 +57,7 @@ uint32_t NextChar(const char*& p) {
     return cp;
 }
 
-bool ShapeGlyph(uint32_t cp) { return cp == 0x25B2 || cp == 0x25BC || cp == 0x2713 || cp == 0x2190 || cp == 0x2192; }
+bool ShapeGlyph(uint32_t cp) { return cp == 0x25B2 || cp == 0x25BC || cp == 0x2713 || cp == 0x2190 || cp == 0x2192 || cp == 0x2191 || cp == 0x2193; }
 
 // a face: the font, and its line height over its em
 struct Face {
@@ -317,11 +318,13 @@ private:
         }
     }
 
-    // the five characters neither font has: a triangle up and down, a check mark, an arrow left and right
+    // the seven characters neither font has: a triangle up and down, a check mark, an arrow left, right, up and down
     static float ShapeAdvance(uint32_t cp, float css) {
         switch (cp) {
             case 0x25B2:
             case 0x25BC: return css * 0.78f;
+            case 0x2191:
+            case 0x2193: return css * 0.8f;
             case 0x2713: return css * 0.95f;
             default: return css * 1.2f;
         }
@@ -344,6 +347,15 @@ private:
                 const ImVec2 v[3] = {pt(0.42f, -0.3f), pt(0.1f, 0.0f), pt(0.42f, 0.3f)};
                 dl_->AddPolyline(v, 3, col, 0, th * 0.8f);
                 const ImVec2 l[2] = {pt(0.1f, 0.0f), pt(1.1f, 0.0f)};
+                dl_->AddPolyline(l, 2, col, 0, th * 0.8f);
+                break;
+            }
+            case 0x2191:
+            case 0x2193: {
+                const float d = cp == 0x2191 ? 1.0f : -1.0f;  // up: the tip at the smaller y
+                const ImVec2 v[3] = {pt(0.12f, -0.04f * d), pt(0.4f, -0.34f * d), pt(0.68f, -0.04f * d)};
+                dl_->AddPolyline(v, 3, col, 0, th * 0.8f);
+                const ImVec2 l[2] = {pt(0.4f, -0.34f * d), pt(0.4f, 0.34f * d)};
                 dl_->AddPolyline(l, 2, col, 0, th * 0.8f);
                 break;
             }
@@ -379,6 +391,31 @@ constexpr float kInfoX = 808, kInfoW = 360;
 
 int Painter::GlyphMisses() { return g_misses.load(); }
 bool Painter::IsShapeGlyph(uint32_t cp) { return ShapeGlyph(cp); }
+
+// ---- the Guide's reader: the text of one part, wrapped (in the design's units, from the top of the text) ----
+
+struct GRun {
+    std::string text;
+    float x = 0;
+    uint8_t tint = 0;  // 0 text, 1 bold, 2 a list item's dot
+};
+struct GLine {
+    float y = 0, h = 0;  // the line's top and height
+    uint8_t font = 0;    // 0 text, 1 the part's title, 2 a box's title, 3 the line at the end
+    std::vector<GRun> runs;
+};
+struct GBox {
+    float y = 0, h = 0;
+};
+struct GuideCache {
+    const guide::Doc* doc = nullptr;
+    int part = -1, size = -1;
+    std::string end;
+    std::vector<GLine> lines;
+    std::vector<GBox> boxes;
+    std::vector<float> blocks;  // where each block starts
+    float content = 0, line = 0;
+};
 
 namespace {
 
@@ -457,6 +494,380 @@ void Pill(const Look& g, float x, float cy, const std::string& text) {
     g.TextAt(g.Mono(), 12, x + 8, cy, text, kDark, 1);
 }
 
+
+// ---- the Guide page ----
+
+constexpr float kGuideBody[3] = {15, 17, 20};   // the text's size by Guide text size, in the design's units; the title is 24 over 17
+constexpr float kGuideTitle[3] = {21, 24, 28};
+constexpr float kGuideX = 137, kGuideW = 614;   // where the text starts, and how wide it is
+constexpr float kGuidePanelTop = 165, kGuidePanelBottom = 587;  // inside the left panel's padding
+constexpr float kExoCap = 13;                    // the header's and the contents' small text
+
+// spans wrapped to `width`: lines of runs, each at its x from the line's start. Bold is the 700 face; a word is whatever has no space in it (a bold word
+// with a comma after it is one word)
+std::vector<std::vector<GRun>> WrapSpans(const Look& g, float css, const guide::Spans& spans, float width) {
+    struct Chunk {
+        std::string text;
+        bool bold;
+    };
+    std::vector<std::vector<Chunk>> words;
+    bool space = true;
+    for (const guide::Span& s : spans) {
+        size_t i = 0;
+        while (i < s.text.size()) {
+            if (s.text[i] == ' ') {
+                space = true;
+                i++;
+                continue;
+            }
+            size_t j = i;
+            while (j < s.text.size() && s.text[j] != ' ') j++;
+            if (space || words.empty()) words.emplace_back();
+            words.back().push_back({s.text.substr(i, j - i), s.bold});
+            space = false;
+            i = j;
+        }
+    }
+    auto face = [&](bool bold) -> const Face& { return bold ? g.Exo7() : g.Exo4(); };
+    const float gap = g.Width(g.Exo4(), css, " ");
+    std::vector<std::vector<GRun>> lines;
+    std::vector<GRun> cur;
+    float x = 0;
+    auto flush = [&] {
+        lines.push_back(cur);
+        cur.clear();
+        x = 0;
+    };
+    for (const std::vector<Chunk>& word : words) {
+        float w = 0;
+        for (const Chunk& c : word) w += g.Width(face(c.bold), css, c.text);
+        if (!cur.empty() && x + gap + w > width) flush();
+        if (cur.empty() && w > width && word.size() == 1) {  // a word wider than the line (an address): broken where it must
+            const Chunk& c = word[0];
+            std::string piece;
+            for (const char* p = c.text.c_str(); *p;) {
+                const char* at = p;
+                NextChar(p);
+                const std::string ch(at, size_t(p - at));
+                if (!piece.empty() && g.Width(face(c.bold), css, piece + ch) > width) {
+                    cur.push_back({piece, 0, uint8_t(c.bold)});
+                    flush();
+                    piece.clear();
+                }
+                piece += ch;
+            }
+            if (!piece.empty()) {
+                cur.push_back({piece, 0, uint8_t(c.bold)});
+                x = g.Width(face(c.bold), css, piece);
+            }
+            continue;
+        }
+        if (!cur.empty()) x += gap;
+        for (const Chunk& c : word) {
+            cur.push_back({c.text, x, uint8_t(c.bold)});
+            x += g.Width(face(c.bold), css, c.text);
+        }
+    }
+    if (!cur.empty()) flush();
+    return lines;
+}
+
+// the part's text laid out for this size: the title, each block, the end line
+void BuildGuide(const Look& g, GuideCache& c, const GuideReaderView& rv, const guide::Doc* doc, int part, int size) {
+    c = GuideCache();
+    c.doc = doc;
+    c.part = part;
+    c.size = size;
+    c.end = rv.end;
+    const float body = kGuideBody[size], title = kGuideTitle[size], lh = body * 1.6f;
+    float y = 0;
+    for (const std::string& t : g.Wrap(g.Exo7(), title, rv.part->title, kGuideW)) {
+        c.lines.push_back({y, title * 1.2f, 1, {{t, 0, 0}}});
+        y += title * 1.2f;
+    }
+    y += 12;
+    // a paragraph or a list item: its lines at `x`, `width` wide; the dot of an item
+    auto flow = [&](const guide::Block& b, float x, float width, float line_h, float after, float& at) {
+        const bool item = b.kind == guide::Block::Kind::Bullet;
+        const float indent = item ? 18.0f : 0.0f;
+        std::vector<std::vector<GRun>> lines = WrapSpans(g, body, b.spans, width - indent);
+        for (size_t i = 0; i < lines.size(); i++) {
+            GLine l;
+            l.y = at;
+            l.h = line_h;
+            l.font = 0;
+            if (item && i == 0) l.runs.push_back({"\xE2\x80\xA2", x + 4, 2});
+            for (GRun r : lines[i]) {
+                r.x += x + indent;
+                l.runs.push_back(r);
+            }
+            c.lines.push_back(std::move(l));
+            at += line_h;
+        }
+        at += after;
+    };
+    for (const guide::Block& b : rv.part->blocks) {
+        c.blocks.push_back(c.blocks.empty() ? 0.0f : y);
+        if (b.kind != guide::Block::Kind::Box) {
+            flow(b, 0, kGuideW, lh, b.kind == guide::Block::Kind::Bullet ? 8.0f : 14.0f, y);
+            continue;
+        }
+        const float top = y, pad_x = 14, pad_y = 10, inner = kGuideW - 2 - 2 * pad_x, box_lh = body * 1.5f;
+        float at = top + 1 + pad_y;
+        if (!b.title.empty()) {
+            c.lines.push_back({at, box_lh, 2, {{g.Fit(g.Exo7(), body * 0.95f, b.title, inner), 1 + pad_x, 1}}});
+            at += box_lh + 6;
+        }
+        for (const guide::Block& item : b.items) flow(item, 1 + pad_x, inner, box_lh, 6.0f, at);
+        if (!b.items.empty() || !b.title.empty()) at -= 6;
+        const float h = at + pad_y + 1 - top;
+        c.boxes.push_back({top, h});
+        y = top + h + 14;
+    }
+    y += 4;
+    for (const std::string& t : g.Wrap(g.Mono(), 13, rv.end, kGuideW, 1)) {
+        c.lines.push_back({y, 13 * 1.5f, 3, {{t, 0, 0}}});
+        y += 13 * 1.5f;
+    }
+    c.content = y + 8;
+    c.line = lh;
+}
+
+using HitFn = std::function<void(float, float, float, float, Click)>;
+
+// the small marker above or below a list or the text: ▲ MORE, ▼ MORE; a press on it says `c`
+void GuideMore(const Look& g, const PaintIn& in, bool live, const std::string& text, float cy, Click c, const HitFn& hit) {
+    if (text.empty()) return;
+    const float tw = g.Width(g.Exo4(), 11, text, 2), tx = 112 + 664 * 0.5f - tw * 0.5f;
+    const ImVec2 ha = g.P(tx - 14, cy - 11), hb = g.P(tx + tw + 14, cy + 11);
+    const bool over = live && in.mouse.x >= ha.x && in.mouse.x < hb.x && in.mouse.y >= ha.y && in.mouse.y < hb.y;
+    g.TextAt(g.Exo4(), 11, tx, cy, text, over ? kBright : kMuted, 1, 2);
+    hit(tx - 14, cy - 11, tx + tw + 14, cy + 11, c);
+}
+
+// the panel's top line: what the page is on the left (LEVEL › PART, CONTENTS), a count on the right; returns where the line under it is
+float GuideHead(const Look& g, const std::string& left, const std::string& right) {
+    const float y = kGuidePanelTop + 4, h = kExoCap * kExoLine;
+    g.Text(g.Exo7(), kExoCap, kGuideX, y, g.Fit(g.Exo7(), kExoCap, left, kGuideW - g.Width(g.Mono(), 12, right, 1) - 16, 3), kLink, 1, 3);
+    g.Text(g.Mono(), 12, kGuideX + kGuideW - g.Width(g.Mono(), 12, right, 1), y + (h - 12 * kMonoLine) * 0.5f, right, kMuted, 1, 1);
+    const float line = y + h + 6;
+    g.FillH(kGuideX - 8, line, kGuideW + 16, 1, Same(0), kLime, 0.18f, kLime, 0.18f);
+    return line + 1;
+}
+
+void PaintGuideReader(const Look& g, const PaintIn& in, const Menu& m, std::shared_ptr<GuideCache>& cache, GuideLayout& report, bool& report_ok, bool live, const HitFn& hit) {
+    const GuideReaderView rv = m.GuideReader();
+    if (!rv.part) return;
+    const int part = m.GuidePart(), size = m.GuideTextSize();
+    if (!cache) cache = std::make_shared<GuideCache>();
+    if (cache->doc != m.GuideDoc() || cache->part != part || cache->size != size || cache->end != rv.end) BuildGuide(g, *cache, rv, m.GuideDoc(), part, size);
+    const GuideCache& c = *cache;
+    const float head_bottom = GuideHead(g, rv.crumb, rv.part_of);
+    const float up_cy = head_bottom + 6 + 7, down_cy = kGuidePanelBottom - 7;
+    const float vy0 = head_bottom + 6 + 14 + 6, vy1 = kGuidePanelBottom - 14 - 6;
+    Click up, down;
+    up.kind = down.kind = Click::GuideScreen;
+    up.a = -1;
+    down.a = 1;
+    GuideMore(g, in, live, m.MoreAbove() ? "\xE2\x96\xB2  MORE" : "", up_cy, up, hit);
+    GuideMore(g, in, live, m.MoreBelow() ? "\xE2\x96\xBC  MORE" : "", down_cy, down, hit);
+    const float view = vy1 - vy0, scroll = std::clamp(m.GuideScroll(in.now), 0.0f, std::max(0.0f, c.content - view));
+    ImDrawList* dl = g.Dl();
+    dl->PushClipRect(g.P(kGuideX - 8, vy0), g.P(kGuideX + kGuideW + 8, vy1), true);
+    auto visible = [&](float y, float h) { return y + h >= scroll - 4 && y <= scroll + view + 4; };
+    for (const GBox& b : c.boxes) {
+        if (!visible(b.y, b.h)) continue;
+        g.Fill(kGuideX, vy0 + b.y - scroll, kGuideW, b.h, Same(10), kLime, 0.08f);
+        g.Stroke(kGuideX, vy0 + b.y - scroll, kGuideW, b.h, Same(10), kLime, 0.35f);
+    }
+    const float body = kGuideBody[size], title = kGuideTitle[size];
+    for (const GLine& l : c.lines) {
+        if (!visible(l.y, l.h)) continue;
+        const float top = vy0 + l.y - scroll;
+        for (const GRun& r : l.runs) {
+            const float x = kGuideX + r.x;
+            switch (l.font) {
+                case 1:
+                    g.GlowText(g.Exo7(), title, x, top + (l.h - title * kExoLine) * 0.5f, r.text, kLime, 0.4f, 12);
+                    g.Text(g.Exo7(), title, x, top + (l.h - title * kExoLine) * 0.5f, r.text, kBright, 1);
+                    break;
+                case 2: g.Text(g.Exo7(), body * 0.95f, x, top + (l.h - body * 0.95f * kExoLine) * 0.5f, r.text, kLink, 1); break;
+                case 3: g.Text(g.Mono(), 13, x, top + (l.h - 13 * kMonoLine) * 0.5f, r.text, kMuted, 1, 1); break;
+                default: {
+                    const float ty = top + (l.h - body * kExoLine) * 0.5f;
+                    if (r.tint == 1) {  // **bold**, in the accent
+                        g.GlowText(g.Exo7(), body, x, ty, r.text, kLime, 0.55f, 10);
+                        g.Text(g.Exo7(), body, x, ty, r.text, kLink, 1);
+                    } else {
+                        g.Text(g.Exo4(), body, x, ty, r.text, r.tint == 2 ? kLime : kKeyText, 1);
+                    }
+                }
+            }
+        }
+    }
+    dl->PopClipRect();
+    report = GuideLayout();
+    report.part = part;
+    report.size = size;
+    report.content = c.content;
+    report.view = view;
+    report.line = c.line;
+    report.blocks = c.blocks;
+    report_ok = true;
+}
+
+void PaintGuideContents(const Look& g, const PaintIn& in, const Menu& m, bool live, const HitFn& hit) {
+    const guide::Doc* doc = m.GuideDoc();
+    if (!doc) return;
+    const float head_bottom = GuideHead(g, "CONTENTS", std::to_string(doc->headings.size()) + (doc->headings.size() == 1 ? " HEADING" : " HEADINGS") + "  \xC2\xB7  " +
+                                                         std::to_string(doc->parts.size()) + (doc->parts.size() == 1 ? " PART" : " PARTS"));
+    // the credit: the guide's title, author, version, date and source, all of them
+    const float credit_y = head_bottom + 6 + 2, credit_h = 13 * 1.4f;
+    g.Text(g.Exo4(), 13, kGuideX, credit_y + (credit_h - 13 * kExoLine) * 0.5f, g.Fit(g.Exo4(), 13, m.GuideCredit(), kGuideW), {169, 207, 144}, 1);
+    const float up_cy = credit_y + credit_h + 2 + 6 + 7, rows_y = up_cy + 7 + 6, down_cy = kGuidePanelBottom - 7;
+    Click up, down;
+    up.kind = down.kind = Click::Scroll;
+    up.a = -(kGuideRows - 1);
+    down.a = kGuideRows - 1;
+    GuideMore(g, in, live, m.MoreAbove() ? "\xE2\x96\xB2  MORE" : "", up_cy, up, hit);
+    GuideMore(g, in, live, m.MoreBelow() ? "\xE2\x96\xBC  MORE" : "", down_cy, down, hit);
+    const int scroll = m.GuideRowScroll(), count = m.GuideRowCount();
+    ImDrawList* dl = g.Dl();
+    (void)dl;
+    for (int j = 0; j < kGuideRows && scroll + j < count; j++) {
+        const int row = scroll + j;
+        const GuideRowView r = m.GuideRowAt(row);
+        const bool on = row == m.GuideFocus();
+        const float indent = r.level >= 2 ? float(r.level - 1) * 14.0f : 0.0f;
+        const float rx = kRowsX + indent, rw = kRowsW - indent, ry = rows_y + float(j) * 46, cy = ry + kRowH * 0.5f;
+        if (on) {
+            g.Glow(rx, ry, rw, kRowH, kRowR, 20, kLime, 0.35f);
+            g.FillH(rx, ry, rw, kRowH, kRowR, kLime, 0.26f, kLime, 0.08f);
+            g.Stroke(rx, ry, rw, kRowH, kRowR, kLime, 1);
+        } else {
+            g.Fill(rx, ry + kRowH - 1, rw, 1, Same(0), kLime, 0.1f);
+        }
+        Click c;
+        c.kind = Click::Row;
+        c.a = row;
+        hit(rx, ry, rx + rw, ry + kRowH, c);
+        const float right = rx + rw - 1 - 16;
+        float limit = right;
+        if (r.here) {
+            const std::string side = "READING";
+            const float tw = g.Width(g.Mono(), 13, side, 1);
+            g.TextAt(g.Mono(), 13, right - tw, cy, side, kMuted, 1, 1);
+            limit = right - tw - 12;
+        }
+        const bool heading = r.level <= 2;  // a # or ## is drawn as the mock's level: capitals, spaced; a ### as a part
+        const float css = heading ? 15.0f : 17.0f, track = heading ? 2.0f : 0.5f;
+        const std::string label = g.Fit(on ? g.Exo6() : g.Exo4(), css, heading ? guide::Upper(r.label) : r.label, limit - (rx + 17), track);
+        const Face& face = heading ? g.Exo7() : on ? g.Exo6() : g.Exo4();
+        if (on) {
+            g.GlowText(face, css, rx + 17, cy - css * kExoLine * 0.5f, label, kLime, 0.7f, 10, track);
+            g.TextAt(face, css, rx + 17, cy, label, kFocused, 1, track);
+        } else {
+            g.TextAt(face, css, rx + 17, cy, label, heading ? kLink : kBody, 1, track);
+        }
+    }
+}
+
+// the right panel's part of the Guide: the facts box, a line, the parts of the ##; `top` is where it starts and `bottom` the most it may reach
+void PaintGuideSide(const Look& g, const Menu& m, float ix, float iw, float top, float bottom, bool live, const HitFn& hit) {
+    const GuideSideView v = m.GuideSide();
+    float cy = top;
+    ImDrawList* dl = g.Dl();
+    // the parts list keeps room for at least three rows (all of them if fewer); the facts box gets what is left, and one that is longer is cut with an ellipsis
+    const int total = int(v.parts.size());
+    const float pitch = 32, row_h = 28, lh = 14 * 1.4f;
+    const float reserve = 1 + 12 + float(std::max(1, std::min(total, 3))) * pitch - 4 + 8;
+    const float limit = bottom - reserve;
+    if (v.facts) {
+        if (!v.facts->title.empty()) {
+            g.Text(g.Exo6(), 11, ix, cy, g.Fit(g.Exo6(), 11, guide::Upper(v.facts->title), iw, 3), kMuted, 1, 3);
+            cy += 11 * kExoLine + 6;
+        }
+        // each item as its lines: "Play as: Wren, Tobias" (a short name, a colon, the rest) in two columns as the mock has them, else a plain or bulleted line
+        struct Item {
+            std::string key;
+            std::vector<std::string> lines;
+            float x = 0;
+            bool bullet = false;
+        };
+        std::vector<Item> items;
+        for (const guide::Block& block : v.facts->items) {
+            std::string plain;
+            for (const guide::Span& sp : block.spans) plain += sp.text;
+            Item it;
+            const size_t colon = plain.find(": ");
+            const float kw = 84;
+            if (colon != std::string::npos && colon <= 14) {
+                it.key = guide::Upper(plain.substr(0, colon));
+                it.x = kw + 10;
+                it.lines = g.Wrap(g.Exo4(), 14, plain.substr(colon + 2), iw - kw - 10);
+            } else {
+                it.bullet = block.kind == guide::Block::Kind::Bullet;
+                it.x = it.bullet ? 14.0f : 0.0f;
+                it.lines = g.Wrap(g.Exo4(), 14, plain, iw - it.x);
+            }
+            if (it.lines.empty()) it.lines.push_back("");
+            items.push_back(std::move(it));
+        }
+        float need = 0;
+        for (const Item& it : items) need += lh * float(it.lines.size()) + 4;
+        const bool cut = cy + need > limit;
+        const float budget = cut ? limit - lh : limit;  // (a cut box keeps a line for its ellipsis)
+        bool stopped = false;
+        for (const Item& it : items) {
+            const int room = int((budget - cy) / lh);
+            const int shown = std::min(int(it.lines.size()), std::max(0, room));
+            if (shown <= 0) {
+                stopped = true;
+                break;
+            }
+            if (!it.key.empty()) g.Text(g.Exo4(), 14, ix, cy + (lh - 14 * kExoLine) * 0.5f, it.key, kMuted, 1, 1);
+            if (it.bullet) g.Text(g.Exo4(), 14, ix, cy + (lh - 14 * kExoLine) * 0.5f, "\xE2\x80\xA2", kLime, 1);
+            for (int k = 0; k < shown; k++) g.Text(g.Exo4(), 14, ix + it.x, cy + lh * float(k) + (lh - 14 * kExoLine) * 0.5f, it.lines[size_t(k)], kBody, 1);
+            cy += lh * float(shown) + (shown == int(it.lines.size()) ? 4.0f : 0.0f);
+            if (shown < int(it.lines.size())) {
+                stopped = true;
+                break;
+            }
+        }
+        if (cut && stopped) {
+            g.Text(g.Exo4(), 14, ix + 4, cy + (lh - 14 * kExoLine) * 0.5f, "\xE2\x80\xA6", kMuted, 1);
+            cy += lh + 4;
+        }
+        cy = std::min(cy, limit);
+        cy += 8;
+    }
+    // the line, and the parts of the section: the one being read marked; a press reads it
+    g.FillH(ix, cy, iw, 1, Same(0), kLime, 0.4f, kLime, 0.0f);
+    cy += 1 + 12;
+    int fit = std::max(1, int((bottom - cy + 4) / pitch)), first = 0;
+    int mark = 0;
+    for (int i = 0; i < total; i++)
+        if (v.parts[size_t(i)].current) mark = i;
+    if (total > fit) first = std::clamp(mark - fit / 2, 0, total - fit);
+    for (int i = first; i < total && i < first + fit; i++) {
+        const GuidePartRow& p = v.parts[size_t(i)];
+        const float ry = cy + float(i - first) * pitch, ccy = ry + row_h * 0.5f;
+        if (p.current) {
+            g.Fill(ix, ry, iw, row_h, {12, 3, 12, 3}, kLime, 0.16f);
+            g.Stroke(ix, ry, iw, row_h, {12, 3, 12, 3}, kLime, 0.55f);
+            // ▸: the marker of the part being read
+            dl->AddTriangleFilled(g.P(ix + 11, ccy - 4.5f), g.P(ix + 11, ccy + 4.5f), g.P(ix + 18, ccy), g.Col(kBright, 1));
+        }
+        const std::string label = g.Fit(p.current ? g.Exo6() : g.Exo4(), 15, p.label, iw - 34);
+        g.TextAt(p.current ? g.Exo6() : g.Exo4(), 15, ix + 25, ccy, label, p.current ? kFocused : kMuted, 1);
+        Click c;
+        c.kind = Click::GuidePart;
+        c.a = p.part;
+        hit(ix, ry, ix + iw, ry + row_h, c);
+    }
+    (void)live;
+}
+
 }  // namespace
 
 void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
@@ -479,6 +890,8 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
     const bool list = !m.KeysScreen();
     const bool dialog = m.CurrentDialog() != Dialog::None;
     const bool live = m.IsOpen() && !dialog;  // what the pointer may press
+    const bool guide_page = m.HasGuide() && m.PageId() == kGuidePage;
+    report_ok_ = false;
     ImDrawList* dl = g.Dl();
     const float s = g.Scale();
     auto hit = [&](float x0, float y0, float x1, float y1, Click c) {
@@ -571,10 +984,15 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
             c.a = rows;
             hit(tx - 14, cy - 11, tx + tw + 14, cy + 11, c);
         };
-        centred(m.MoreAbove() ? "\xE2\x96\xB2  MORE" : "", 172, -(kVisibleRows - 1));
-        centred(m.MoreBelow() ? "\xE2\x96\xBC  MORE" : "", 580, kVisibleRows - 1);
+        if (!guide_page) {
+            centred(m.MoreAbove() ? "\xE2\x96\xB2  MORE" : "", 172, -(kVisibleRows - 1));
+            centred(m.MoreBelow() ? "\xE2\x96\xBC  MORE" : "", 580, kVisibleRows - 1);
+        }
 
-        if (list) {
+        if (guide_page) {
+            if (m.GuideContents()) PaintGuideContents(g, in, m, live, hit);
+            else PaintGuideReader(g, in, m, gcache_, report_, report_ok_, live, hit);
+        } else if (list) {
             const int scroll = m.Scroll(), count = m.ItemCount();
             // pictures: a page's rows have a place for one if any row has one
             std::vector<void*> icons(size_t(kVisibleRows), nullptr);
@@ -808,7 +1226,8 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
             g.Text(g.Exo7(), 26, ix, ly, label[i], kBright, 1);
         }
         cy += label_lh * float(label.size()) + 14;
-        const std::vector<std::string> help = g.Wrap(g.Exo4(), 15, p.help, iw);
+        if (guide_page) PaintGuideSide(g, m, ix, iw, cy, foot_top - 8, live, hit);
+        const std::vector<std::string> help = g.Wrap(g.Exo4(), 15, p.help, iw);  // (the Guide's panel has none)
         const float help_lh = 15 * 1.5f;
         for (size_t i = 0; i < help.size(); i++) g.Text(g.Exo4(), 15, ix, cy + help_lh * float(i) + (help_lh - 15 * kExoLine) * 0.5f, help[i], kBody, 1);
         cy += help_lh * float(help.size()) + 14;
@@ -833,6 +1252,19 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
         const float sh = 13 * kExoLine + 12 + 2;
         const float row_h = sounds ? std::max(24.0f, sh) : 24.0f, cy = 720 - 34 - row_h * 0.5f;
         float x = 112;
+        // the hints and the sounds button share the row: the space between hints closes up (to 12 units) when the Guide's six would run into the button
+        float gap = 26;
+        if (sounds && hints.size() > 1) {
+            float used = 0;
+            for (const Hint& h : hints) {
+                HintGlyphLook look;
+                const bool button = pad && PadLetter(h.glyph, look);
+                used += (button ? 24.0f : PillWidth(g, h.glyph)) + 8 + g.Width(g.Exo4(), 14, h.text, 1);
+            }
+            const std::string text = m.SoundsOn() ? "MENU SOUNDS: ON" : "MENU SOUNDS: OFF";
+            const float room = 1168 - (g.Width(g.Exo4(), 13, text, 1) + 28 + 2) - 20 - 112 - used;
+            gap = std::clamp(room / float(hints.size() - 1), 12.0f, 26.0f);
+        }
         for (const Hint& h : hints) {
             HintGlyphLook look;
             const bool button = pad && PadLetter(h.glyph, look);
@@ -847,7 +1279,7 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
                 Pill(g, x, cy, h.glyph);
             }
             g.TextAt(g.Exo4(), 14, x + gw + 8, cy, h.text, kBody, 1, 1);
-            x += gw + 8 + g.Width(g.Exo4(), 14, h.text, 1) + 26;
+            x += gw + 8 + g.Width(g.Exo4(), 14, h.text, 1) + gap;
         }
         if (sounds) {
             const std::string text = m.SoundsOn() ? "MENU SOUNDS: ON" : "MENU SOUNDS: OFF";

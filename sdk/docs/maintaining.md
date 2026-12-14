@@ -33,6 +33,37 @@ git subtree push --prefix=sdk <greenlight-remote-or-path> <branch>
 The commits arrive in Greenlight with the `sdk/` prefix taken off. Merge the branch into Greenlight's main, then let
 the other games take the update.
 
+## The Guide page
+
+A game may have a guide: the menu then has a GUIDE page after the others, and the Game page a "Guide text size" setting (Small, Medium, Large;
+`menu.guide_text_size`, menu only, so no launcher lists it). A game with none has neither. The SDK has no guide of its own and holds no guide
+text: a guide is the player's or the game's, and the checks read an invented one (`tools/checks/fixture/guide.md`).
+
+**Where it is looked for**, in this order, the first file with a part in it winning (a file with no parts is passed over): the player's own,
+`<data folder>/guide/guide.md`; the one next to the program, `<program folder>/guide/guide.md` (Windows, as the achievement pictures are looked
+for); the one in a Mac app, `Contents/Resources/guide/guide.md`. `host/bundle.sh` copies `$GUIDE_DIR/guide.md` (default `assets/guide`) into the
+app; it copies nothing else from the folder, and a game with no such file gets an app with no Guide page. `app::settings.cpp` finds the guide once,
+before it reads the settings.
+
+**The format** is a strict subset of Markdown, and anything outside it is plain text, never an error. Lines may end in CRLF; the file is UTF-8.
+
+- An optional front matter between `---` lines with `title`, `author`, `version`, `source` and `updated`; other keys are ignored.
+- `#`, `##` and `###` headings (deeper ones are text). Each heading's own text, up to the next heading, is a *part*, the unit the page reads and
+  the arrows move by; text before the first heading is a part too, named by the front matter's title (else "Introduction"). A heading with no text
+  of its own, or only a facts box, is no part: the contents still lists it, and picking it goes to its first part.
+- Paragraphs (lines joined until a blank line), `- ` list items, and `**bold**`, which is drawn in the accent colour.
+- `>` boxes: paragraphs and `- ` items, with a `**Title**` as the first line. The first box of a `##` before its first `###` is its *facts box*: it
+  is shown in the right panel, not in the text.
+
+**Your place** is kept as `<data folder>/guide/place.txt` (the folder is made; never inside the app): `part=` (the heading slugs, with `/` between),
+`occurrence=` (which of the parts with that name, counting from 1) and `block=` (the block at the top of the window). It is written when a part or
+the page changes and when the menu closes, not each frame; one the guide has no part for opens the first part. The page always opens at it.
+
+The model (`app/menu_model.h`) does the rules; the painter (`app/menu_paint.h`) draws the text and tells the model, after each frame, how tall the
+part is (`GuideLayout`) so that scrolling stops at its ends and a text size change keeps the same block at the top. Space is a screen of
+scrolling in the reader only (`Menu::SpaceButton`): everywhere else, in the contents too, it is Accept. The parser (`core/guide.h`) has no menu
+or file code in it, so it runs in any build; `tools/checks/check_guide.sh` tests it.
+
 ## Game-specific code
 
 Nothing game-specific belongs in Greenlight. A game describes itself through `app::kGame` (`GameInfo`), its config
@@ -83,6 +114,10 @@ checks build goes under `build/sdk-checks` of the game or of Greenlight, never i
   for who shows an achievement's note (`app/achievement_notes.h`: Wayfarer's lock, RecompLauncher asking to hide it, a full screen game).
   An achievement may name a counter and a target (`ach::Def::counter`, `target`): the Achievements page shows "82 / 100" on it until it is earned
   (the menu model check; the menu paint check draws it), and nothing else does.
+- **guide**: the guide parser (`core/guide.h`) over the invented guide `tools/checks/fixture/guide.md`: the front matter, the headings and the
+  parts they make, boxes with titles and lists, bold, markup that is only text, CRLF, an empty file, repeated part names, the facts box, the place
+  file's text, and the lookup order. The menu checks cover the page itself: the tab and the setting hidden without a guide, the reader's scrolling,
+  parts, contents, Space, your place and the text size (menu model), and the painted page, with a picture of each scene (menu paint).
 - **render states**: `tools/render_states.py --check`, the generated headers against the XDK layouts.
 
 Mips, shadow shaders, pixel flags, vk reuse and split compile `gpu/state.h` with no game, so they run once for each XDK that has render state numbers

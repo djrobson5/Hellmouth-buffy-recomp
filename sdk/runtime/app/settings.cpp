@@ -17,6 +17,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "core/guide.h"
 #include "core/log.h"
 
 namespace app {
@@ -58,6 +59,8 @@ std::filesystem::path SettingsFile() {
 }
 
 void Load() {
+    // the game's guide, if it has one: the settings list has the Guide's text size only then, so this is before the list is read
+    guide::Locate(DataDir(), ExeDir());
     std::filesystem::path file = SettingsFile();
     std::error_code ec;
     bool fresh = !std::filesystem::exists(file, ec);

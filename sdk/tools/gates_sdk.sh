@@ -10,7 +10,8 @@
 #
 # Checks: surround (the 5.1 pan gains, the master volume, the sound groups' gains and, on a Mac, Spatial headphones), vk reuse (the Vulkan renderer's reuse of the draw before), mips
 # (generated mip chains), ao shaders and shadow shaders (compiled to SPIR-V and validated), pixel flags (the pixel shader and key of a texture flag
-# such as kTexWide, compiled to SPIR-V and validated), key edit (the menu's key rules), menu model and menu
+# such as kTexWide, compiled to SPIR-V and validated), key edit (the menu's key rules), guide (the Guide page's file: its parts, your place and where the
+# game looks for it, over a made up guide), menu model and menu
 # paint (the in-game menu's rules and look, over the made up game of tools/checks/fixture), msaa (anti-aliasing's sample counts and its carry-over
 # pass, compiled to SPIR-V and validated), settings filter (the game-aware settings list), split
 # (a vertex program's per vertex and per pixel parts, and VertexProgramHlsl's output against its stored hash), xbe icon (the XBE's dashboard
@@ -76,6 +77,7 @@ counted "ao shaders" "$LOGS/check-ao.log" "bash '$C/check_ao.sh'"
 counted msaa "$LOGS/check-msaa.log" "bash '$C/check_msaa.sh'"
 counted "key edit" "$LOGS/check-key-edit.log" "bash '$C/check_key_edit.sh'"
 counted "xbe icon" "$LOGS/check-xbe-icon.log" "bash '$C/check_xbe_icon.sh'"
+counted guide "$LOGS/check-guide.log" "bash '$C/check_guide.sh'"
 counted "menu model" "$LOGS/check-menu-model.log" "bash '$C/check_menu_model.sh'"
 counted "menu paint" "$LOGS/check-menu-paint.log" "bash '$C/check_menu_paint.sh'"
 counted "settings filter" "$LOGS/check-settings-filter.log" "bash '$C/check_settings_filter.sh'"

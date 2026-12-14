@@ -5,6 +5,8 @@
 # The executable keeps its name, which the game's restart looks for, and isn't changed; the app gets its own copy. Signed
 # ad hoc, which runs on this Mac: another Mac's Gatekeeper would refuse it. The app holds the recompiled game, so it's for
 # the disc's owner and not for passing around.
+# The game's guide (the menu's Guide page, runtime/core/guide.h) is guide.md from $GUIDE_DIR, default assets/guide: just that file, copied to
+# Contents/Resources/guide/. None there: the app has no Guide page. The guide is the game's, never the SDK's, and is not made from the disc.
 set -e
 EXE=$1; APP=$2
 if [ ! -f "$EXE" ] || [[ "$APP" != *.app ]]; then sed -n 2,6p "$0"; exit 2; fi
@@ -36,6 +38,15 @@ if [ -d "$ACHIEVEMENT_ICONS" ]; then
     cp "$ACHIEVEMENT_ICONS"/*.png "$TMP/Contents/Resources/achievements/"
 else
     echo "no $ACHIEVEMENT_ICONS: achievement notes will have no picture" >&2
+fi
+# guide.md: the guide the menu's Guide page shows, unless the player has one of their own in the data folder (guide/guide.md)
+GUIDE_SET=${GUIDE_DIR+x}
+GUIDE_DIR=${GUIDE_DIR:-$(dirname "$0")/../../assets/guide}
+if [ -f "$GUIDE_DIR/guide.md" ]; then
+    mkdir "$TMP/Contents/Resources/guide"
+    cp "$GUIDE_DIR/guide.md" "$TMP/Contents/Resources/guide/guide.md"
+elif [ -n "$GUIDE_SET" ]; then
+    echo "no $GUIDE_DIR/guide.md: the app will have no Guide page" >&2  # (asked for by name: a game with none says nothing)
 fi
 FW=$TMP/Contents/Frameworks
 MAIN=$TMP/Contents/MacOS/$NAME

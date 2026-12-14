@@ -8,12 +8,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "app/app.h"
+#include "core/guide.h"
 
 namespace app {
 // as the harness's Get(): the SDK's values, then what the game's declaration turns off
@@ -111,10 +113,14 @@ bool Has(const std::vector<std::string>& l, const std::string& k) {
     return s;
 }
 
-// every host setting before the game's say, as the SDK defines them
+// every host setting before the game's say, as the SDK defines them, but the one the game's guide brings (checked on its own, below: whether a game has
+// a guide is found at run time, not declared)
 std::vector<cfg::Desc> Everything() {
     static app::Settings raw;
-    return app::HostSettings(raw);
+    std::vector<cfg::Desc> all = app::HostSettings(raw), out;
+    for (cfg::Desc& d : all)
+        if (!d.feature || std::strcmp(d.feature, "guide") != 0) out.push_back(std::move(d));
+    return out;
 }
 
 // what the filter takes out of the host's settings for this game
@@ -242,6 +248,37 @@ int main(int argc, char** argv) {
         Check(needs, "the settings that need a check are generate_mips and smooth_2d");
     }
     CheckNames();
+
+    // Guide text size: there only for a game that has a guide (core/guide.h), whatever the game declares; on the Game page of both menus; in the settings
+    // file but never in a launcher (menu_only)
+    {
+        auto find = [](const std::vector<cfg::Desc>& l) -> const cfg::Desc* {
+            for (const cfg::Desc& d : l)
+                if (Key(d) == "menu.guide_text_size") return &d;
+            return nullptr;
+        };
+        guide::SetCurrent(nullptr);
+        Check(!find(app::SettingsList()) && cfg::Text(app::SettingsList()).find("guide_text_size") == std::string::npos,
+              "no guide: Guide text size is not in the list, and not in the settings file");
+        guide::SetCurrent(std::make_shared<guide::Doc>(guide::Parse("Some text.")));
+        const std::vector<cfg::Desc> list = app::SettingsList();
+        const cfg::Desc* d = find(list);
+        Check(d && d->type == cfg::Type::Choice && d->choices.size() == 3 && d->labels.size() == 3 && cfg::ValueText(*d) == "\"medium\"" && app::Get().guide_text_size == 1,
+              "a guide: Guide text size is there, a choice of small, medium and large, medium to start");
+        Check(d && d->menu_only && d->feature && std::strcmp(d->feature, "guide") == 0 && app::IsLiveOn(false, *d) && app::IsLiveOn(true, *d) && app::PageOf(*d) == 2,
+              "Guide text size is kept out of launchers (menu_only), is on the Game page of both menus, and belongs to the derived feature guide");
+        bool known = false;
+        for (const char* k : app::KnownFeatures()) known = known || std::strcmp(k, "guide") == 0;
+        Check(!known && app::Supports("guide"), "guide is a derived feature (like in_menus), not one a game lists");
+        Check(cfg::Text(list).find("[menu]") != std::string::npos && cfg::Text(list).find("guide_text_size = \"medium\"") != std::string::npos, "with a guide the settings file has [menu] guide_text_size");
+        const std::string file = WriteFile(dir / "guide-settings.toml", "[menu]\nguide_text_size = \"large\"\n");
+        std::string error;
+        const bool read = cfg::Read(file, list, error);
+        Check(read && app::Get().guide_text_size == 2, "a settings file with guide_text_size = \"large\" is read");
+        app::Get().guide_text_size = 1;
+        guide::SetCurrent(nullptr);
+        Check(!find(app::SettingsList()) && !app::Supports("guide"), "the guide gone: the setting is gone again");
+    }
 
     const std::vector<std::string> shown = Keys(app::SettingsList());
     [[maybe_unused]] const app::Settings& s = app::Get();
