@@ -1,6 +1,6 @@
-# Level Select entry 0 (the Spanish Mission 3 opener) carried on into High School 1, then the walk the T117 ray-traced
+# Level Select entry 2 (the Spanish Mission 3 opener) carried on into High School 1, then the walk the T117 ray-traced
 # shadow spike used. ~15 captures.
-# tools/levelrun.sh 0 hs1_walk
+# tools/levelrun.sh 2 hs1_walk
 advance_to m01_highschool_1
 skip_talk 5
 idle 5

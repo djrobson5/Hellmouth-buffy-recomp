@@ -1,5 +1,8 @@
-# Level Select entries with HELLMOUTH_ALL_LEVELS: DOWN presses from the top, map name (each picked in a run)
-0	M00_SpanishMission_3
+# Level Select entries with HELLMOUTH_ALL_LEVELS: DOWN presses from the top (0 = the top entry), map name (each picked in a run).
+# Before 2026-12-13 tools/levelrun.sh pressed DOWN twice for 0, so "0" here was entry 2; the numbers from 27 on were right.
+0	M00_SpanishMission_1
+1	M00_SpanishMission_2
+2	M00_SpanishMission_3
 27	HUB04
 29	M07_Docks_2
 30	M07_Docks_3

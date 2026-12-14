@@ -6,22 +6,33 @@
 #
 #   tools/levelrun.sh [-n NAME] [-e EXE] [-t SECS] [-r RUNS] <level> <plan> [VAR=value ...]
 #
-#   <level>  a Level Select entry: a number (DOWN presses from the top) or a name in tools/levelrun/levels.tsv or
-#            RUNS/levels-learned.tsv (case-insensitive, a unique part of it is enough). The picked name is checked against
-#            the log, and a number's pick is added to levels-learned.tsv. Entry 0 (m00_spanishmission_3) is a short opener that
-#            chains on to m01_highschool_1 (see advance_to).
+#   <level>  a Level Select entry: a number (DOWN presses from the top, 0 = the top entry) or a name in
+#            tools/levelrun/levels.tsv or RUNS/levels-learned.tsv (case-insensitive, a unique part of it is enough). The
+#            picked name is checked against the log, and a number's pick is added to levels-learned.tsv. Entry 0 is
+#            m00_spanishmission_1, the real top entry; entry 2 (m00_spanishmission_3) is a short opener that chains on to
+#            m01_highschool_1 (see advance_to). Before 2026-12-13 the script pressed DOWN twice for entry 0 (macOS's
+#            `seq 1 0` counts down), so "0" was really entry 2: a levels-learned.tsv from before that fix is stale (its
+#            entry 0 is wrong; the other numbers were right) and is best deleted or ignored.
 #   <plan>   a bash file sourced once the level runs, using the functions below; a bare name is looked up in
 #            tools/levelrun/plans
 #   VAR=value  extra environment for the game (REF=..., XBE_PERF=1, ...)
 #   -n NAME  run folder RUNS/NAME (default: plan name + level); emptied first
 #   -e EXE   the harness exe (default build/harness/Buffy, built with sdk/harness/build.sh -r . -g generated/game
-#            -o build/harness -n Buffy); a build with its own capture hooks is just another EXE
+#            -o build/harness -n Buffy); a build with its own capture hooks is just another EXE; a relative path is fine
 #   -t SECS  time limit for the whole run (default 900)
 #   -r RUNS  runs folder (default runs/levelrun)
 # env: BUFFY_ISO (the disc image; default the "Buffy the Vampire Slayer (USA)" folder in the repo), FPS (default 60),
 #      LEVELRUN_LOCK (a folder made as the lock that builds and runs on this machine share; default build/run.lock),
 #      NOLOCK=1 when the caller already holds it (the lock is not re-entrant), LOCK_WAIT (seconds, default 3600),
-#      MIN_FREE_GB (default 50: no run below that much free disk)
+#      MIN_FREE_GB (default 50: no run below that much free disk),
+#      SETTINGS_TOML (a settings.toml copied into the run folder before the launch, where the harness reads it; without
+#      it the game runs on its defaults),
+#      VARS_SEED (a vars.cfg copied to the run folder's hdd/E/TDATA/45410012/vars.cfg before the launch; without it the
+#      game writes its own, subtitles=false; do not seed one from build/app: its fpsLimit=0 lost Level Select DOWN presses),
+#      SUBTITLES=1 (subtitles on: sets subtitles=true in that vars.cfg, the seed or, with none, a short file (fpsLimit=60,
+#      subtitles=true) that the game fills out with its defaults; a file with no fpsLimit makes it 0 and loses DOWN presses).
+#      A relative path in any of these (also -e, -r, BUFFY_ISO and the plan) is taken from the folder the script was
+#      started in; the Level Select retry starts the script again from there.
 #
 # Plan functions (each checks the time limit and that the game is still running):
 #   press BTN [frames=6] [secs=1.2]   one press through the run folder's cmd file (sdk/harness/pad_script.cpp's buttons);
@@ -45,24 +56,31 @@
 # shift, later ones were in other rooms), so take before/after pictures in one run.
 # Every process of EXE is killed on any exit (they hold the lock, so they are this run's), and the script checks none is left.
 
-ORIG=("$@"); SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+START=$PWD; ORIG=("$@"); SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 HERE=$REPO/tools/levelrun
+usage() { sed -n '2,/^$/{/^$/!p;}' "$0"; exit 4; }
+abspath() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
 NAME=""; EXE=$REPO/build/harness/Buffy; LIMIT=900; RUNS=$REPO/runs/levelrun
 while getopts n:e:t:r: opt; do
-    case $opt in n) NAME=$OPTARG ;; e) EXE=$OPTARG ;; t) LIMIT=$OPTARG ;; r) RUNS=$OPTARG ;; *) sed -n 2,47p "$0"; exit 4 ;; esac
+    case $opt in n) NAME=$OPTARG ;; e) EXE=$OPTARG ;; t) LIMIT=$OPTARG ;; r) RUNS=$OPTARG ;; *) usage ;; esac
 done
 shift $((OPTIND - 1))
-[ $# -ge 2 ] || { sed -n 2,47p "$0"; exit 4; }
-LEVEL=$1; PLAN=$2; shift 2
+[ $# -ge 2 ] || usage
+LEVEL=$1; PLAN=$2; PLANARG=$2; shift 2
 GAME=${BUFFY_ISO:-$REPO/Buffy the Vampire Slayer (USA)/Buffy the Vampire Slayer (USA).iso}
 FPS=${FPS:-60}
+# paths are made absolute here: the game runs in the run folder, and the retry starts the script again
 [ -f "$GAME" ] || { echo "no disc image $GAME (set BUFFY_ISO)"; exit 4; }
-[ -f "$PLAN" ] || PLAN=$HERE/plans/$PLAN
+GAME=$(abspath "$GAME")
+[ -f "$PLAN" ] || PLAN=$HERE/plans/$PLANARG
 [ -f "$PLAN" ] || PLAN=$PLAN.sh
-[ -f "$PLAN" ] || { echo "no plan $2"; exit 4; }
-[ -x "$EXE" ] || { echo "no exe $EXE"; exit 4; }
-EXE=$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")
+[ -f "$PLAN" ] || { echo "no plan $PLANARG"; exit 4; }
+PLAN=$(abspath "$PLAN")
+[ -x "$EXE" ] && [ -f "$EXE" ] || { echo "no exe $EXE"; exit 4; }
+EXE=$(abspath "$EXE")
+if [ -n "$SETTINGS_TOML" ]; then [ -f "$SETTINGS_TOML" ] || { echo "SETTINGS_TOML: no file $SETTINGS_TOML"; exit 4; }; SETTINGS_TOML=$(abspath "$SETTINGS_TOML"); fi
+if [ -n "$VARS_SEED" ]; then [ -f "$VARS_SEED" ] || { echo "VARS_SEED: no file $VARS_SEED"; exit 4; }; VARS_SEED=$(abspath "$VARS_SEED"); fi
 mkdir -p "$RUNS" || exit 4
 RUNS=$(cd "$RUNS" && pwd)
 LEARNED=$RUNS/levels-learned.tsv
@@ -111,25 +129,30 @@ alive() { [ -n "$(mine)" ] || { echo "game died ($(date +%T))"; tail -5 "$R/run.
 over() { [ $(( $(date +%s) - T0 )) -gt "$LIMIT" ] && { echo "time limit ${LIMIT} s"; exit 3; }; alive; }
 frame() { log | grep -o "renderer: frame [0-9]*" | tail -1 | awk '{ print $3 }'; }
 press() {
+    local i
     over
     echo "$1 ${2:-6}" > "$R/cmd"
     for i in $(seq 1 100); do [ -f "$R/cmd" ] || break; sleep 0.05; done
     sleep "${3:-1.2}"
 }
 hold() {
+    local i
     over
     echo "$1 $2" > "$R/cmd"
     for i in $(seq 1 100); do [ -f "$R/cmd" ] || break; sleep 0.05; done
     sleep "$(echo "scale=3; $2 / $FPS + 0.25" | bc)"
 }
 idle() { over; sleep "$1"; }
+# (counts that can be 0 loop with while: macOS's `seq 1 0` counts down, so it would run twice)
 waitlog() {
-    for i in $(seq 1 "${2:-60}"); do seen "$1" && return 0; over; sleep 1; done
+    local i=0
+    while [ $i -lt "${2:-60}" ]; do i=$((i + 1)); seen "$1" && return 0; over; sleep 1; done
     echo "timeout waiting for: $1"; exit 1
 }
-skip_talk() { for i in $(seq 1 "${1:-10}"); do press A 6 2; done; }
+skip_talk() { local i=0; while [ $i -lt "${1:-10}" ]; do i=$((i + 1)); press A 6 2; done; }
 map() { log | grep -o "extras: level [^ ]* begins" | tail -1 | awk '{ print $3 }'; }
 drawing() {   # the newest log (a level start opens a new one) has three frame lines
+    local i
     for i in $(seq 1 120); do
         [ "$(grep -c "renderer: frame" "$(ls -t "$R"/logs/*.log | head -1)")" -ge 3 ] && return 0
         over; sleep 1
@@ -137,18 +160,19 @@ drawing() {   # the newest log (a level start opens a new one) has three frame l
     echo "the level never drew"; exit 1
 }
 waitlevel() {
-    for i in $(seq 1 "${2:-240}"); do [ "$(map)" = "$(echo "$1" | tr A-Z a-z)" ] && break; over; sleep 1; done
+    local i=0
+    while [ $i -lt "${2:-240}" ]; do i=$((i + 1)); [ "$(map)" = "$(echo "$1" | tr A-Z a-z)" ] && break; over; sleep 1; done
     [ "$(map)" = "$(echo "$1" | tr A-Z a-z)" ] || { echo "timeout waiting for $1 (playing $(map))"; exit 1; }
     drawing; echo "map $(map) at frame $(frame) ($(date +%T))"; echo "map $(map)" >> "$R/run.txt"
 }
 advance_to() {
-    local want=$(echo "$1" | tr A-Z a-z)
-    for i in $(seq 1 $(( ${2:-120} / 2 ))); do [ "$(map)" = "$want" ] && break; press A 6 2; done
+    local want=$(echo "$1" | tr A-Z a-z) i=0
+    while [ $i -lt $(( ${2:-120} / 2 )) ]; do i=$((i + 1)); [ "$(map)" = "$want" ] && break; press A 6 2; done
     waitlevel "$1" 60
 }
 trigger() { over; echo "$2" > "$R/$1"; }
 cap() {
-    local name=$1 n=${2:-2} k=0
+    local name=$1 n=${2:-2} k=0 i j
     while [ $k -lt "$n" ]; do
         over
         rm -f "$R"/snap_1.tga "$R"/snap_2.tga "$R"/snap_draws.txt
@@ -171,8 +195,19 @@ cap() {
 
 rm -rf "$R"; mkdir -p "$R/frames"
 cd "$R" || exit 4
+[ -n "$SETTINGS_TOML" ] && cp "$SETTINGS_TOML" settings.toml
+VARS=hdd/E/TDATA/45410012/vars.cfg                 # the game's own file is "key=value" lines ended with LF CR
+if [ -n "$VARS_SEED" ] || [ -n "$SUBTITLES" ]; then
+    mkdir -p "$(dirname "$VARS")"
+    if [ -n "$VARS_SEED" ]; then cp "$VARS_SEED" "$VARS"; else : > "$VARS"; fi
+    if [ "$SUBTITLES" = 1 ]; then
+        if grep -aq 'subtitles=' "$VARS"; then LC_ALL=C sed -i.bak 's/subtitles=[a-z]*/subtitles=true/' "$VARS" && rm -f "$VARS.bak"
+        else printf 'fpsLimit=60\n\rsubtitles=true\n\r' >> "$VARS"; fi
+    fi
+fi
 printf 'name\tpart\tframe~\ttime\tmap\n' > frames/manifest.txt
-{ echo "level $LEVEL (downs $DOWNS${WANT:+, expect $WANT}), plan $PLAN, exe $EXE, FPS $FPS, env: $*"; date; } > run.txt
+{ echo "level $LEVEL (downs $DOWNS${WANT:+, expect $WANT}), plan $PLAN, exe $EXE, FPS $FPS, env: $*"
+  echo "SETTINGS_TOML=${SETTINGS_TOML:-} VARS_SEED=${VARS_SEED:-} SUBTITLES=${SUBTITLES:-}"; date; } > run.txt
 echo "run folder $R"
 env HELLMOUTH_ALL_LEVELS=1 FPS="$FPS" "$@" "$EXE" "$GAME" > run.out 2>&1 &
 GPID=$!
@@ -196,7 +231,7 @@ for t in 1 2 3; do                                 # the A press can be missed u
 done
 waitlog "Level Select lists every level" 8
 sleep 1.5                                          # the list takes the focus; a DOWN sent at once can be lost
-for i in $(seq 1 "$DOWNS"); do press DOWN 4 0.8; done
+n=0; while [ $n -lt "$DOWNS" ]; do n=$((n + 1)); press DOWN 4 0.8; done
 press A 6 4; press A 6 4; press A 6 3              # pick, Normal, start
 waitlog "Level Select picked" 20
 GOT=$(log | grep -h "Level Select picked" | head -1 | sed 's/.*Level Select picked \([^ ,]*\).*/\1/')
@@ -205,6 +240,7 @@ if [ -n "$WANT" ] && [ "$(echo "$GOT" | tr A-Z a-z)" != "$(echo "$WANT" | tr A-Z
     echo "wrong level: wanted $WANT (a DOWN press was lost)"
     [ -n "$LEVELRUN_RETRY" ] && exit 2
     trap - EXIT; finish; echo "trying once more"
+    cd "$START" || exit 4                           # the arguments may be relative to where the script was started
     exec env LEVELRUN_RETRY=1 "$SELF" "${ORIG[@]}"
 fi
 if [ -z "$WANT" ] && [ -n "$GOT" ]; then printf '%s\t%s\n' "$DOWNS" "$GOT" >> "$LEARNED"; echo "learned: $DOWNS = $GOT ($LEARNED)"; fi
