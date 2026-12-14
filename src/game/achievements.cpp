@@ -4,9 +4,12 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 
 #include "app/app.h"
+#include "game/achievements.h"
 #include "core/log.h"
 #include "game/extras.h"
 #include "game/rewind.h"
@@ -222,12 +225,96 @@ const char* HeldWeapon(X86Context& ctx, uint32_t slayer) {
     return "other";
 }
 
-void WeaponKill(X86Context& ctx, uint32_t slayer) {
-    const std::string weapon = HeldWeapon(ctx, slayer);
-    LOGI("achievements: kill with %s", weapon.c_str());
+// the weapon rules, for a kill credited to Buffy with this weapon (a name from kWeapons, "none" or "other")
+void WeaponDeed(const std::string& weapon) {
     if ((weapon == "pole" || weapon == "spear") && ach::Add("kills_pole", 1) >= 20) ach::Unlock("kills_pole_20");
     if (weapon == "soaker") ach::Unlock("kill_soaker");
     if (weapon == "crossbow" && ach::Add("kills_crossbow", 1) >= 5) ach::Unlock("kills_crossbow_5");
+}
+
+void WeaponKill(X86Context& ctx, uint32_t slayer) {
+    const std::string weapon = HeldWeapon(ctx, slayer);
+    LOGI("achievements: kill with %s", weapon.c_str());
+    WeaponDeed(weapon);
+}
+
+// a kill credited to Buffy: the kills counter and its milestones
+void CountKill() {
+    const uint64_t kills = ach::Add("kills", 1);
+    ach::Unlock("kills_1");
+    if (kills >= 100) ach::Unlock("kills_100");
+    if (kills >= 250) ach::Unlock("kills_250");
+    if (kills >= 500) ach::Unlock("kills_500");
+}
+
+// ---- Super Soaker spray kills. The spray (an IScriptProjectile, +0x3D4 the soaker's ID, +0x3D8 the soaker's owner's) hits a
+// victim through IScriptProjectile::CauseReaction, and the victim's last attacker (+0x468) is the projectile's
+// GetAttackOwningCharacter cast to ICharacter. For the spray that is the soaker, an item, so the cast fails and the field is 0:
+// ICharacter::Event_InitiateDeathFade then finds no one to credit and ISlayer::Event_KilledEnemy never runs (thrown vials and
+// bare hands are different, they come through it). So the victim is tagged when the spray hits it, by its ID (IInstance::GetID,
+// vtable +0x48, [object+4] in every character's vtable) and not by address, as a freed object's address is reused. At the
+// start of its death fade a tagged victim that the game credited to no one is Buffy's soaker kill. The tag has no time limit:
+// a victim that burns to death after a hellfire spray is the soaker's still. Observation only: nothing the game does changes.
+constexpr uint32_t kGetObject = 0x93FC0;  // TGO::GetObject(ID), cdecl: the object, 0 when it is gone
+constexpr uint32_t kProjectileSource = 0x3D4, kProjectileOwner = 0x3D8;
+constexpr uint32_t kLastAttacker = 0x468;  // ICharacter: ID of the last character to hit it, 0 for none
+constexpr size_t kMaxTags = 4096;
+
+struct Spray {
+    std::mutex lock;
+    std::unordered_set<uint32_t> victims;  // IDs of what a spray hit since the level began
+    uint32_t game_credited = 0;            // ID of the victim the game last credited to Buffy (Event_KilledEnemy)
+    uint32_t epoch = 0;                    // snapback::Epoch() the tags were made in
+    bool reported = false;
+} g_spray;
+
+// a mid-level rewind puts the guest's memory back, and the tags of the timeline it left with it. The lock is held.
+void SyncEpoch() {
+    if (g_spray.epoch == snapback::Epoch()) return;
+    g_spray.epoch = snapback::Epoch();
+    g_spray.victims.clear();
+    g_spray.game_credited = 0;
+}
+
+uint32_t ObjectOf(X86Context& ctx, uint32_t id) { return id ? kernel::CallGuest(ctx, kGetObject, {id}) : 0; }
+uint32_t IdOf(uint32_t object) { return kernel::R32(object + 4); }
+
+void TagSprayVictim(X86Context& ctx, uint32_t projectile, uint32_t victim) {
+    if (!victim || IsPlayer(victim)) return;
+    const uint32_t source = ObjectOf(ctx, kernel::R32(projectile + kProjectileSource));
+    if (!source || kernel::R32(source) != kSoakerVtable) return;
+    const uint32_t owner = ObjectOf(ctx, kernel::R32(projectile + kProjectileOwner));
+    if (!owner || !IsPlayer(owner)) return;
+    const uint32_t id = IdOf(victim);
+    std::lock_guard<std::mutex> lock(g_spray.lock);
+    SyncEpoch();
+    if (g_spray.victims.size() < kMaxTags && g_spray.victims.insert(id).second)
+        LOG_FIRST(8, "achievements: the soaker's spray hit %08X (ID %u)", victim, id);
+}
+
+// A spray-hit victim's death fade has begun, and the original Event_InitiateDeathFade, with the game's own credit through
+// Event_KilledEnemy, has run. game_credited: it credited Buffy for this victim.
+void SprayKill(X86Context& ctx, uint32_t victim, uint32_t id, bool game_credited) {
+    if (game_credited) {
+        LOGI("achievements: spray-hit victim %u was credited by the game, no second credit", id);
+        return;
+    }
+    // the victim's last attacker field: the spray leaves 0, and a later hit by another character or Buffy puts its ID there (an
+    // enemy that burned to death after the spray reads 0 or Buffy's). A sprayed enemy last hit by someone else (another monster)
+    // isn't Buffy's kill.
+    const uint32_t attacker_id = kernel::R32(victim + kLastAttacker), attacker = ObjectOf(ctx, attacker_id);
+    if (attacker_id && !(attacker && IsPlayer(attacker))) {
+        LOGI("achievements: spray-hit victim %u was last hit by %u (vtable %08X), not Buffy: not her kill", id, attacker_id,
+             attacker ? kernel::R32(attacker) : 0);
+        return;
+    }
+    CountKill();
+    LOGI("achievements: kill with soaker (spray), the victim's last attacker is %u (vtable %08X)", attacker_id, attacker ? kernel::R32(attacker) : 0);
+    WeaponDeed("soaker");
+    if (!g_spray.reported) {
+        g_spray.reported = true;
+        LOGR("achievements: a Super Soaker spray kill was credited");
+    }
 }
 
 }  // namespace
@@ -239,14 +326,51 @@ X86_FUNC(sub_0020E1F0) {
     const uint32_t slayer = ctx.ecx;
     const bool player = IsPlayer(slayer);
     if (player) {
-        const uint64_t kills = ach::Add("kills", 1);
-        ach::Unlock("kills_1");
-        if (kills >= 100) ach::Unlock("kills_100");
-        if (kills >= 250) ach::Unlock("kills_250");
-        if (kills >= 500) ach::Unlock("kills_500");
+        CountKill();
+        const uint32_t victim = kernel::R32(ctx.esp + 4);  // Event_KilledEnemy(ICharacter*), from inside Event_InitiateDeathFade
+        std::lock_guard<std::mutex> lock(g_spray.lock);
+        g_spray.game_credited = victim ? IdOf(victim) : 0;
     }
     __imp__sub_0020E1F0(ctx, base);
     if (player) WeaponKill(ctx, slayer);
+}
+
+// IScriptProjectile::CauseReaction(IObject* victim, TRegisterCapsule*): a spray hit, tagged before the game's reaction runs
+X86_EXTERN_FUNC(__imp__sub_0011C5D0);
+X86_FUNC(sub_0011C5D0) {
+    TagSprayVictim(ctx, ctx.ecx, kernel::R32(ctx.esp + 4));
+    __imp__sub_0011C5D0(ctx, base);
+}
+
+// ICharacter::Event_InitiateDeathFade: the base function only, which every override chains to, once for each victim as its death
+// fade begins. A spray victim the game credited to no one is Buffy's soaker kill. Buffy's own death is no one's tag.
+X86_EXTERN_FUNC(__imp__sub_0012C580);
+X86_FUNC(sub_0012C580) {
+    const uint32_t victim = ctx.ecx;
+    const uint32_t id = IdOf(victim);
+    bool sprayed;
+    {
+        std::lock_guard<std::mutex> lock(g_spray.lock);
+        SyncEpoch();
+        sprayed = g_spray.victims.erase(id) != 0;
+        g_spray.game_credited = 0;
+    }
+    __imp__sub_0012C580(ctx, base);
+    if (!sprayed) return;
+    bool game_credited;
+    {
+        std::lock_guard<std::mutex> lock(g_spray.lock);
+        game_credited = g_spray.game_credited == id;
+        g_spray.game_credited = 0;
+    }
+    SprayKill(ctx, victim, id, game_credited);
+}
+
+void achievements::LevelStarted() {
+    std::lock_guard<std::mutex> lock(g_spray.lock);
+    g_spray.victims.clear();
+    g_spray.game_credited = 0;
+    g_spray.epoch = snapback::Epoch();
 }
 
 // ICharacterBtvS::DieAsPlayer

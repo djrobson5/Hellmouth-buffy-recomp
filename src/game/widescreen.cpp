@@ -12,6 +12,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "game/achievements.h"
 #include "game/extras.h"
 #include "game/hud_place.h"
 #include "game/rewind.h"
@@ -383,6 +384,7 @@ X86_FUNC(sub_00018800) {
     extras::LevelStarted(ctx);
     snapback::LevelStarted(ctx);
     secrets::LevelStarted();
+    achievements::LevelStarted();
 }
 
 bool InLevel() { return g_in_level; }
