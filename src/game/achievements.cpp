@@ -2,8 +2,6 @@
 // has none of its own. docs/xdk-4432.md, "Hook points", says which of these have been seen firing in play.
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -150,56 +148,9 @@ constexpr WeaponClass kHandItems[] = {
 };
 constexpr uint32_t kHolyWaterDef = 0x7E8B30, kHellFireDef = 0x7E86C8;  // IHolyWater::sm_aIHolyWaterScriptDef, IHellFire::sm_aIHellFireScriptDef
 
-float F32(uint32_t va) {
-    const uint32_t bits = kernel::R32(va);
-    float f;
-    std::memcpy(&f, &bits, sizeof f);
-    return f;
-}
-
 const char* LoadedAmmo(uint32_t soaker) {
     const uint32_t def = kernel::R32(soaker + 0xC04);
     return def == kHolyWaterDef ? "holy water" : def == kHellFireDef ? "hellfire" : "nothing";
-}
-
-// a guest pointer worth reading: not null, below the physical memory windows (0x80000000 and up)
-bool Pointer(uint32_t va) { return va >= 0x10000 && va < 0x80000000; }
-
-// PROBE, not a rule: what the weapon-kill question hinges on. The soaker's ammo is not an item, so the held item should be the
-// soaker itself whenever she sprays; a kill logged as a vial or as none while a soaker is in the pack tells which. Reads the pack
-// straight from memory (TCharacterInventory: +0x14 count, +0x18 item pointers, +0x1C held handle, +0x2C last equipped handle, +0x7C special
-// held handle; all of them read off the game's own HeldItem, Find, Equip and SetSpecialHeldItem). One line for each call, and at most
-// kProbes of them in a process, so that a long game does not fill the log; a Report line, since a release build keeps no others.
-// Never changes what unlocks. only_with_soaker: the stake counts as "nothing in hand", so stay quiet unless a soaker is in the pack.
-void LogSoakerProbe(uint32_t inventory, const char* why, bool only_with_soaker) {
-    constexpr int kProbes = 20, kMaxItems = 64;
-    static int probes = 0;
-    if (probes >= kProbes) return;
-    const int32_t count = std::clamp(int32_t(kernel::R32(inventory + 0x14)), 0, kMaxItems);  // the game's own count is signed
-    const uint32_t items = kernel::R32(inventory + 0x18);
-    if (count == 0 || !Pointer(items)) return;
-    uint32_t soakers[kMaxItems], vtables[kMaxItems];
-    int n_soakers = 0, n = 0;
-    for (int i = 0; i < count; ++i) {
-        const uint32_t item = kernel::R32(items + uint32_t(i) * 4);
-        if (!Pointer(item)) continue;
-        vtables[n++] = kernel::R32(item);
-        if (vtables[n - 1] == kSoakerVtable) soakers[n_soakers++] = item;
-    }
-    if (only_with_soaker && !n_soakers) return;
-    probes++;
-    std::string line;
-    char b[160];
-    for (int i = 0; i < n; ++i) {
-        std::snprintf(b, sizeof b, "%s%08X", i ? " " : "", vtables[i]);
-        line += b;
-    }
-    LOGR("achievements: probe %d (%s): held handle %08X, last equipped %08X, special %08X, %d items in the pack, vtables %s", probes, why,
-         kernel::R32(inventory + 0x1C), kernel::R32(inventory + 0x2C), kernel::R32(inventory + 0x7C), count, line.c_str());
-    // the soaker: the kind loaded and both ammo counts; the byte at +0xD8C is 0 from its constructor and is only logged (what it means is not known)
-    for (int i = 0; i < n_soakers; ++i)
-        LOGR("achievements: probe %d: soaker %08X loaded %s, hellfire %.1f, holy water %.1f, flag D8C %u", probes, soakers[i], LoadedAmmo(soakers[i]),
-             F32(soakers[i] + 0xD94), F32(soakers[i] + 0xD98), kernel::R32(soakers[i] + 0xD8C) & 0xFF);
 }
 
 const char* HeldWeapon(X86Context& ctx, uint32_t slayer) {
@@ -207,10 +158,7 @@ const char* HeldWeapon(X86Context& ctx, uint32_t slayer) {
     if (!inventory) return "none";
     ctx.ecx = inventory;
     const uint32_t item = kernel::CallGuest(ctx, kHeldItem, {});
-    if (!item) {
-        LogSoakerProbe(inventory, "nothing in hand", true);
-        return "none";
-    }
+    if (!item) return "none";
     const uint32_t vtable = kernel::R32(item);
     for (const WeaponClass& w : kWeapons) {
         if (w.vtable != vtable) continue;
@@ -221,7 +169,6 @@ const char* HeldWeapon(X86Context& ctx, uint32_t slayer) {
     for (const WeaponClass& h : kHandItems)
         if (h.vtable == vtable) what = h.name;
     LOGI("achievements: kill with an item of vtable %08X (%s)", vtable, what);
-    LogSoakerProbe(inventory, what, false);
     return "other";
 }
 
