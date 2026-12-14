@@ -403,6 +403,13 @@ std::string Doc::Crumb(int p) const {
     return part.heading == part.section ? level : level + "  \xE2\x80\xBA  " + Upper(part.title);
 }
 
+std::string Doc::PartName(int p) const {
+    if (p < 0 || p >= int(parts.size())) return {};
+    const Part& part = parts[size_t(p)];
+    if (part.level == 3 && part.section >= 0) return headings[size_t(part.section)].title + " \xE2\x80\x93 " + part.title;
+    return part.title;
+}
+
 std::string Doc::SectionTitle(int p) const {
     if (p < 0 || p >= int(parts.size())) return {};
     const Part& part = parts[size_t(p)];

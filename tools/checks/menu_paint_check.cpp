@@ -273,7 +273,7 @@ int main(int argc, char** argv) {
     // the line heights the look assumes are the fonts' own (ImGui's size is from the highest ascender to the lowest descender)
     Check(std::fabs((fonts.exo400->Ascent - fonts.exo400->Descent) - fonts.exo400->FontSize) < 2.0f && std::fabs((fonts.mono->Ascent - fonts.mono->Descent) - fonts.mono->FontSize) < 2.0f,
           "a font's ascent and descent span its size, which the CSS-to-ImGui size factors assume");
-    // the characters the look draws from the fonts, and the five it draws as shapes
+    // the characters the look draws from the fonts, and the eight it draws as shapes
     {
         std::string missing;
         for (uint32_t c : {0x20u, 0x41u, 0x7Au, 0xB7u, 0xD7u, 0x2026u, 0x2039u, 0x203Au, 0xE9u})
@@ -281,12 +281,12 @@ int main(int argc, char** argv) {
                 if (!f->FindGlyphNoFallback(ImWchar(c))) missing += " U+" + std::to_string(c) + " in " + f->ConfigData->Name + ";";
         Check(missing.empty(), "every character the look takes from a font is in it" + (missing.empty() ? std::string() : " (not:" + missing + ")"));
         std::string wrongly;
-        for (uint32_t c : {0x25B2u, 0x25BCu, 0x2713u, 0x2190u, 0x2192u, 0x2191u, 0x2193u})
+        for (uint32_t c : {0x25B2u, 0x25BCu, 0x25B6u, 0x2713u, 0x2190u, 0x2192u, 0x2191u, 0x2193u})
             for (ImFont* f : {fonts.exo400, fonts.exo600, fonts.exo700, fonts.mono})
                 if (f->FindGlyphNoFallback(ImWchar(c))) wrongly += " U+" + std::to_string(c);
         Check(wrongly.empty() && Painter::IsShapeGlyph(0x25B2) && Painter::IsShapeGlyph(0x2713) && Painter::IsShapeGlyph(0x2190) && Painter::IsShapeGlyph(0x2192) &&
-                  Painter::IsShapeGlyph(0x25BC) && Painter::IsShapeGlyph(0x2191) && Painter::IsShapeGlyph(0x2193) && !Painter::IsShapeGlyph(0x2039),
-              "the seven characters no font has (the triangles, the check mark, the four arrows) are the ones drawn as shapes");
+                  Painter::IsShapeGlyph(0x25BC) && Painter::IsShapeGlyph(0x25B6) && Painter::IsShapeGlyph(0x2191) && Painter::IsShapeGlyph(0x2193) && !Painter::IsShapeGlyph(0x2039),
+              "the eight characters no font has (the three triangles, the check mark, the four arrows) are the ones drawn as shapes");
     }
 
     int shot_no = 0;
@@ -476,7 +476,7 @@ int main(int argc, char** argv) {
             Check(Count(r.img, row, 139 / 255.0f, 226 / 255.0f, 58 / 255.0f, 0.2f) > int(row.w), sc.shot.name + ": the focused row has its lime border");
         }
         // the hits: a tab for each page, a row for each of the rows showing, and no others
-        int tabs = 0, rows = 0, sliders = 0, slots = 0, buttons = 0, sounds = 0, screens = 0, parts = 0, more = 0;
+        int tabs = 0, rows = 0, sliders = 0, slots = 0, buttons = 0, sounds = 0, screens = 0, parts = 0, more = 0, nexts = 0;
         for (const Painter::Hit& h : r.hits) {
             tabs += h.click.kind == Click::Page;
             rows += h.click.kind == Click::Row;
@@ -485,7 +485,8 @@ int main(int argc, char** argv) {
             buttons += h.click.kind == Click::Dialog;
             sounds += h.click.kind == Click::Sounds;
             screens += h.click.kind == Click::GuideScreen;
-            parts += h.click.kind == Click::GuidePart;
+            // the part list is in the side panel (right of x 780); the NEXT mark under the reader's text is in the left one
+            if (h.click.kind == Click::GuidePart) (h.a.x >= ox + 780 * s ? parts : nexts)++;
             more += h.click.kind == Click::Scroll;
         }
         const bool on_guide = m.HasGuide() && m.PageId() == kGuidePage;
@@ -499,6 +500,11 @@ int main(int argc, char** argv) {
                       screens == (contents ? 0 : int(m.MoreAbove()) + int(m.MoreBelow())) && more == (contents ? int(m.MoreAbove()) + int(m.MoreBelow()) : 0),
                   sc.shot.name + ": a tab for each page, " + std::to_string(rows) + " rows, a hit for each of " + std::to_string(parts) + " parts shown, a MORE mark for each way there is more (" +
                       std::to_string(screens + more) + ")");
+            if (!contents) {
+                // the mark under the text: NEXT (a press on it goes to the next part) at the end of a part that has one, the model's say
+                const GuideReaderView nv = m.GuideReader();
+                Check(nexts == (nv.next_part >= 0 ? 1 : 0), sc.shot.name + ": the NEXT mark is there exactly when the model gives a next part (" + std::to_string(nexts) + ", " + (nv.next.empty() ? "no mark" : nv.next) + ")");
+            }
             // the text: bright in the window, the crumb over it in the accent, nothing past the panel (a line of text may not reach the gap between the panels)
             const Rect view{int(ox + 137 * s), int(oy + 215 * s), int(614 * s), int(352 * s)};
             const Rect crumb{int(ox + 137 * s), int(oy + 165 * s), int(614 * s), int(24 * s)};
@@ -506,11 +512,11 @@ int main(int argc, char** argv) {
             Check(Brightest(r.img, view) > 0.7f && Count(r.img, crumb, 166 / 255.0f, 239 / 255.0f, 92 / 255.0f, 0.12f) > int(20 * s) && Brightest(r.img, gap) < 0.25f,
                   sc.shot.name + ": bright text in the window, the crumb in the accent, nothing in the gap between the panels");
             if (sc.big_facts) {
-                // the parts list keeps its rows inside the side panel, above its foot (the foot's rule is at about y 551), however long the facts box
+                // the parts list keeps its rows inside the side panel, above its foot (the foot's rule, with the NEXT line under the foot, is at about y 530), however long the facts box
                 bool inside = parts >= 3, current = false;
                 for (const Painter::Hit& h : r.hits)
-                    if (h.click.kind == Click::GuidePart) {
-                        inside = inside && h.a.y >= oy + 300 * s && h.b.y <= oy + 551 * s && h.b.x <= ox + 1168 * s;
+                    if (h.click.kind == Click::GuidePart && h.a.x >= ox + 780 * s) {
+                        inside = inside && h.a.y >= oy + 300 * s && h.b.y <= oy + 530 * s && h.b.x <= ox + 1168 * s;
                         current = current || h.click.a == m.GuidePart();
                     }
                 Check(inside && current, sc.shot.name + ": 40 long facts: at least three of the four parts keep their rows (the one being read among them), inside the side panel above its foot (" + std::to_string(parts) + " rows)");
@@ -728,7 +734,20 @@ int main(int argc, char** argv) {
         r = frame_of(m, 4, {"guide-end-of-part", 1280, 720}, painter);
         const Rect foot{137, 535, 614, 32};
         Check(!m.MoreBelow() && m.MoreAbove() && find(Click::GuideScreen, -1) && !find(Click::GuideScreen, 1) && Brightest(r.img, foot) > 0.35f,
-              "scrolled to the end of a part: the line that ends it is in the window, MORE only above");
+              "scrolled to the end of a part: the end of the text is in the window, MORE only above");
+        // the NEXT mark under the text (the side list has the same part to press, at the right): in the accent, and a press on it says: the next part
+        {
+            const Painter::Hit* mark = nullptr;
+            for (const Painter::Hit& h : r.hits)
+                if (h.click.kind == Click::GuidePart && h.click.a == 4 && h.b.x < 780) mark = &h;
+            const GuideReaderView rv = m.GuideReader();
+            const Rect strip{137, 566, 614, 24};
+            Check(mark && rv.next_part == 4 && Count(r.img, strip, 166 / 255.0f, 239 / 255.0f, 92 / 255.0f, 0.25f) > 20,
+                  "at the end of a part the NEXT mark is under the text: a hit for the next part, in the accent colour");
+            clicks.clear();
+            if (mark) frame_of(m, 4, shot, painter, &clicks, centre(*mark), true, true);
+            Check(clicks.size() == 1 && clicks[0].kind == Click::GuidePart && clicks[0].a == 4, "a press on the NEXT mark says: the next part");
+        }
         // on the other pages, and in the contents, the painter reports no reader
         m.Press(Button::Remove, Source::Key, 5);
         frame_of(m, 6, shot, painter);

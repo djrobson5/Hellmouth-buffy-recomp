@@ -75,6 +75,8 @@ struct Doc {
     std::pair<int, int> Section(int p) const;
     // the upper case "LEVEL › PART" of the page's header: the part's ## and its own title; the ## alone for a ##'s own text; the title alone with no ##
     std::string Crumb(int p) const;
+    // the name of a part as the "next" lines show it, in the guide's own capitals: "<## title> – <part title>" (an en dash) for a ### part, else the part's own title
+    std::string PartName(int p) const;
     // the name of what the right panel is about: the ## heading, or the part's title when there is none
     std::string SectionTitle(int p) const;
     // the facts box of the ## the part falls under, or null
