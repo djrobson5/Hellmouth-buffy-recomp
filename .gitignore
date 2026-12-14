@@ -1,6 +1,8 @@
 # the player's own game files: never in a repository
 /Buffy the Vampire Slayer (USA)/
-/assets/
+/assets/*
+# except the guide the F10 menu's Guide page reads (Phunk King's, bundled with his credit)
+!/assets/guide/
 *.iso
 *.xbe
 *.xpr

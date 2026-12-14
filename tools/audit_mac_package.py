@@ -43,7 +43,7 @@ ALLOWED = [
     r"README\.txt", r"recomplauncher\.json",
     APP + r"/Contents/Info\.plist", APP + r"/Contents/_CodeSignature/CodeResources", APP + r"/Contents/MacOS/Buffy",
     APP + r"/Contents/Frameworks/(libSDL3\.0|libMoltenVK)\.dylib",
-    APP + r"/Contents/Resources/(AppIcon\.icns|settings\.json)",
+    APP + r"/Contents/Resources/(AppIcon\.icns|settings\.json|guide/guide\.md)",
     APP + r"/Contents/Resources/licenses/" + NAME,
     APP + r"/Contents/Resources/licenses/(sdl3|moltenvk|glslang|spirv-tools|spirv-headers|vulkan-headers|llvm|zydis)/" + NAME,
     APP + r"/Contents/Resources/compiler/(clang|ld64\.lld|xbe_recomp|buffy_config|sdk_names\.txt|overrides\.txt)",
@@ -55,7 +55,7 @@ ALLOWED = [
 R = APP + "/Contents/"
 REQUIRED = [
     "README.txt", "recomplauncher.json", R + "Info.plist", R + "_CodeSignature/CodeResources", R + "MacOS/Buffy",
-    R + "Frameworks/libSDL3.0.dylib", R + "Frameworks/libMoltenVK.dylib", R + "Resources/AppIcon.icns", R + "Resources/settings.json",
+    R + "Frameworks/libSDL3.0.dylib", R + "Frameworks/libMoltenVK.dylib", R + "Resources/AppIcon.icns", R + "Resources/settings.json", R + "Resources/guide/guide.md",
     R + "Resources/licenses/THIRD_PARTY.txt", R + "Resources/licenses/Hellmouth-LICENSE.txt",
     R + "Resources/licenses/LiberationSans-OFL.txt", R + "Resources/licenses/Exo2-OFL.txt", R + "Resources/licenses/ShareTechMono-OFL.txt",
     R + "Resources/licenses/SMAA-LICENSE.txt",

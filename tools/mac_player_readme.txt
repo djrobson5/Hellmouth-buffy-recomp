@@ -76,6 +76,7 @@ What is in Buffy.app
   Contents/Resources/compiler/  the programs that build the game from your disc at the first start: clang and lld (the LLVM project)
                               and the two recompiler tools of this project. They run only from Buffy, and need no installation or
                               developer tools.
+  Contents/Resources/guide/     the guide the F10 menu's Guide page shows: Phunk King's guide and walkthrough (version 1.3, 2002, GameFAQs)
   Contents/Resources/licenses/  the licences of what is included. THIRD_PARTY.txt lists it; Hellmouth-LICENSE.txt is this project's (MIT).
   recomplauncher.json (beside the app)  what RecompLauncher reads to set the game up and show its settings; nothing else uses it
 

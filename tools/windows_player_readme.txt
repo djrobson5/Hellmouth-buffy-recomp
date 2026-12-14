@@ -71,6 +71,7 @@ What is in this folder
                 two recompiler tools of this project. They run only from Buffy.exe and need no installation.
   recomplauncher.json
                 what RecompLauncher reads to set the game up and show its settings; nothing else uses it
+  guide\        the guide the F10 menu's Guide page shows: Phunk King's guide and walkthrough (version 1.3, 2002, GameFAQs)
   licenses\     the licences of what is included. THIRD_PARTY.txt lists it; LICENSE is this project's (MIT).
 
 The recompilation is the work of the Hellmouth project (https://github.com/djrobson5/Hellmouth-buffy-recomp) and the XboxXBERecomp SDK it is based on.

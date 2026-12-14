@@ -30,7 +30,7 @@ import zipfile
 
 # every file the release holds: the exe, the compiler folder, the licences, the player's README and RecompLauncher's file
 ALLOWED = [
-    r"Buffy\.exe", r"README\.txt", r"LICENSE", r"THIRD_PARTY\.txt", r"recomplauncher\.json",
+    r"Buffy\.exe", r"README\.txt", r"LICENSE", r"THIRD_PARTY\.txt", r"recomplauncher\.json", r"guide/guide\.md",
     r"licenses/[A-Za-z0-9_.+-]+",
     r"compiler/(clang|lld-link|xbe_recomp|buffy_config)\.exe",
     r"compiler/(libLLVM-23|libclang-cpp|libc\+\+|libunwind)\.dll",
@@ -41,7 +41,7 @@ ALLOWED = [
 ]
 # files that have to be there
 REQUIRED = [
-    "Buffy.exe", "README.txt", "LICENSE", "THIRD_PARTY.txt", "recomplauncher.json", "licenses/LLVM-LICENSE.txt",
+    "Buffy.exe", "README.txt", "LICENSE", "THIRD_PARTY.txt", "recomplauncher.json", "guide/guide.md", "licenses/LLVM-LICENSE.txt",
     "licenses/RecompAchievements-LICENSE.txt", "licenses/rcheevos-LICENSE.txt", "licenses/cJSON-LICENSE.txt",
     "licenses/LiberationSans-OFL.txt", "licenses/Exo2-OFL.txt", "licenses/ShareTechMono-OFL.txt",
     "compiler/clang.exe", "compiler/lld-link.exe", "compiler/xbe_recomp.exe", "compiler/buffy_config.exe",

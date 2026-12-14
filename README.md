@@ -459,11 +459,12 @@ key, `×` takes one away; F6, F7, F8, `[`, `]`, `\` and `'` below are not offere
 | `'` | Turn contact shading off and on, when it is set on (Vulkan renderer) |
 | `]` | Step through the colour looks |
 
-The menu holds the settings that take effect at once, and saves them on closing. It has Picture, Controls, Game and Achievements pages, in green on black
+The menu holds the settings that take effect at once, and saves them on closing. It has Picture, Controls, Game, Achievements and Guide pages, in green on black
 with the game's picture beside its title, a side panel that says what the setting under the cursor does, and the buttons to press along the bottom (a
 controller's after you last used one, the keyboard's after a key or the mouse). Click a row to select it and again to change it, drag a slider, scroll the list with the wheel or the MORE marks, click a key
 to change it and its × to take it away; Enter or A selects, Esc or B goes back, X or Delete takes a key away, Y quits the game. It fades in and out in a sixth of a second, over the
-game, which stands still while it is up. The frame rate counter reads 0 while the game
+game, which stands still while it is up. The Guide page holds Phunk King's guide and walkthrough, a level at a time with each level's secrets
+in a box: ↑↓, the right stick, the wheel or LT/RT scroll, ←→ move between parts, X opens the contents, and it opens where you left off. The frame rate counter reads 0 while the game
 stands still, and movies show their own rate of about 30.
 
 ## Settings
@@ -629,6 +630,9 @@ Arts published it. The achievement names borrow from the show's episode titles a
   wouldn't exist without it.
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) by hedge-dev: XboxXBERecomp follows its overridable function layout and
   instruction hooks.
+
+**The guide.** The Guide page holds the guide and walkthrough by Phunk King (Dave Frasier), version 1.3 of September 16, 2002,
+from GameFAQs: thank you. `assets/guide/guide.md` is its text in the page's Markdown.
 
 **References for how the Xbox behaves.** No emulator code is used:
 [xemu](https://github.com/xemu-project/xemu), [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) and

@@ -33,7 +33,7 @@ for f in "$B/Buffy.exe" "$B/game_code/Buffy.lib" "$B/game_code/Buffy.dll" "$B/ga
          "$WT/clang-23.exe" "$WT/ld.lld.exe" "$WT/libLLVM-23.dll" "$WT/libclang-cpp.dll" "$WT/libc++.dll" "$WT/libunwind.dll" \
          "$SRC/llvm-project/libcxx/LICENSE.TXT" "$SRC/llvm-project/libcxxabi/LICENSE.TXT" "$SRC/llvm-project/libunwind/LICENSE.TXT" \
          "$SRC/mingw-w64/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt" "$SRC/mingw-w64/COPYING.MinGW-w64/COPYING.MinGW-w64.txt" \
-         "$REPO/assets/Default.xbe"; do need "$f"; done
+         "$REPO/assets/Default.xbe" "$REPO/assets/guide/guide.md"; do need "$f"; done
 # the program and the DLL the build made must be a pair (they would not be, if one was rebuilt without the other)
 exe_stamp=$("$TC/llvm-strings" "$B/Buffy.exe" | grep '^xbe-game-code ' | sort -u)
 dll_stamp=$("$TC/llvm-strings" "$B/game_code/Buffy.dll" | grep '^xbe-game-code ' | sort -u)
@@ -42,6 +42,9 @@ dll_stamp=$("$TC/llvm-strings" "$B/game_code/Buffy.dll" | grep '^xbe-game-code '
 rm -rf "$P" "$P.zip"
 mkdir -p "$P/compiler/include/cpu" "$P/compiler/include/freestanding" "$P/compiler/xdk/4432" "$P/licenses"
 cp "$B/Buffy.exe" "$P/Buffy.exe"
+# the guide the F10 menu's Guide page reads (<program folder>\guide)
+mkdir -p "$P/guide"
+cp "$REPO/assets/guide/guide.md" "$P/guide/guide.md"
 # the compiler: the real clang driver (clang-23.exe is what the clang.exe wrapper chain ends in), lld as lld-link.exe (lld picks its
 # COFF driver by that name), and the four DLLs they import (nothing else: see llvm-readobj --coff-imports)
 cp -L "$WT/clang-23.exe" "$P/compiler/clang.exe"

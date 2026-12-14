@@ -39,7 +39,7 @@ need() { [ -f "$1" ] || { echo "missing $1: build it first (see the top of this 
 for f in "$B/Buffy" "$B/Frameworks/libSDL3.0.dylib" "$B/Frameworks/libMoltenVK.dylib" "$B/build/Buffy.dylib" "$B/game_code/abi_inputs.txt" \
          "$B/compiler/clang" "$B/compiler/ld64.lld" "$B/compiler/xbe_recomp" "$B/compiler/buffy_config" "$B/compiler/sdk_names.txt" \
          "$B/compiler/overrides.txt" "$B/compiler/include/cpu/x86_ops.h" "$B/compiler/include/cpu/x86_context.h" \
-         "$B/compiler/xdk/4432/layout.toml" "$REPO/assets/Default.xbe" LICENSE sdk/LICENSE sdk/ATHELAS-LICENSE sdk/THIRD_PARTY.txt \
+         "$B/compiler/xdk/4432/layout.toml" "$REPO/assets/Default.xbe" "$REPO/assets/guide/guide.md" LICENSE sdk/LICENSE sdk/ATHELAS-LICENSE sdk/THIRD_PARTY.txt \
          sdk/licenses/LiberationSans-OFL.txt sdk/licenses/Exo2-OFL.txt sdk/licenses/ShareTechMono-OFL.txt sdk/runtime/third_party/smaa/LICENSE.txt \
          third_party/rl-achievements/LICENSE third_party/rl-achievements/sdk/third_party/rcheevos/LICENSE third_party/rl-achievements/sdk/third_party/cjson/LICENSE; do need "$f"; done
 # only the program and the libraries a release holds are built against the source-built libraries; one from Homebrew would not run elsewhere
@@ -75,6 +75,9 @@ chmod u+w "$C/MacOS/Buffy" "$C/Frameworks/"*.dylib "$C/Resources/compiler/"*
 "$B/Buffy" --describe-settings --no-dialogs > "$T/settings.json"
 plutil -convert json -o /dev/null "$T/settings.json"
 cp "$T/settings.json" "$C/Resources/settings.json"
+# the guide the F10 menu's Guide page reads (app::AppFolder()/guide)
+mkdir -p "$C/Resources/guide"
+cp "$REPO/assets/guide/guide.md" "$C/Resources/guide/guide.md"
 python3 -I tools/make_app_icon.py "$C/Resources/AppIcon.icns" > /dev/null
 cat > "$C/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
