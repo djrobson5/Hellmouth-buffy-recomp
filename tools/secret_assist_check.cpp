@@ -1,7 +1,8 @@
 // The rules of the secret-finding assist that need no game (src/game/secret_assist.h), run on this machine with no window, game or disc: the end of the
 // chain of links behind a relay (one root, several, a chain of two, a loop, a diamond, nothing behind it, a chain cut by its depth), the words for where a
-// point is from Buffy (every side, another floor, right here), the nearest of several, and the text of the pause screen's line (secrets left, none shown,
-// some not there yet, all found). Prints PASS or FAIL for each check. tools/check_secret_assist.sh builds and runs it.
+// point is from Buffy (every side, another floor, right here), the nearest of several, and the lines of the pause screen (secrets left, none shown,
+// some not there yet, all found), how solid the edge arrow is at a distance, where on the frame's edge it sits and which way it points (a narrow and a wide
+// frame), and its shape as rows of pixels. Prints PASS or FAIL for each check. tools/check_secret_assist.sh builds and runs it.
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -101,6 +102,88 @@ int main() {
         size_t longest = 0;
         for (const std::string& s : HintLines({9, 0, 4, "behind-right, below"})) longest = std::max(longest, s.size());
         Check(longest <= 28, "no line of the longest case is long: the pause screen has room for about 26 letters");
+    }
+    // the arrow: how solid it is at a distance
+    Check(Near(Fade(0), 0) && Near(Fade(kFadeNear), 0) && Near(Fade(kFadeNear - 50), 0), "the arrow is gone when Buffy is near");
+    Check(Near(Fade(kFadeFar), 1) && Near(Fade(kFadeFar + 5000), 1), "the arrow is whole when she is far");
+    {
+        bool rising = true;
+        for (float d = kFadeNear; d < kFadeFar; d += 5) rising = rising && Fade(d + 5) >= Fade(d);
+        Check(rising && Fade((kFadeNear + kFadeFar) / 2) > 0.4f && Fade((kFadeNear + kFadeFar) / 2) < 0.6f, "in between it comes in smoothly, half way at the middle");
+    }
+
+    // where it sits on a 640 by 480 frame (a 4:3 one) and a 1138 by 480 one (16:9), and which way it points (0 right, pi/2 down, y is down)
+    {
+        const ArrowPlace r = PlaceOnEdge(100, 0, 640, 480, 20);
+        Check(Near(r.x, 620) && Near(r.y, 240) && Near(r.angle, 0), "the secret to the right: the right edge, middle, pointing right");
+        const ArrowPlace l = PlaceOnEdge(-5, 0, 640, 480, 20);
+        Check(Near(l.x, 20) && Near(l.y, 240) && Near(std::fabs(l.angle), 3.14159265f), "to the left: the left edge, pointing left");
+        const ArrowPlace u = PlaceOnEdge(0, -300, 640, 480, 20);
+        Check(Near(u.x, 320) && Near(u.y, 20) && Near(u.angle, -1.5707963f), "above: the top edge, pointing up");
+        const ArrowPlace d = PlaceOnEdge(0, 300, 640, 480, 20);
+        Check(Near(d.x, 320) && Near(d.y, 460) && Near(d.angle, 1.5707963f), "below: the bottom edge, pointing down");
+        const ArrowPlace c = PlaceOnEdge(1000, -1000, 640, 480, 20);
+        Check(Near(c.y, 20) && c.x > 320 && c.x < 620 && Near(c.angle, -0.7853982f), "up and to the right: the top edge, on the way, 45 degrees up");
+        const ArrowPlace w = PlaceOnEdge(100, 0, 1138, 480, 20);
+        Check(Near(w.x, 1118) && Near(w.y, 240), "a wide frame: its own right edge, not the 4:3 area's");
+        const ArrowPlace wl = PlaceOnEdge(-100, 0, 1138, 480, 20);
+        Check(Near(wl.x, 20), "and its left edge");
+        const ArrowPlace n = PlaceOnEdge(0, 0, 640, 480, 20);
+        Check(Near(n.x, 320) && Near(n.y, 460) && Near(n.angle, 1.5707963f), "no way (straight ahead or behind): the bottom edge");
+        const ArrowPlace s = PlaceOnEdge(30, 1, 640, 480, 20);
+        Check(Near(s.x, 620) && s.y > 240 && s.y < 260, "a slight slope: still the right edge, just below the middle");
+        bool inside = true;
+        for (int i = 0; i < 360; i += 7) {
+            const float a = float(i) * 3.14159265f / 180;
+            const ArrowPlace p = PlaceOnEdge(std::cos(a), std::sin(a), 1138, 480, 20);
+            inside = inside && p.x >= 20 - 1e-2f && p.x <= 1118 + 1e-2f && p.y >= 20 - 1e-2f && p.y <= 460 + 1e-2f;
+        }
+        Check(inside, "in every direction the arrow's middle is within the margin");
+    }
+
+    // its shape as rows of pixels
+    {
+        const ArrowShape shape;
+        const ArrowPlace right{100, 100, 0};
+        const std::vector<Run> runs = Rasterize(right, shape);
+        int x0 = 1 << 30, x1 = -(1 << 30), y0 = 1 << 30, y1 = -(1 << 30);
+        long area = 0;
+        bool sorted = true;
+        for (size_t i = 0; i < runs.size(); i++) {
+            x0 = std::min(x0, runs[i].x0);
+            x1 = std::max(x1, runs[i].x1);
+            y0 = std::min(y0, runs[i].y);
+            y1 = std::max(y1, runs[i].y);
+            area += runs[i].x1 - runs[i].x0;
+            if (i && runs[i].y < runs[i - 1].y) sorted = false;
+        }
+        Check(!runs.empty() && sorted, "an arrow has rows, top to bottom");
+        Check(x1 - x0 >= int(shape.length) - 2 && x1 - x0 <= int(shape.length) + 2, "pointing right, it is as long as it is");
+        Check(y1 - y0 + 1 >= int(shape.head_half * 2) - 1 && y1 - y0 + 1 <= int(shape.head_half * 2) + 2, "and as tall as its head");
+        // the head's tip is at the right: the column of its last pixels is narrower than the base of the head
+        int tip_rows = 0, base_rows = 0;
+        for (const Run& r : runs) {
+            if (r.x1 >= x1 - 1) tip_rows++;
+            if (r.x0 <= int(100 - shape.length / 2 + 1)) base_rows++;
+        }
+        Check(tip_rows <= 4 && base_rows >= 5 && base_rows <= int(shape.shaft_half * 2) + 2, "the point is at the right end, the shaft's end at the left");
+        const long expected = long(shape.head * shape.head_half) + long((shape.length - shape.head) * shape.shaft_half * 2);
+        Check(std::labs(area - expected) < expected / 8, "its area is the head triangle and the shaft");
+        // the same arrow pointing down is the same shape turned: as tall as the first was wide
+        const std::vector<Run> down = Rasterize({100, 100, 1.5707963f}, shape);
+        int dy0 = 1 << 30, dy1 = -(1 << 30);
+        long darea = 0;
+        for (const Run& r : down) {
+            dy0 = std::min(dy0, r.y);
+            dy1 = std::max(dy1, r.y);
+            darea += r.x1 - r.x0;
+        }
+        Check(dy1 - dy0 + 1 >= int(shape.length) - 2 && dy1 - dy0 + 1 <= int(shape.length) + 3 && std::labs(darea - area) < area / 10, "turned to point down: as tall as it was long, the same area");
+        // a fatter outline (grow) covers the arrow
+        const std::vector<Run> grown = Rasterize(right, shape, 2);
+        long garea = 0;
+        for (const Run& r : grown) garea += r.x1 - r.x0;
+        Check(garea > area + 100, "an outline grown by 2 pixels is larger all round");
     }
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

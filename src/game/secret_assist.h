@@ -118,4 +118,99 @@ inline std::vector<std::string> HintLines(const HintInput& h) {
     return lines;
 }
 
+// ---- the edge arrow
+// how solid the arrow is at this distance (straight line, game units): gone within kFadeNear, whole from kFadeFar on, between them it comes in smoothly
+constexpr float kFadeNear = 150.0f;
+constexpr float kFadeFar = 450.0f;
+inline float Fade(float distance) {
+    const float t = std::clamp((distance - kFadeNear) / (kFadeFar - kFadeNear), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Where the arrow sits and which way it points. The frame is w by h square pixels (y down). (dx, dy) is the way to the secret on the screen from the middle
+// of the frame (camera right, camera down, whatever the depth: a secret behind the camera points the way to turn). The arrow's middle is where that ray leaves
+// the frame inset by `margin`, and it points along the ray. With no way (straight ahead or straight behind) it sits at the bottom edge pointing down.
+struct ArrowPlace {
+    float x = 0, y = 0;  // the arrow's middle
+    float angle = 0;     // the way it points, radians: 0 to the right, pi/2 down (y is down)
+};
+inline ArrowPlace PlaceOnEdge(float dx, float dy, float w, float h, float margin) {
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-3f) {  // straight ahead or behind: no side to be on, the bottom
+        dx = 0;
+        dy = 1;
+        len = 1;
+    }
+    const float ux = dx / len, uy = dy / len, hw = w / 2 - margin, hh = h / 2 - margin;
+    float t = 1e30f;
+    if (std::fabs(ux) > 1e-6f) t = std::min(t, hw / std::fabs(ux));
+    if (std::fabs(uy) > 1e-6f) t = std::min(t, hh / std::fabs(uy));
+    return {w / 2 + ux * t, h / 2 + uy * t, std::atan2(uy, ux)};
+}
+
+// The arrow's shape, pointing along +x with its middle at the origin: a head (a triangle, base at x = length / 2 - head) and a shaft (a rectangle) behind it.
+struct ArrowShape {
+    float length = 30, head = 14, head_half = 10, shaft_half = 3.5f;
+};
+struct Run {
+    int y, x0, x1;  // pixels x0 up to x1 (exclusive) of the row y
+};
+namespace detail {
+struct P {
+    float x, y;
+};
+// where the row's middle line y cuts the convex polygon: false when it does not
+inline bool Cut(const P* poly, int n, float y, float& x0, float& x1) {
+    x0 = 1e30f;
+    x1 = -1e30f;
+    for (int i = 0; i < n; i++) {
+        const P a = poly[i], b = poly[(i + 1) % n];
+        if ((a.y <= y) == (b.y <= y)) continue;
+        const float x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+        x0 = std::min(x0, x);
+        x1 = std::max(x1, x);
+    }
+    return x0 <= x1;
+}
+}  // namespace detail
+
+// The pixels of the arrow as rows: for each pixel row its centre crosses, the run of pixels whose centres are inside (head and shaft joined where they
+// meet). `grow` fattens the shape on every side by that many pixels (for an outline behind it). Rows run top to bottom.
+inline std::vector<Run> Rasterize(const ArrowPlace& at, const ArrowShape& s, float grow = 0) {
+    using detail::P;
+    const float l = s.length / 2 + grow, hb = s.length / 2 - s.head, hh = s.head_half + grow, sh = s.shaft_half + grow;
+    const P head[3] = {{l + grow * 0.5f, 0}, {hb - grow * 0.5f, -hh}, {hb - grow * 0.5f, hh}};
+    const P shaft[4] = {{-l, -sh}, {hb + 1, -sh}, {hb + 1, sh}, {-l, sh}};
+    const float c = std::cos(at.angle), sn = std::sin(at.angle);
+    auto turn = [&](P p) { return P{at.x + p.x * c - p.y * sn, at.y + p.x * sn + p.y * c}; };
+    P h[3], f[4];
+    float top = 1e30f, bottom = -1e30f;
+    for (int i = 0; i < 3; i++) {
+        h[i] = turn(head[i]);
+        top = std::min(top, h[i].y);
+        bottom = std::max(bottom, h[i].y);
+    }
+    for (int i = 0; i < 4; i++) {
+        f[i] = turn(shaft[i]);
+        top = std::min(top, f[i].y);
+        bottom = std::max(bottom, f[i].y);
+    }
+    std::vector<Run> runs;
+    for (int y = int(std::floor(top)); y <= int(std::ceil(bottom)); y++) {
+        const float yc = float(y) + 0.5f;
+        float a0, a1, b0, b1;
+        const bool ha = detail::Cut(h, 3, yc, a0, a1), fb = detail::Cut(f, 4, yc, b0, b1);
+        auto add = [&](float x0, float x1) {
+            const int p0 = int(std::ceil(x0 - 0.5f)), p1 = int(std::floor(x1 - 0.5f)) + 1;  // pixels whose centres are within [x0, x1]
+            if (p1 > p0) runs.push_back({y, p0, p1});
+        };
+        if (ha && fb && std::max(a0, b0) <= std::min(a1, b1)) add(std::min(a0, b0), std::max(a1, b1));
+        else {
+            if (ha) add(a0, a1);
+            if (fb) add(b0, b1);
+        }
+    }
+    return runs;
+}
+
 }  // namespace secretassist

@@ -500,6 +500,12 @@ except where it says otherwise.
   from the level as it loads, by following the game's own links from each secret's counter to the thing that sets it off; nothing is stored or
   shipped. It is a straight line, so a secret behind a wall or on another floor can be near and far to walk. It changes at once; the menu and the
   settings file have it and the launcher does not. The log's `secrets:` lines list what the level held when it loaded.
+- `[gameplay] secret_arrow` (off by default), or the menu's "Secret arrow" (same page), draws a small arrow at the edge of the screen (the picture's own
+  edge in a wide frame, not the 4:3 part, wherever "HUD at the screen edges" puts the rest) pointing the way to the nearest secret not found yet, as a
+  compass over the ground: up on the screen is where the camera looks. It fades away as Buffy gets close, skips a secret that is still hidden, and
+  stops when the game's own count says all are found. It is not drawn in cutscenes, in the pause menu, or whenever the game hides its own HUD. It is
+  drawn by the game's own 2D calls, so it is in both renderers and in screenshots. Changes at once; the menu and the settings file have it and the
+  launcher does not.
 - `[audio] speakers` is `"auto"` (the default), `"stereo"`, `"5.1"` or, on a Mac, `"headphones"`. In 5.1 the sounds that come from a place in the
   game move between the front and back speakers as they did on the Xbox in surround, and music stays in front; auto uses 5.1 when the
   sound output has 6 or more channels (on Windows a headset with Windows Sonic for Headphones or Dolby Atmos on reports 8, so auto picks 5.1
