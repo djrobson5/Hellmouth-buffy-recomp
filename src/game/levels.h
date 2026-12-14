@@ -18,12 +18,13 @@ inline std::string Lower(std::string s) {
 }
 
 // One entry of the disc's mission list (gameinfo\missionlist.txt), as TMapSequencer holds it: the map's name, whether
-// it's one of the specials (the arenas and Buffy History 101) rather than a level of the story, and how many secrets the
-// level has (0: none, or the line doesn't say).
+// it's one of the specials (the arenas and Buffy History 101) rather than a level of the story, how many secrets the
+// level has (0: none, or the line doesn't say), and the level's name for the menus (what Level Select and Load Game list).
 struct Entry {
     std::string map;
     bool special = false;
     int secrets = 0;
+    std::string name;
 };
 
 // The secrets a level has, from the parameters its line of the mission list gives (TMapSequencer keeps them as one string
@@ -117,6 +118,48 @@ inline int Chapters(const std::vector<Entry>& table) {
     for (const Entry& e : table)
         if (!e.special && IsHub(e)) hubs++;
     return hubs + 1;
+}
+
+// ---- the secrets in the two lists of levels (Extras > Level Select and Load Game's Select Checkpoint)
+// A row of either list shows the level's name and, after it, the best number of its secrets ever found out of how many it
+// has: "Spanish Mission, Canyon  1/1". The item's own text is never changed (the menus look the level up by it, to load a
+// checkpoint and to pick its picture): only the text of the row that shows it.
+
+// the level the list's item text names: the first entry whose menu name is the same without regard to case, as the game's own
+// lookups pick it (TMenuLoadSession::OnCommand and Render); table.size() when none is
+inline size_t FindByName(const std::vector<Entry>& table, const std::string& name) {
+    const std::string want = Lower(name);
+    for (size_t i = 0; i < table.size(); i++)
+        if (Lower(table[i].name) == want) return i;
+    return table.size();
+}
+
+// "1/1": the best found out of the total. Found over the total is shown as it is (three levels' paks have one more counter than
+// the list says). Empty when the level has no secrets, or the list doesn't say how many: no count is shown.
+inline std::string SecretsText(int found, int total) {
+    if (total <= 0) return {};
+    return std::to_string(found < 0 ? 0 : found) + "/" + std::to_string(total);
+}
+
+// The text of a row: the level's name, two spaces and the count. The count is never what gets cut: when the whole doesn't fit
+// in max_width (width(text) is how wide the row's font draws it, in the row's units; a row that can show the text at several
+// widths gives the widest), the name is shortened, as the game's own fitting does, with "..." at the end. A level without a
+// count keeps its name as it is (the row's own fitting deals with it). If not even the count fits next to the dots, the dots
+// and the count are what is left.
+inline std::string Label(const std::string& name, int found, int total, int max_width, const std::function<int(const std::string&)>& width) {
+    const std::string count = SecretsText(found, total);
+    if (count.empty()) return name;
+    std::string base = name;
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    const std::string tail = "  " + count;
+    if (width(base + tail) <= max_width) return base + tail;
+    for (size_t keep = base.size(); keep-- > 0;) {
+        std::string cut = base.substr(0, keep);
+        while (!cut.empty() && cut.back() == ' ') cut.pop_back();
+        const std::string label = cut + "..." + tail;
+        if (width(label) <= max_width) return label;
+    }
+    return "..." + tail;
 }
 
 }  // namespace levels

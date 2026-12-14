@@ -433,6 +433,10 @@ Hellmouth adds three things to the game's own Extras menu, in the game's own sty
   reached once you've begun it in this version, or once any saved game you already had reached it. Choosing one goes through the game's New Game
   screens (the Start Game confirmation, then the difficulty) and starts a new saved game at that level. Your other saves are left
   alone, and the new one counts towards the game's limit of ten.
+- **Secrets in the lists.** Each level in Level Select, and in Load Game's Select Checkpoint list, shows after its name the most secrets you
+  have found there out of how many it has: "Spanish Mission, Canyon  1/1". It is the best over all your games, the same number in both
+  lists (the game's saves keep no count of their own), counted from the version that started recording them. A level with no secrets shows
+  no count, and a long name is shortened so that the count stays. The totals are read from the game's own level list.
 - **Achievements in a Level Select game.** Bosses, kills and secrets count as they do in any game. Finishing the game and finishing it
   on Hard need a game that went through every chapter from the first level, and "Not Today" needs its chapter played from the
   start, in that game. A save of a Level Select game is held to the same rule when it's loaded later. A Level Select game that
@@ -567,7 +571,8 @@ replaced.
 host sends to the sound device (a 32 bit float WAV with 2 or 6 channels, one more file for each speaker mode and each restarted instance; in Spatial headphones the 2 channels after the spatial mixer),
 `DSOUND_STATS=1` logs what the mixer plays every 2 seconds (with the loudness of each output channel in dB), and `REF=N` shows every Nth frame with the
 software renderer (6 by default). `HELLMOUTH_ALL_LEVELS=1` lists every level in Extras › Level Select, reached or not, to test a
-level on a machine without saves. `MTL_HUD_ENABLED=1` shows Apple's fuller overlay of frame times, GPU time and memory.
+level on a machine without saves. With it, `HELLMOUTH_TEST_FOUND=m00_spanishmission_1=1,m03_cemetery_1=2` stands in for the secrets found in those
+levels in the two lists (it changes only their text, and the headless harness keeps no counters). `MTL_HUD_ENABLED=1` shows Apple's fuller overlay of frame times, GPU time and memory.
 
 To run with no window:
 

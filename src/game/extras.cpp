@@ -11,6 +11,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -263,7 +264,7 @@ std::vector<levels::Entry> Table(X86Context& ctx) {
         const uint32_t e = array + i * 0x2C;
         const uint32_t params = kernel::R32(e + 8);
         table.push_back({kernel::ReadCString(kernel::R32(e), 64), R8(e + 0x28) != 0,
-                         params ? levels::SecretCount(kernel::ReadCString(params, 1024)) : 0});
+                         params ? levels::SecretCount(kernel::ReadCString(params, 1024)) : 0, kernel::ReadCString(kernel::R32(e + 0x10), 80)});
     }
     static bool logged = false;  // the totals, once: they come from the game's own list, so they say if the parameters were read
     if (!logged && !table.empty()) {
@@ -331,6 +332,14 @@ constexpr uint32_t kMenuGotoControl = 0x70;
 constexpr uint32_t kListGetCurSel = 0x88, kListAddString = 0x8C, kListReset = 0x98;
 constexpr uint32_t kTextGetText = 0x70;
 constexpr uint32_t kDialogShow = 0x2D0;
+constexpr uint32_t kManagerMeasure = 0x18, kRowSetText = 0x74;  // GUI::g_lpManager's string measure; TActiveText::SetText(char*)
+
+// a TListBox: the scroll bar at +0x48 (its position at +0x50), the controls that are its rows (a linked list, first node at +0x30), the
+// items (a linked list, first node at +0x5C, their number at +0x60) and each item's text at +4. A TActiveText row: its extent's width
+// (the most its text may be) at +0x10, the font it draws in now at +0x44, normal at +0x48 and when it has the focus at +0x4C; a font's
+// handle for measuring is at +0x14.
+constexpr uint32_t kListRows = 0x30, kListScroll = 0x48, kListItems = 0x5C, kListCount = 0x60, kScrollPosition = 0x50;
+constexpr uint32_t kRowWidth = 0x10, kRowFontNormal = 0x48, kRowFontActive = 0x4C, kFontHandle = 0x14, kManager = 0x7E6BD0;  // GUI::g_lpManager
 
 struct {
     bool armed = false;               // Extras has asked for menu 5
@@ -399,6 +408,149 @@ void SetImage(X86Context& ctx, uint32_t control, uint32_t image) {
 
 void SetText(X86Context& ctx, uint32_t control, const std::string& text) {
     if (const uint32_t s = ScratchString(ctx, text)) Virt(ctx, control, kButtonSetText, {s});
+}
+
+// ---- the secrets in the lists of levels
+// Level Select's list and Load Game's Select Checkpoint list (control 0x46 of the same menu) show the best number of secrets found in
+// each level after its name: "Spanish Mission, Canyon  1/1". Found is the achievements' counter secrets@<map> (SecretFound adds to it,
+// to the most ever found in a visit), so both lists show the same, and a level never visited has 0. The total is the mission list's
+// secretcount, read from the game (Table). Only the row controls' text is changed: the items keep the level's name, which the menu looks
+// the level up by (OnCommand to load it, Render for its picture).
+
+float F32(uint32_t va) {
+    const uint32_t bits = kernel::R32(va);
+    float f;
+    std::memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+// Best found in a level: the counter SecretFound keeps. HELLMOUTH_TEST_FOUND=<map>=<n>,<map>=<n> (with HELLMOUTH_ALL_LEVELS, the testing
+// switch of Level Select) stands in for it, because the headless harness has no stored counters: it changes the lists' text only.
+int FoundBest(const std::string& lower_map) {
+    static const std::map<std::string, int> test = [] {
+        std::map<std::string, int> m;
+        const char* e = AllLevels() ? std::getenv("HELLMOUTH_TEST_FOUND") : nullptr;
+        for (std::string rest = e ? e : ""; !rest.empty();) {
+            const size_t comma = rest.find(',');
+            const std::string item = rest.substr(0, comma);
+            rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+            const size_t eq = item.find('=');
+            if (eq != std::string::npos) m[levels::Lower(item.substr(0, eq))] = std::atoi(item.c_str() + eq + 1);
+        }
+        return m;
+    }();
+    const auto t = test.find(lower_map);
+    if (t != test.end()) return t->second;
+    return int(std::min<uint64_t>(ach::Count(("secrets@" + lower_map).c_str()), 1000));
+}
+
+// What the game's own measure says of a string in a font: the manager's GetTextExtent (vtable +0x18), halved as FitText halves it. A
+// font's handle is at +0x14 of the font. -1 when there's no font to ask.
+float Measure(X86Context& ctx, uint32_t font, const std::string& text) {
+    const uint32_t manager = kernel::R32(kManager);
+    if (!manager || !font) return -1;
+    const uint32_t s = ScratchString(ctx, text);
+    if (!s) return -1;
+    const uint32_t sp = ctx.esp;
+    ctx.esp -= 16;
+    const uint32_t w = ctx.esp, h = ctx.esp + 4;
+    kernel::W32(w, 0);
+    kernel::W32(h, 0);
+    Virt(ctx, manager, kManagerMeasure, {s, kernel::R32(font + kFontHandle), w, h});
+    const float width = F32(w);
+    ctx.esp = sp;
+    return width * 0.5f;
+}
+
+// How wide the game DRAWS a string, in the units of a row's width (the pixels of its 640 wide frame). That is not what the measure says, and
+// not what FitText compares with the row's width (FitText never cuts a name of these lists: the longest measures about 130 of the 260 and
+// is drawn about 255 wide): glyphs are drawn about 2.32 times as wide as the halved measure, and a space about 3 pixels where the measure
+// gives it 10. The two numbers are fitted to the pictures the headless harness's reference renderer draws of all 55 levels' labels of Level
+// Select (the right edge of the ink against this): it never comes out under the ink and is 3 to 11 pixels over, the width of the advance
+// past the last glyph's ink and the fit's slack. They are for this font, the only one of these lists; the geometry the guest builds is the same
+// in every renderer. -1 when there's no font.
+constexpr float kDrawnPerMeasure = 2.32f, kDrawnSpace = 3.2f;
+int DrawnWidth(X86Context& ctx, uint32_t font, const std::string& text) {
+    const float all = Measure(ctx, font, text), spaces_measured = Measure(ctx, font, "  ") / 2;
+    if (all < 0 || spaces_measured < 0) return -1;
+    const int spaces = int(std::count(text.begin(), text.end(), ' '));
+    return int(kDrawnPerMeasure * (all - spaces * spaces_measured) + kDrawnSpace * spaces + 0.5f);
+}
+
+// The label a row would show for an item's text, or the text itself when the level has no count to show. The label must fit in both of the
+// row's fonts (it draws in the active one while it has the focus, if it has one), with kRowMargin left of the row's width for the ink to end
+// inside.
+constexpr int kRowMargin = 4;
+std::string RowLabel(X86Context& ctx, const std::vector<levels::Entry>& table, const std::string& item, uint32_t row, bool* measured = nullptr) {
+    const size_t at = levels::FindByName(table, item);
+    const int32_t row_width = int32_t(kernel::R32(row + kRowWidth));
+    if (at >= table.size() || table[at].secrets <= 0 || row_width <= kRowMargin) return item;
+    const uint32_t fonts[2] = {kernel::R32(row + kRowFontNormal), kernel::R32(row + kRowFontActive)};
+    bool ok = true;
+    const auto width = [&](const std::string& text) {
+        int widest = 0;
+        for (uint32_t font : fonts) {
+            if (!font) continue;
+            const int w = DrawnWidth(ctx, font, text);
+            if (w < 0) ok = false;
+            widest = std::max(widest, w);
+        }
+        return widest;
+    };
+    const std::string label = levels::Label(item, FoundBest(levels::Lower(table[at].map)), table[at].secrets,
+                                            row_width - kRowMargin, width);
+    if (measured) *measured = ok;
+    return ok ? label : item;
+}
+
+// Puts each visible row of a list of levels right: pairs the rows with the items from the scroll position on, as TListBox::SynchDisplay
+// does, and gives each row its label. dump_all: also logs the label of every story level (measured on the first row's fonts).
+void ShowSecrets(X86Context& ctx, uint32_t list, bool dump_all = false) {
+    if (!list) return;
+    const std::vector<levels::Entry> table = Table(ctx);
+    if (levels::TotalSecrets(table) <= 0) return;
+    const uint32_t scroll = kernel::R32(list + kListScroll);
+    const int32_t count = int32_t(kernel::R32(list + kListCount)), position = scroll ? int32_t(kernel::R32(scroll + kScrollPosition)) : 0;
+    uint32_t item = 0;
+    if (position >= 0 && position < count) {
+        item = kernel::R32(list + kListItems);
+        for (int32_t i = 0; item && i < position; i++) item = kernel::R32(item + 4);
+    }
+    uint32_t first_row = 0;
+    size_t rows = 0, changed = 0;
+    bool measured = true;
+    for (uint32_t node = kernel::R32(list + kListRows); item && node; item = kernel::R32(item + 4), node = kernel::R32(node + 4)) {
+        const uint32_t row = kernel::R32(node), entry = kernel::R32(item);
+        if (!row || !entry || !kernel::R32(entry + 4)) continue;
+        if (!first_row) first_row = row;
+        rows++;
+        const std::string text = kernel::ReadCString(kernel::R32(entry + 4), 80);
+        bool ok = true;
+        const std::string label = RowLabel(ctx, table, text, row, &ok);
+        measured = measured && ok;
+        if (label == text) continue;
+        if (const uint32_t s = ScratchString(ctx, label)) Virt(ctx, row, kRowSetText, {s});
+        changed++;
+        LOGI("extras: secrets: row \"%s\" shows \"%s\"", text.c_str(), label.c_str());
+    }
+    static bool warned = false;
+    if (!measured && !warned) {
+        warned = true;
+        LOGW("extras: secrets: the game gave no width for a font, so the lists show no secrets");
+    }
+    if (dump_all && first_row) {
+        const uint32_t font = kernel::R32(first_row + kRowFontNormal);
+        size_t shown = 0;
+        for (const levels::Entry& e : table) {
+            if (e.special) continue;
+            bool ok = true;
+            const std::string label = RowLabel(ctx, table, e.name, first_row, &ok);
+            if (e.secrets > 0) shown++;
+            LOGI("extras: secrets: level \"%s\" (%s; found %d of %d; %d drawn, row %d)", label.c_str(), e.map.c_str(), e.secrets > 0 ? FoundBest(levels::Lower(e.map)) : 0,
+                 e.secrets, DrawnWidth(ctx, font, label), int32_t(kernel::R32(first_row + kRowWidth)));
+        }
+        LOGI("extras: secrets: %zu of %zu rows labelled, %zu levels with secrets in the table", changed, rows, shown);
+    }
 }
 
 // After TMenuLoadSession::OnLoad has listed the saved games: in Level Select, the checkpoint list as the stock menu shows it
@@ -568,6 +720,16 @@ X86_FUNC(sub_00220F10) {
     const uint32_t menu = ctx.ecx;
     __imp__sub_00220F10(ctx, base);
     ShowLevelSelect(ctx, menu);
+    ShowSecrets(ctx, Virt(ctx, menu, kMenuFindControl, {kCheckpointList}), true);
+}
+
+// GUI::TListBox::SynchDisplay: the list gives each row the text of the item it shows (after a scroll, a pick, an item added). On the
+// checkpoint list of Load Game and Level Select the rows then get the secrets after the level's name.
+X86_EXTERN_FUNC(__imp__sub_001EB220);
+X86_FUNC(sub_001EB220) {
+    const uint32_t list = ctx.ecx;
+    __imp__sub_001EB220(ctx, base);
+    if (Virt(ctx, list, kCtrlGetID, {}) == kCheckpointList) ShowSecrets(ctx, list);
 }
 
 // GUI::TMenuLoadSession::OnCommand(command)
@@ -583,6 +745,8 @@ X86_FUNC(sub_00221380) {
     // for its own picks) and the rewind's restore are not.
     const bool launching = R8(menu + 0x4E) != 0, level_select = g_ls.active;
     __imp__sub_00221380(ctx, base);
+    // a pick of a saved game fills the checkpoint list: its rows show the secrets too
+    ShowSecrets(ctx, Virt(ctx, menu, kMenuFindControl, {kCheckpointList}));
     if (!launching && !level_select && R8(menu + 0x4E)) {
         LOGI("extras: a saved game is loaded (checkpoint chosen)");
         ach::SaveLoaded();
