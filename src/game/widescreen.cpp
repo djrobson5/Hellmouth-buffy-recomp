@@ -142,13 +142,16 @@ struct HudScope {
     }
 };
 
-// The TIP box over a subtitle's second line (issue #14), the game's own layout, on the Xbox too. In play a subtitle
+// The TIP box under a subtitle's second line (issue #14), the game's own layout, on the Xbox too. In play a subtitle
 // (IDialogWindow::PostRender) shows at most 2 lines (GetMaxLines 0x2262F0: 2; 1 under the letterbox, 4 in a message box), from x 115,
-// y 384, 20 apart. While one is open, ITipWindow::Tick slides the TIP box down and right by up to 23 ([tip+0x2BC], 0 to 1, times 23 in
-// ITipWindow::PostRender), which clears one line: the box then starts at y 408, over the second line (404 to 424). With two lines and a
-// tip on screen, the subtitle is lifted a line instead: each THudDrawTextParams the dialogue window builds (its y) is 20 higher. TGO's
-// PostRender draws the dialogue window before the TIP window, so "a tip on screen" is the last frame's.
-constexpr int32_t kSubtitleY = 384, kSubtitleStep = 20;
+// y 384, 20 apart, on a dark band (RenderBackground 0x225F50, three TBarTextures of H_Dialoduebox_Mid01 and _End01: 64 high less the
+// crop of 23 set in Init, so 41, from y 384: two lines of text). While a subtitle is open, ITipWindow::Tick slides the TIP box (the same
+// textures) down and right by up to 23 ([tip+0x2BC], 0 to 1, times 23 in ITipWindow::PostRender), which clears one line of the band: the
+// box then starts at y 408, over the second line (404 to 424). With two lines up, the box goes one more line (20) down, below the band,
+// riding the same slide: every y the TIP window's PostRender sets (its textures' SetLocation, its text's THudDrawTextParams) is that much
+// greater. Its x stays. The band and the subtitle stay as the game draws them.
+constexpr uint32_t kDialogWindow = 0x7F0708;  // IDialogWindow::sm_aIDialogWindowScriptDef + 0x108: the dialogue window
+constexpr int32_t kTipDown = 20;
 
 struct YSpan {
     float y0 = INFINITY, y1 = -INFINITY;
@@ -159,12 +162,25 @@ struct YSpan {
     bool Empty() const { return y0 > y1; }
 };
 
-enum class Lift { Off, Ask, On };  // Ask: lifted if the first line is at kSubtitleY (in play, not under the letterbox)
-thread_local Lift t_lift = Lift::Off;
 thread_local bool t_in_dialog = false, t_in_tip = false;  // inside IDialogWindow::PostRender, ITipWindow::PostRender (game thread)
-bool g_tip_shown = false;  // game thread: the TIP window drew last frame
-bool g_lifted = false;     // game thread: this frame's subtitle was lifted
-YSpan g_dialog_span, g_tip_span;  // this frame's 2D of each, while lifting: for the log
+thread_local int32_t t_tip_down = 0;                      // inside ITipWindow::PostRender: how far down it draws, past the game's slide
+YSpan g_dialog_span, g_tip_span;                          // this frame's 2D of each: for the log
+
+// How far down the TIP window moves for this frame: kTipDown times its slide while a subtitle of two lines is up in play, else 0. The
+// dialogue window's state [+0x280] is 0 closed, 1 opening, 2 shown, 3 closing (the band fades in and out); it is not a message box when
+// [+0x27C] is 0, and its lines are counted in [+0x2B0]. The slide only runs with subtitles on. The last open subtitle's answer is kept
+// while the box slides back up after it, so that the box doesn't jump.
+int32_t TipDown(uint32_t tip) {
+    static bool two_lines = false;
+    const float slide = std::min(std::bit_cast<float>(kernel::R32(tip + 0x2BC)), 1.0f);
+    const uint32_t dialog = kernel::R32(kDialogWindow);
+    const uint32_t state = dialog ? kernel::R32(dialog + 0x280) : 0;
+    if (state == 1 || state == 2)
+        two_lines = kernel::G<uint8_t>(dialog + 0x27C) == 0 && int32_t(kernel::R32(dialog + 0x2B0)) >= 2;
+    else if (state == 0 && !(slide > 0.0f))
+        two_lines = false;
+    return two_lines && slide > 0.0f ? int32_t(slide * float(kTipDown)) : 0;
+}
 
 // each draw as the game thread makes it, for the object being drawn
 void MeasureScreenSpace(const gpu::State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
@@ -172,10 +188,7 @@ void MeasureScreenSpace(const gpu::State& s, uint32_t prim, uint32_t start, uint
     float x0, x1, y0, y1;
     if (!gpu::ScreenExtent(s, prim, start, count, indices, x0, x1, y0, y1) || !std::isfinite(x0) || !std::isfinite(x1) || x0 > x1)
         return;
-    if (t_in_tip) {
-        g_tip_shown = true;
-        g_tip_span.Add(y0, y1);
-    }
+    if (t_in_tip) g_tip_span.Add(y0, y1);
     if (t_in_dialog) g_dialog_span.Add(y0, y1);
     if (t_hud_object) t_hud_object->tracker.Add(x0, x1, float(kGuestW));
 }
@@ -247,56 +260,62 @@ X86_FUNC(sub_0010E4F0) {  // ILevelProperties
     __imp__sub_0010E4F0(ctx, base);
 }
 
-// The subtitle lifted a line over a tip (see kSubtitleY). IDialogWindow::PostRender: in play ([+0x27C] 0, not a message box), its text
-// showing ([+0x280] 2) with 2 or more lines ([+0x2B0]), and a tip drawn last frame.
+// IDialogWindow::PostRender: for GetOccludedAlpha below, and the extent of the band and text for the log.
 X86_EXTERN_FUNC(__imp__sub_002264F0);
 X86_FUNC(sub_002264F0) {
-    const uint32_t self = ctx.ecx;
-    const bool tip = g_tip_shown;
-    g_tip_shown = false;
-    const bool two_lines = kernel::G<uint8_t>(self + 0x27C) == 0 && kernel::R32(self + 0x280) == 2 &&
-                           int32_t(kernel::R32(self + 0x2B0)) >= 2;
-    t_lift = tip && two_lines ? Lift::Ask : Lift::Off;
     g_dialog_span = {};
     t_in_dialog = true;
     __imp__sub_002264F0(ctx, base);
     t_in_dialog = false;
-    g_lifted = t_lift == Lift::On;
-    t_lift = Lift::Off;
 }
 
-// IDialogWindow::GetOccludedAlpha: the game fades the subtitle to as little as 40% while a tip shows (0.4 + 0.6 × (1 − the TIP
-// window's GetOpacity)), as the two overlapped. In play they no longer do (the TIP box slides below one line, the subtitle is lifted
-// over two), so when the dialogue window's PostRender asks (in play, not in a message box) it stays at full strength.
+// IDialogWindow::GetOccludedAlpha: the game fades the subtitle (and its band) to as little as 40% while a tip shows (0.4 + 0.6 × (1 −
+// the TIP window's GetOpacity)), as the two overlapped. In play they no longer do (the TIP box slides below one line, and below two
+// when a subtitle has two), so when the dialogue window's PostRender asks (in play, not in a message box) it stays at full strength.
 X86_EXTERN_FUNC(__imp__sub_002262A0);
 X86_FUNC(sub_002262A0) {
     __imp__sub_002262A0(ctx, base);
     if (t_in_dialog) ctx.st[ctx.top & 7] = 1.0;
 }
 
-// THudDrawTextParams::THudDrawTextParams(font, x, y, ...), thiscall: y is the third argument
+// THudTexture::SetLocation(x, y, justification x, justification y), thiscall: y is the second argument. The TIP window's textures (the
+// box) go down with its text.
+X86_EXTERN_FUNC(__imp__sub_00106E90);
+X86_FUNC(sub_00106E90) {
+    if (t_tip_down) {
+        const uint32_t at = ctx.esp + 8;
+        kernel::W32(at, uint32_t(int32_t(kernel::R32(at)) + t_tip_down));
+    }
+    __imp__sub_00106E90(ctx, base);
+}
+
+// THudDrawTextParams::THudDrawTextParams(font, x, y, ...), thiscall: y is the third argument. The TIP window's text (the title and
+// MultiLineSpecialRender's lines, which take their y from it).
 X86_EXTERN_FUNC(__imp__sub_0010D780);
 X86_FUNC(sub_0010D780) {
-    if (t_lift != Lift::Off) {
+    if (t_tip_down) {
         const uint32_t at = ctx.esp + 0xC;
-        const int32_t y = int32_t(kernel::R32(at));
-        if (t_lift == Lift::Ask) t_lift = y == kSubtitleY ? Lift::On : Lift::Off;  // the first line; under the letterbox it is at 420
-        if (t_lift == Lift::On) kernel::W32(at, uint32_t(y - kSubtitleStep));
+        kernel::W32(at, uint32_t(int32_t(kernel::R32(at)) + t_tip_down));
     }
     __imp__sub_0010D780(ctx, base);
 }
 
-// ITipWindow::PostRender: whether it draws, for the next frame's subtitle
+// ITipWindow::PostRender: how far down the box goes this frame, and one line in the log per process once it is all the way
 X86_EXTERN_FUNC(__imp__sub_00236B30);
 X86_FUNC(sub_00236B30) {
+    const int32_t down = TipDown(ctx.ecx);
     g_tip_span = {};
     t_in_tip = true;
+    t_tip_down = down;
     __imp__sub_00236B30(ctx, base);
     t_in_tip = false;
-    if (g_lifted && !g_tip_span.Empty() && !g_dialog_span.Empty())
-        LOG_FIRST(4, "subtitles: two lines under a tip, lifted a line: subtitle y %.0f to %.0f, TIP box y %.0f to %.0f of 480",
-                  g_dialog_span.y0, g_dialog_span.y1, g_tip_span.y0, g_tip_span.y1);
-    g_lifted = false;
+    t_tip_down = 0;
+    static bool logged = false;
+    if (down >= kTipDown && !logged && !g_tip_span.Empty() && !g_dialog_span.Empty()) {
+        logged = true;
+        LOGR("subtitles: two lines under a tip, the TIP box moved down a line: subtitle y %.0f to %.0f, TIP box y %.0f to %.0f of 480",
+             g_dialog_span.y0, g_dialog_span.y1, g_tip_span.y0, g_tip_span.y1);
+    }
 }
 
 // TIF_Render_Implement::View_InternalSetup builds the projection and the culling planes from the half fields of view, so
