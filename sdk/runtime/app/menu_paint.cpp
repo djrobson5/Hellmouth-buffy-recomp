@@ -57,7 +57,7 @@ uint32_t NextChar(const char*& p) {
     return cp;
 }
 
-bool ShapeGlyph(uint32_t cp) { return cp == 0x25B2 || cp == 0x25BC || cp == 0x2713 || cp == 0x2190 || cp == 0x2192 || cp == 0x2191 || cp == 0x2193; }
+bool ShapeGlyph(uint32_t cp) { return cp == 0x25B2 || cp == 0x25BC || cp == 0x25B6 || cp == 0x2713 || cp == 0x2190 || cp == 0x2192 || cp == 0x2191 || cp == 0x2193; }
 
 // a face: the font, and its line height over its em
 struct Face {
@@ -318,10 +318,11 @@ private:
         }
     }
 
-    // the seven characters neither font has: a triangle up and down, a check mark, an arrow left, right, up and down
+    // the eight characters neither font has: a triangle up, down and right, a check mark, an arrow left, right, up and down
     static float ShapeAdvance(uint32_t cp, float css) {
         switch (cp) {
             case 0x25B2:
+            case 0x25B6:
             case 0x25BC: return css * 0.78f;
             case 0x2191:
             case 0x2193: return css * 0.8f;
@@ -338,6 +339,7 @@ private:
         switch (cp) {
             case 0x25B2: dl_->AddTriangleFilled(pt(0.39f, -0.3f), pt(0.07f, 0.28f), pt(0.71f, 0.28f), col); break;
             case 0x25BC: dl_->AddTriangleFilled(pt(0.07f, -0.28f), pt(0.71f, -0.28f), pt(0.39f, 0.3f), col); break;
+            case 0x25B6: dl_->AddTriangleFilled(pt(0.1f, -0.3f), pt(0.1f, 0.3f), pt(0.68f, 0.0f), col); break;
             case 0x2713: {
                 const ImVec2 v[3] = {pt(0.08f, 0.04f), pt(0.34f, 0.3f), pt(0.86f, -0.32f)};
                 dl_->AddPolyline(v, 3, col, 0, th * 1.15f);
@@ -401,7 +403,7 @@ struct GRun {
 };
 struct GLine {
     float y = 0, h = 0;  // the line's top and height
-    uint8_t font = 0;    // 0 text, 1 the part's title, 2 a box's title, 3 the line at the end
+    uint8_t font = 0;    // 0 text, 1 the part's title, 2 a box's title
     std::vector<GRun> runs;
 };
 struct GBox {
@@ -410,7 +412,6 @@ struct GBox {
 struct GuideCache {
     const guide::Doc* doc = nullptr;
     int part = -1, size = -1;
-    std::string end;
     std::vector<GLine> lines;
     std::vector<GBox> boxes;
     std::vector<float> blocks;  // where each block starts
@@ -572,13 +573,12 @@ std::vector<std::vector<GRun>> WrapSpans(const Look& g, float css, const guide::
     return lines;
 }
 
-// the part's text laid out for this size: the title, each block, the end line
+// the part's text laid out for this size: the title, each block
 void BuildGuide(const Look& g, GuideCache& c, const GuideReaderView& rv, const guide::Doc* doc, int part, int size) {
     c = GuideCache();
     c.doc = doc;
     c.part = part;
     c.size = size;
-    c.end = rv.end;
     const float body = kGuideBody[size], title = kGuideTitle[size], lh = body * 1.6f;
     float y = 0;
     for (const std::string& t : g.Wrap(g.Exo7(), title, rv.part->title, kGuideW)) {
@@ -624,12 +624,7 @@ void BuildGuide(const Look& g, GuideCache& c, const GuideReaderView& rv, const g
         c.boxes.push_back({top, h});
         y = top + h + 14;
     }
-    y += 4;
-    for (const std::string& t : g.Wrap(g.Mono(), 13, rv.end, kGuideW, 1)) {
-        c.lines.push_back({y, 13 * 1.5f, 3, {{t, 0, 0}}});
-        y += 13 * 1.5f;
-    }
-    c.content = y + 8;
+    c.content = y + 12;
     c.line = lh;
 }
 
@@ -643,6 +638,26 @@ void GuideMore(const Look& g, const PaintIn& in, bool live, const std::string& t
     const bool over = live && in.mouse.x >= ha.x && in.mouse.x < hb.x && in.mouse.y >= ha.y && in.mouse.y < hb.y;
     g.TextAt(g.Exo4(), 11, tx, cy, text, over ? kBright : kMuted, 1, 2);
     hit(tx - 14, cy - 11, tx + tw + 14, cy + 11, c);
+}
+
+// the mark under the reader's text once its end is reached: "NEXT ▶ name →" in the accent, bolder than MORE and a click away from the next part, or
+// "END OF THE GUIDE", muted, at the last part (the words are the model's)
+void GuideEnd(const Look& g, const PaintIn& in, bool live, const GuideReaderView& rv, float cy, const HitFn& hit) {
+    if (rv.next.empty()) return;
+    const bool go = rv.next_part >= 0;
+    const Face& face = go ? g.Exo7() : g.Exo4();
+    const float css = go ? 12.0f : 11.0f, track = 2.0f, pad = 14.0f;
+    const std::string text = g.Fit(face, css, rv.next, kGuideW - 2 * pad - 8, track);
+    const float tw = g.Width(face, css, text, track), tx = kGuideX + kGuideW * 0.5f - tw * 0.5f;
+    const ImVec2 ha = g.P(tx - pad, cy - 11), hb = g.P(tx + tw + pad, cy + 11);
+    const bool over = go && live && in.mouse.x >= ha.x && in.mouse.x < hb.x && in.mouse.y >= ha.y && in.mouse.y < hb.y;
+    if (go) g.GlowText(face, css, tx, cy - css * face.line * 0.5f, text, kLime, over ? 0.7f : 0.45f, 10, track);
+    g.TextAt(face, css, tx, cy, text, go ? (over ? kBright : kLink) : kMuted, 1, track);
+    if (!go) return;
+    Click c;
+    c.kind = Click::GuidePart;
+    c.a = rv.next_part;
+    hit(tx - pad, cy - 11, tx + tw + pad, cy + 11, c);
 }
 
 // the panel's top line: what the page is on the left (LEVEL › PART, CONTENTS), a count on the right; returns where the line under it is
@@ -660,7 +675,7 @@ void PaintGuideReader(const Look& g, const PaintIn& in, const Menu& m, std::shar
     if (!rv.part) return;
     const int part = m.GuidePart(), size = m.GuideTextSize();
     if (!cache) cache = std::make_shared<GuideCache>();
-    if (cache->doc != m.GuideDoc() || cache->part != part || cache->size != size || cache->end != rv.end) BuildGuide(g, *cache, rv, m.GuideDoc(), part, size);
+    if (cache->doc != m.GuideDoc() || cache->part != part || cache->size != size) BuildGuide(g, *cache, rv, m.GuideDoc(), part, size);
     const GuideCache& c = *cache;
     const float head_bottom = GuideHead(g, rv.crumb, rv.part_of);
     const float up_cy = head_bottom + 6 + 7, down_cy = kGuidePanelBottom - 7;
@@ -670,7 +685,8 @@ void PaintGuideReader(const Look& g, const PaintIn& in, const Menu& m, std::shar
     up.a = -1;
     down.a = 1;
     GuideMore(g, in, live, m.MoreAbove() ? "\xE2\x96\xB2  MORE" : "", up_cy, up, hit);
-    GuideMore(g, in, live, m.MoreBelow() ? "\xE2\x96\xBC  MORE" : "", down_cy, down, hit);
+    if (m.MoreBelow()) GuideMore(g, in, live, "\xE2\x96\xBC  MORE", down_cy, down, hit);
+    else GuideEnd(g, in, live, rv, down_cy, hit);
     const float view = vy1 - vy0, scroll = std::clamp(m.GuideScroll(in.now), 0.0f, std::max(0.0f, c.content - view));
     ImDrawList* dl = g.Dl();
     dl->PushClipRect(g.P(kGuideX - 8, vy0), g.P(kGuideX + kGuideW + 8, vy1), true);
@@ -692,7 +708,6 @@ void PaintGuideReader(const Look& g, const PaintIn& in, const Menu& m, std::shar
                     g.Text(g.Exo7(), title, x, top + (l.h - title * kExoLine) * 0.5f, r.text, kBright, 1);
                     break;
                 case 2: g.Text(g.Exo7(), body * 0.95f, x, top + (l.h - body * 0.95f * kExoLine) * 0.5f, r.text, kLink, 1); break;
-                case 3: g.Text(g.Mono(), 13, x, top + (l.h - 13 * kMonoLine) * 0.5f, r.text, kMuted, 1, 1); break;
                 default: {
                     const float ty = top + (l.h - body * kExoLine) * 0.5f;
                     if (r.tint == 1) {  // **bold**, in the accent
@@ -1207,12 +1222,14 @@ void Painter::Paint(const PaintIn& in, std::vector<Click>& out) {
         g.Stroke(x, y, w, h, kInfoR, kLime, 0.18f);
         const Panel p = m.Info();
         const float ix = x + 1 + 26, iw = w - 2 - 52, top = y + 1 + 26, bottom = y + h - 1 - 26;
-        // the foot, from the bottom up
+        // the foot, from the bottom up: the accent line under it (one line, cut to the width) when there is one
         const std::vector<std::string> foot = g.Wrap(g.Mono(), 13, p.foot, iw, 1);
-        const float foot_line = 13 * kMonoLine, foot_h = 1 + 8 + foot_line * float(foot.size());
+        const float foot_line = 13 * kMonoLine, next_h = p.foot_next.empty() ? 0.0f : foot_line + 4;
+        const float foot_h = 1 + 8 + foot_line * float(foot.size()) + next_h;
         const float foot_top = bottom - foot_h;
         g.FillH(ix, foot_top, iw, 1, Same(0), kLime, 0.5f, kLime, 0.0f);
         for (size_t i = 0; i < foot.size(); i++) g.Text(g.Mono(), 13, ix, foot_top + 1 + 8 + foot_line * float(i), foot[i], kMuted, 1, 1);
+        if (next_h > 0) g.Text(g.Mono(), 13, ix, foot_top + 1 + 8 + foot_line * float(foot.size()) + 4, g.Fit(g.Mono(), 13, p.foot_next, iw, 1), kLink, 1, 1);
         // the rest is cut off above it
         dl->PushClipRect(g.P(ix - 30, top - 10), g.P(ix + iw + 30, foot_top - 6), true);
         float cy = top;

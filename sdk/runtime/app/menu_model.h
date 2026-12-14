@@ -135,6 +135,7 @@ struct Hint {
 // the side panel: the focused row's name and help, and the two lines around it
 struct Panel {
     std::string label, help, kicker, foot;
+    std::string foot_next;  // a second, accent line under the foot (the Guide's "NEXT  ▶  name"); empty for none
 };
 
 // What the painter learned of the part it drew, in the design's units, for the scrolling the model does. It is of one part at one text size; the model
@@ -148,11 +149,14 @@ struct GuideLayout {
     std::vector<float> blocks;    // where each block of the part starts
 };
 
-// the reader's two lines above the text, the end of it, and what is drawn from the part itself
+// the reader's two lines above the text, the mark under it, and what is drawn from the part itself
 struct GuideReaderView {
     std::string crumb;     // "LEVEL  ›  PART"
     std::string part_of;   // "PART 2 OF 5"
-    std::string end;       // "→  NEXT: LEVEL  ›  PART" or "END OF THE GUIDE"
+    // The mark under the text once its end is reached (and the painter has said how tall it is): "NEXT  ▶  name  →" with next_part the part
+    // a click goes to, or "END OF THE GUIDE" with next_part -1 at the last part. Empty before then (the painter shows MORE).
+    std::string next;
+    int next_part = -1;
     const guide::Part* part = nullptr;
 };
 // a row of the contents
@@ -169,6 +173,7 @@ struct GuidePartRow {
 };
 struct GuideSideView {
     std::string kicker, title, foot;
+    std::string foot_next;                // "NEXT  ▶  name" under the foot while reading, not at the last part or in the contents
     const guide::Block* facts = nullptr;  // the ##'s facts box
     std::vector<GuidePartRow> parts;      // the parts of the section
 };

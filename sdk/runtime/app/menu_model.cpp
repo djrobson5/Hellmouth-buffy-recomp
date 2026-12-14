@@ -983,7 +983,14 @@ GuideReaderView Menu::GuideReader() const {
     r.crumb = guide_->Crumb(p);
     const std::pair<int, int> range = guide_->Section(p);
     r.part_of = "PART " + std::to_string(p - range.first + 1) + " OF " + std::to_string(range.second - range.first + 1);
-    r.end = p + 1 < int(guide_->parts.size()) ? std::string(kArrow) + "  NEXT: " + guide_->Crumb(p + 1) : "END OF THE GUIDE";
+    if (glay_ok_ && !MoreBelow()) {
+        if (p + 1 < int(guide_->parts.size())) {
+            r.next = "NEXT  \xE2\x96\xB6  " + guide_->PartName(p + 1) + "  " + kArrow;
+            r.next_part = p + 1;
+        } else {
+            r.next = "END OF THE GUIDE";
+        }
+    }
     return r;
 }
 
@@ -1002,7 +1009,8 @@ GuideSideView Menu::GuideSide() const {
         v.foot = std::string(pad ? "A" : "ENTER") + "  OPENS IT  \xC2\xB7  " + (pad ? "B" : "ESC") + "  BACK TO THE GUIDE";
     } else {
         v.kicker = guide_->author.empty() ? "GUIDE" : "GUIDE  \xC2\xB7  BY " + guide::Upper(guide_->author);
-        v.foot = "X  CONTENTS  \xC2\xB7  YOUR PLACE IS KEPT";
+        v.foot = "\xE2\x86\x90 \xE2\x86\x92  PARTS  \xC2\xB7  X  CONTENTS";
+        if (gpart_ + 1 < int(guide_->parts.size())) v.foot_next = "NEXT  \xE2\x96\xB6  " + guide_->PartName(gpart_ + 1);
     }
     return v;
 }
@@ -1077,6 +1085,7 @@ Panel Menu::Info() const {
         p.label = v.title;
         p.kicker = v.kicker;
         p.foot = v.foot;
+        p.foot_next = v.foot_next;
         return p;
     }
     const Row r = ItemRow(focus_);

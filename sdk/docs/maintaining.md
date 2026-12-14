@@ -59,6 +59,12 @@ before it reads the settings.
 `occurrence=` (which of the parts with that name, counting from 1) and `block=` (the block at the top of the window). It is written when a part or
 the page changes and when the menu closes, not each frame; one the guide has no part for opens the first part. The page always opens at it.
 
+**Going on to the next part.** The right panel's foot says "← → PARTS · X CONTENTS", and under it, in the accent colour, "NEXT ▶ name" with the
+name of the next part (`Panel::foot_next`; none at the last part or in the contents). A part's name (`guide::Doc::PartName`) is its own title,
+or "<## title> – <### title>" for a `###` part, in the guide's own capitals. Under the reader's text the mark says "▼ MORE" while there is more to
+scroll. At the end of the part, once the painter has laid it out, it says "NEXT ▶ name →" in the accent, and a click goes to that part
+(`GuideReaderView::next`, `next_part`). At the last part it says "END OF THE GUIDE", muted, and a click does nothing.
+
 The model (`app/menu_model.h`) does the rules; the painter (`app/menu_paint.h`) draws the text and tells the model, after each frame, how tall the
 part is (`GuideLayout`) so that scrolling stops at its ends and a text size change keeps the same block at the top. Space is a screen of
 scrolling in the reader only (`Menu::SpaceButton`): everywhere else, in the contents too, it is Accept. The parser (`core/guide.h`) has no menu

@@ -1093,22 +1093,44 @@ int main() {
             m.Open(0, Source::Key);
             m.PickPage(kGuidePage, 0);
             GuideReaderView v = m.GuideReader();
-            Check(m.GuidePart() == 0 && v.crumb == "MIREGLASS: THE INVENTED WALKTHROUGH" && v.part_of == "PART 1 OF 2" && v.part == &doc->parts[0] && v.end == "\xE2\x86\x92  NEXT: WALKTHROUGH",
-                  "with no place kept it opens at the first part: header, PART 1 OF 2, and what comes next: " + v.crumb + " / " + v.part_of + " / " + v.end);
+            Check(m.GuidePart() == 0 && v.crumb == "MIREGLASS: THE INVENTED WALKTHROUGH" && v.part_of == "PART 1 OF 2" && v.part == &doc->parts[0] && v.next.empty() && v.next_part == -1,
+                  "with no place kept it opens at the first part: header, PART 1 OF 2, and no NEXT mark before the painter has laid the part out: " + v.crumb + " / " + v.part_of + " / " + v.next);
             GuideSideView s = m.GuideSide();
-            Check(s.kicker == "GUIDE  \xC2\xB7  BY OTTILIE MARSH" && s.title == doc->title && s.facts == nullptr && s.parts.size() == 2 && s.parts[0].current && !s.parts[1].current && s.foot == "X  CONTENTS  \xC2\xB7  YOUR PLACE IS KEPT",
-                  "the side panel: kicker with the author, the part's own title when there is no ##, the two parts of that run, X CONTENTS and your place");
+            Check(s.kicker == "GUIDE  \xC2\xB7  BY OTTILIE MARSH" && s.title == doc->title && s.facts == nullptr && s.parts.size() == 2 && s.parts[0].current && !s.parts[1].current &&
+                      s.foot == "\xE2\x86\x90 \xE2\x86\x92  PARTS  \xC2\xB7  X  CONTENTS" && s.foot_next == "NEXT  \xE2\x96\xB6  Walkthrough",
+                  "the side panel: kicker with the author, the part's own title when there is no ##, the two parts of that run, the foot and the next part's name: " + s.foot + " / " + s.foot_next);
+            Check(m.Info().foot == s.foot && m.Info().foot_next == s.foot_next, "the panel the painter draws carries the foot and the NEXT line");
             for (int i = 0; i < 3; i++) m.Press(Button::Right, Source::Key, 1);
             v = m.GuideReader();
-            Check(m.GuidePart() == 3 && v.crumb == "THE SALT CELLAR  \xE2\x80\xBA  WREN" && v.part_of == "PART 2 OF 4" && v.end == "\xE2\x86\x92  NEXT: THE SALT CELLAR  \xE2\x80\xBA  TOBIAS",
-                  "a ### part: LEVEL › PART, PART 2 OF 4 within its ##, and the next part: " + v.crumb + " / " + v.part_of + " / " + v.end);
+            Check(m.GuidePart() == 3 && v.crumb == "THE SALT CELLAR  \xE2\x80\xBA  WREN" && v.part_of == "PART 2 OF 4",
+                  "a ### part: LEVEL › PART, PART 2 OF 4 within its ##: " + v.crumb + " / " + v.part_of);
             s = m.GuideSide();
             Check(s.title == "The Salt Cellar" && s.facts && s.facts->title == "At a glance" && s.facts->items.size() == 3 && s.parts.size() == 4 && s.parts[1].label == "Wren" && s.parts[1].current && s.parts[3].label == "Wren" && !s.parts[3].current &&
-                      s.parts[0].part == 2 && s.parts[3].part == 5,
-                  "the side panel: the ## as the title, its facts box, its four parts with this one marked (a repeated name is a part of its own)");
-            for (int i = 0; i < 6; i++) m.Press(Button::Right, Source::Key, 1);
+                      s.parts[0].part == 2 && s.parts[3].part == 5 && s.foot_next == "NEXT  \xE2\x96\xB6  The Salt Cellar \xE2\x80\x93 Tobias",
+                  "the side panel: the ## as the title, its facts box, its four parts with this one marked (a repeated name is a part of its own), and the next part named as ## - ###: " + s.foot_next);
+            // the names of the parts: a ### under its ##, a ## or # part alone, the first text by the front matter's title (the guide's own capitals)
+            Check(doc->PartName(3) == "The Salt Cellar \xE2\x80\x93 Wren" && doc->PartName(6) == "The Drowned Chapel \xE2\x80\x93 Pews" && doc->PartName(2) == "The Salt Cellar" && doc->PartName(1) == "Walkthrough" &&
+                      doc->PartName(0) == "Mireglass: The Invented Walkthrough" && doc->PartName(-1).empty() && doc->PartName(99).empty(),
+                  "a part's name: ## \xE2\x80\x93 ### for a ###, the part's own title for the others, no capitals changed");
+            // the mark under the text: nothing until the part has a layout, then MORE (no mark of ours) until the end is reached, then NEXT with the part a click goes to
+            m.SetGuideLayout(layout(m, {0, 100, 200, 300}, 900), 2);
             v = m.GuideReader();
-            Check(m.GuidePart() == 8 && v.end == "END OF THE GUIDE" && v.part_of == "PART 1 OF 1", "at the last part: END OF THE GUIDE");
+            Check(m.MoreBelow() && v.next.empty() && v.next_part == -1, "a part taller than its window: MORE below, and no NEXT mark yet");
+            m.GuideScrollBy(1e6f, Source::Pad, 3);
+            v = m.GuideReader();
+            Check(!m.MoreBelow() && v.next == "NEXT  \xE2\x96\xB6  The Salt Cellar \xE2\x80\x93 Tobias  \xE2\x86\x92" && v.next_part == 4, "at the end of the part: NEXT \xE2\x96\xB6 name \xE2\x86\x92, and the part it goes to: " + v.next);
+            // a click on the mark is a click on that part (as a click on the side list's part is)
+            Check(Cue(m.PickGuidePart(v.next_part, 5)) == MenuCue::Page && m.GuidePart() == 4 && m.GuideReader().next.empty(), "the NEXT mark goes to the next part, which waits for its own layout");
+            m.PickGuidePart(3, 6);
+            m.SetGuideLayout(layout(m, {0, 100}, 200), 7);
+            v = m.GuideReader();
+            Check(v.next_part == 4 && v.next.find("Tobias") != std::string::npos, "a short part shows the NEXT mark at once");
+            for (int i = 0; i < 5; i++) m.Press(Button::Right, Source::Key, 8);
+            m.SetGuideLayout(layout(m, {0, 100}, 200), 9);
+            v = m.GuideReader();
+            Check(m.GuidePart() == 8 && v.next == "END OF THE GUIDE" && v.next_part == -1 && v.part_of == "PART 1 OF 1" && m.GuideSide().foot_next.empty() && m.Info().foot_next.empty(),
+                  "at the last part: END OF THE GUIDE with no part to go to, and no NEXT line under the foot");
+            Check(m.GuideSide().foot == "\xE2\x86\x90 \xE2\x86\x92  PARTS  \xC2\xB7  X  CONTENTS", "the foot is the same at the last part");
             Result r = m.Press(Button::Right, Source::Key, 2);
             Check(Cue(r) == MenuCue::Edge && m.GuidePart() == 8, "past the last part: the edge sound");
             for (int i = 0; i < 9; i++) m.Press(Button::Left, Source::Key, 3);
@@ -1225,7 +1247,7 @@ int main() {
             Check(m.GuideCredit() == "Mireglass: The Invented Walkthrough \xC2\xB7 by Ottilie Marsh \xC2\xB7 1.2 \xC2\xB7 2031 \xC2\xB7 The Mireglass Notebook", "the credit line is the front matter's, all fields");
             Check(m.GuideRowAt(0).level == 0 && m.GuideRowAt(1).level == 1 && m.GuideRowAt(2).level == 2 && m.GuideRowAt(3).level == 3 && m.GuideRowAt(6).label == "The Drowned Chapel", "the rows: the first text, then every heading with its depth, those with no text of their own too");
             GuideSideView s = m.GuideSide();
-            Check(s.kicker == "CONTENTS  \xC2\xB7  4 OF 12" && s.foot == "ENTER  OPENS IT  \xC2\xB7  ESC  BACK TO THE GUIDE" && s.title == "The Salt Cellar", "the side panel in the contents: CONTENTS 4 OF 12, the key names, the focused row's ##");
+            Check(s.kicker == "CONTENTS  \xC2\xB7  4 OF 12" && s.foot == "ENTER  OPENS IT  \xC2\xB7  ESC  BACK TO THE GUIDE" && s.foot_next.empty() && m.Info().foot_next.empty() && s.title == "The Salt Cellar", "the side panel in the contents: CONTENTS 4 OF 12, the key names, the focused row's ##");
             r = m.Press(Button::Up, Source::Key, 3);
             Check(Cue(r) == MenuCue::Move && m.GuideFocus() == 2 && m.GuideReader().part == &doc->parts[3], "up moves the focus and not the part being read");
             for (int i = 0; i < 4; i++) m.Press(Button::Down, Source::Key, 4);  // the Drowned Chapel row: not a part

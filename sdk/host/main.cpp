@@ -197,7 +197,7 @@ void CloseLogOnCrash() {
 // folder, and the part of it the menu shows): the first start makes it from the player's disc, or a game that asks for it (picture_from_xbe_icon)
 // has it made from its XBE's dashboard icon before this. It is used in an app too (the app's own icon, from bundle.sh, is what the Dock shows
 // until the window is up). A build outside an app has nothing for macOS to take an icon from, and the Dock would show a bare executable's:
-// icon.png beside it, when there is one.
+// icon.png beside it, when there is one, as it is (it is already an app icon).
 // A Mac app icon is a rounded square on Apple's grid (a shape of 824 in a 1024 canvas, corners of 185: tools/make_icon.py), with
 // transparent space around it; macOS shows a window icon as it is given, so a full-square picture would sit in the Dock as a hard
 // square, and a rounded square filling the canvas comes out about 1.25 times the other icons' size (measured on macOS 27.2). The picture's part (whole texels x0..x1, y0..y1) is scaled bilinearly into that shape, the corners with a pixel of soft edge.
@@ -243,7 +243,16 @@ void SetAppIcon(SDL_Window* window) {
         read = gpu::pack::ReadPng(DataDir() / kGame.menu_picture.file, image);
         if (read) u0 = kGame.menu_picture.u0, v0 = kGame.menu_picture.v0, u1 = kGame.menu_picture.u1, v1 = kGame.menu_picture.v1;
     }
-    if (!read && !InApp()) read = gpu::pack::ReadPng(ExeDir() / "icon.png", image);
+    if (!read && !InApp() && gpu::pack::ReadPng(ExeDir() / "icon.png", image)) {
+        // icon.png is the game's own app icon (assets/<name>.png), already on Apple's grid: shaped again it would come out at
+        // 0.8 of that, smaller than the other icons in the Dock. It goes in as it is.
+        if (SDL_Surface* surface = SDL_CreateSurfaceFrom(int(image.width), int(image.height), SDL_PIXELFORMAT_RGBA32, image.levels[0].data(),
+                                                         int(image.width) * 4)) {
+            SDL_SetWindowIcon(window, surface);
+            SDL_DestroySurface(surface);
+        }
+        return;
+    }
     if (!read) return;
     // the part of the picture the menu shows, as whole texels (all of it for 0, 0, 1, 1), in Apple's icon shape
     const int width = int(image.width), height = int(image.height);
