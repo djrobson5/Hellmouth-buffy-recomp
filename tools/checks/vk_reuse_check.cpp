@@ -118,6 +118,9 @@ void CheckRepeatRules() {
         x.settings.scale = 2.0f;
         Check(r.Check(true, true, x) == Why::Settings, "render scale changed behind the game's back: not");
         x = d;
+        x.settings.samples = 4;
+        Check(r.Check(true, true, x) == Why::Settings, "anti-aliasing changed (the pipelines are for another sample count): not");
+        x = d;
         x.settings.flags |= 8;
         Check(r.Check(true, true, x) == Why::Settings, "a movie started: not");
         x = d;

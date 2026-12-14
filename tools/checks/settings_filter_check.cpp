@@ -8,12 +8,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "app/app.h"
+#include "core/guide.h"
 
 namespace app {
 // as the harness's Get(): the SDK's values, then what the game's declaration turns off
@@ -34,6 +36,18 @@ const std::vector<std::string>& ScreenNames() {
 #if defined(VARIANT_BARE) || defined(VARIANT_FULL) || defined(VARIANT_RECOMP) || defined(VARIANT_BAD)
 namespace {
 [[maybe_unused]] bool InMenus() { return false; }
+#if defined(VARIANT_FULL)
+// two sliders of the game's own that ask to be listed right after the host's Volume, in the menu and the file only, in steps of 10
+uint32_t g_level[2] = {100, 100};
+bool g_extra = true;
+cfg::Desc Slider(const char* key, uint32_t& level) {
+    cfg::Desc d{"audio", key, cfg::Type::Int, "A game's slider", "Listed after Volume.", nullptr, &level, nullptr, 0, 100};
+    d.step = 10;
+    d.after = "audio.volume";
+    d.menu_only = true;
+    return d;
+}
+#endif
 }  // namespace
 // a game made for the check: only the strings the structure needs
 const app::GameInfo app::kGame = {
@@ -44,7 +58,7 @@ const app::GameInfo app::kGame = {
     .settings = "settings.toml",
     .version = "check 0",
 #if defined(VARIANT_FULL)
-    .options = {{"gameplay", "extra", cfg::Type::Bool, "Extra", "A game's own.", nullptr}},
+    .options = {{"gameplay", "extra", cfg::Type::Bool, "Extra", "A game's own.", &g_extra}, Slider("first", g_level[0]), Slider("second", g_level[1])},
 #endif
 #if defined(VARIANT_BAD)
     .presets = {{"wide", {{"graphics.widescreen", "true"}, {"display.vsync", "true"}, {"graphics.nothing", "1"}}}},
@@ -99,10 +113,14 @@ bool Has(const std::vector<std::string>& l, const std::string& k) {
     return s;
 }
 
-// every host setting before the game's say, as the SDK defines them
+// every host setting before the game's say, as the SDK defines them, but the one the game's guide brings (checked on its own, below: whether a game has
+// a guide is found at run time, not declared)
 std::vector<cfg::Desc> Everything() {
     static app::Settings raw;
-    return app::HostSettings(raw);
+    std::vector<cfg::Desc> all = app::HostSettings(raw), out;
+    for (cfg::Desc& d : all)
+        if (!d.feature || std::strcmp(d.feature, "guide") != 0) out.push_back(std::move(d));
+    return out;
 }
 
 // what the filter takes out of the host's settings for this game
@@ -231,6 +249,37 @@ int main(int argc, char** argv) {
     }
     CheckNames();
 
+    // Guide text size: there only for a game that has a guide (core/guide.h), whatever the game declares; on the Game page of both menus; in the settings
+    // file but never in a launcher (menu_only)
+    {
+        auto find = [](const std::vector<cfg::Desc>& l) -> const cfg::Desc* {
+            for (const cfg::Desc& d : l)
+                if (Key(d) == "menu.guide_text_size") return &d;
+            return nullptr;
+        };
+        guide::SetCurrent(nullptr);
+        Check(!find(app::SettingsList()) && cfg::Text(app::SettingsList()).find("guide_text_size") == std::string::npos,
+              "no guide: Guide text size is not in the list, and not in the settings file");
+        guide::SetCurrent(std::make_shared<guide::Doc>(guide::Parse("Some text.")));
+        const std::vector<cfg::Desc> list = app::SettingsList();
+        const cfg::Desc* d = find(list);
+        Check(d && d->type == cfg::Type::Choice && d->choices.size() == 3 && d->labels.size() == 3 && cfg::ValueText(*d) == "\"medium\"" && app::Get().guide_text_size == 1,
+              "a guide: Guide text size is there, a choice of small, medium and large, medium to start");
+        Check(d && d->menu_only && d->feature && std::strcmp(d->feature, "guide") == 0 && app::IsLiveOn(false, *d) && app::IsLiveOn(true, *d) && app::PageOf(*d) == 2,
+              "Guide text size is kept out of launchers (menu_only), is on the Game page of both menus, and belongs to the derived feature guide");
+        bool known = false;
+        for (const char* k : app::KnownFeatures()) known = known || std::strcmp(k, "guide") == 0;
+        Check(!known && app::Supports("guide"), "guide is a derived feature (like in_menus), not one a game lists");
+        Check(cfg::Text(list).find("[menu]") != std::string::npos && cfg::Text(list).find("guide_text_size = \"medium\"") != std::string::npos, "with a guide the settings file has [menu] guide_text_size");
+        const std::string file = WriteFile(dir / "guide-settings.toml", "[menu]\nguide_text_size = \"large\"\n");
+        std::string error;
+        const bool read = cfg::Read(file, list, error);
+        Check(read && app::Get().guide_text_size == 2, "a settings file with guide_text_size = \"large\" is read");
+        app::Get().guide_text_size = 1;
+        guide::SetCurrent(nullptr);
+        Check(!find(app::SettingsList()) && !app::Supports("guide"), "the guide gone: the setting is gone again");
+    }
+
     const std::vector<std::string> shown = Keys(app::SettingsList());
     [[maybe_unused]] const app::Settings& s = app::Get();
     [[maybe_unused]] const std::vector<cfg::Desc> list = app::SettingsList();
@@ -248,7 +297,7 @@ int main(int argc, char** argv) {
     Check(!Has(shown, "discord.enabled") && !Has(shown, "discord.app_id"), "bare game: no Discord settings without an application id");
     Check(!Has(shown, "controls.a"), "bare game: no [controls] without remap_controls");
     for (const char* k : {"display.mode", "display.vsync", "graphics.anti_aliasing", "graphics.brightness", "graphics.colour_look", "textures.replace",
-                          "input.vibration", "audio.speakers", "audio.menu_sounds", "window.pause_unfocused", "keyboard.enabled", "keyboard.player"})
+                          "input.vibration", "audio.volume", "audio.speakers", "audio.menu_sounds", "window.pause_unfocused", "keyboard.enabled", "keyboard.player"})
         Check(Has(shown, k), std::string("bare game: the general setting ") + k + " is shown");
     // a settings file from a player (or an older build) holds values for settings this game doesn't have; checked ones take the file's value
     const std::string stale =
@@ -280,6 +329,26 @@ int main(int argc, char** argv) {
     Check(Has(shown, "discord.enabled") && Has(shown, "discord.app_id"), "full game: the Discord settings are shown with an application id");
     Check(Has(shown, "controls.a") && Has(shown, "controls.right_trigger"), "full game: [controls] is shown");
     Check(Has(shown, "gameplay.extra"), "full game: the game's own settings are shown");
+    {
+        // Desc::after: an option listed right after the host's Volume, two of them in the order the game gave, not with the game's other options
+        size_t volume = 0, first = 0, second = 0, extra = 0, textures = 0, speakers = 0;
+        for (size_t i = 0; i < shown.size(); i++) {
+            if (shown[i] == "audio.volume") volume = i;
+            if (shown[i] == "audio.first") first = i;
+            if (shown[i] == "audio.second") second = i;
+            if (shown[i] == "audio.speakers") speakers = i;
+            if (shown[i] == "gameplay.extra") extra = i;
+            if (shown[i] == "textures.replace") textures = i;
+        }
+        Check(volume && first == volume + 1 && second == volume + 2 && speakers == volume + 3, "full game: options that ask are listed right after Volume, in their order, before Speakers");
+        Check(extra && extra < textures && extra < volume, "full game: an option that does not ask is listed with the game's, before the textures");
+        bool carried = false, menu_only = false;
+        for (const cfg::Desc& d : list)
+            if (Key(d) == "audio.first") carried = d.step == 10 && d.min == 0 && d.max == 100, menu_only = d.menu_only;
+        Check(carried && menu_only, "full game: the step and menu_only of an option are kept in the list");
+        const std::string text = cfg::Text(list);
+        Check(text.find("first = 100") != std::string::npos && text.find("second = 100") != std::string::npos, "full game: a menu_only option is in the settings file, with its value");
+    }
     Check(Removed().empty(), "full game: nothing is left out");
     Check(Problems().empty(), "full game: no problems");
 
@@ -351,6 +420,14 @@ int main(int argc, char** argv) {
             if (Key(d) == "audio.menu_sounds") on_game_page = app::IsLiveOn(windows, d) && app::PageOf(d) == 2;
         Check(on_game_page, std::string("the fixture game: Menu sounds is on the Game page of the ") + (windows ? "Windows" : "Mac") + " menu");
     }
+    // Volume is on both platforms' menus, on the Game page with Speakers: a whole percentage from 0 to 200, 100 by default
+    for (bool windows : {false, true}) {
+        bool on_game_page = false;
+        for (const cfg::Desc& d : list)
+            if (Key(d) == "audio.volume") on_game_page = app::IsLiveOn(windows, d) && app::PageOf(d) == 2 && d.type == cfg::Type::Int && d.min == 0 && d.max == 200;
+        Check(on_game_page, std::string("the fixture game: Volume (0 to 200) is on the Game page of the ") + (windows ? "Windows" : "Mac") + " menu");
+    }
+    Check(s.volume == 100 && ValueIs(list, "audio.volume", "100"), "the fixture game: Volume is 100 by default");
     // the settings text starts the same: the hidden ones are not written
     Check(cfg::Text(list).find("join_ip") == std::string::npos && cfg::Text(list).find("mouse_menus") == std::string::npos,
           "the fixture game: the settings file no longer carries join_ip or mouse_menus");

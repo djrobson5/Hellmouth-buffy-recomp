@@ -25,6 +25,11 @@ enum : uint8_t {
     kTexExact = 64,  // a target read where the game's coordinates say, without the half texel back (Extension::Sampled)
 };
 
+// kTexWide's rules, shared by both renderers: a target is upscaled past this many host texels per console texel, and each wide tap
+// averages a box of this many console texels (spread: the tap step is the box over the taps per axis)
+constexpr float kUpscaledMin = 1.01f;
+constexpr float kGlowBoxTexels = 3.0f;
+
 struct PixelKey {
     uint32_t programmable = 0;
     // combiners, straight from D3DPIXELSHADERDEF

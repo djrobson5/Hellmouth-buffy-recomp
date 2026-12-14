@@ -2,10 +2,12 @@
 // platform code, so the list can be checked anywhere.
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <string>
 
 #include "app/app.h"
 #include "audio/surround.h"
+#include "core/guide.h"
 #include "core/input.h"
 
 // the parts of [audio] speakers' help that differ: what auto counts as a surround output, and what the Mac adds (Spatial headphones is a Mac output)
@@ -40,6 +42,11 @@ cfg::Desc Needs(const char* feature, cfg::Desc d) {
 }
 cfg::Desc Checked(cfg::Desc d) {
     d.needs_check = true;
+    return d;
+}
+// the menu and the settings file alone: no launcher lists it (cfg::Desc::menu_only)
+cfg::Desc MenuOnly(cfg::Desc d) {
+    d.menu_only = true;
     return d;
 }
 // what the in-game menu shows after the number of a whole slider (cfg::Desc::unit)
@@ -106,12 +113,8 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "Smooths jagged edges (MSAA). Higher costs speed, most of all with a high render resolution.", nullptr,
          &s.msaa, nullptr, 0, 0, {"0", "2", "4", "8"}, nullptr, nullptr, {"Off", "2x", "4x", "8x"}},
         {"graphics", "smaa", Type::Bool, "SMAA",
-#ifdef _WIN32
          "Smooths jagged edges after the picture is drawn, including the outlines of leaves and grass that "
          "anti-aliasing misses. Works with anti-aliasing on or off; costs very little.",
-#else
-         "Smooths jagged edges after the picture is drawn. Costs very little.",
-#endif
          &s.smaa},
         {"graphics", "upscaler", Type::Choice, "Upscaler",
          "Draws the game smaller and rebuilds a sharp, smooth picture from several frames: faster, and it smooths jagged "
@@ -179,11 +182,11 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
         {"graphics", "renderer", Type::Choice, "Renderer",
 #ifdef _WIN32
          "Vulkan is the default: the renderer this game's own features were built on. Direct3D 12 has what Vulkan still lacks, "
-         "the anti-aliasing choices, HDR and the upscalers, so choose it for those. If Vulkan can't start, Direct3D 12 is used. "
+         "HDR and the upscalers, so choose it for those. If Vulkan can't start, Direct3D 12 is used. "
          "Takes effect at the next start.",
 #else
          "Direct3D 12 is the tested renderer. Vulkan is still being made: it draws the game but is untested and lacks "
-         "anti-aliasing, HDR and the upscalers. If it can't start, Direct3D 12 is used. Takes effect at the next start.",
+         "HDR and the upscalers. If it can't start, Direct3D 12 is used. Takes effect at the next start.",
 #endif
          nullptr, &s.renderer, nullptr, 0, 0, {"0", "1"}, nullptr, nullptr,
 #ifdef _WIN32
@@ -237,6 +240,10 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "How far the triggers must be pulled to count as pressed, in % of their travel. 0 leaves it to the game, as "
          "on the Xbox.",
          nullptr, &s.trigger_threshold, nullptr, 0, 90}),
+        Unit("%", {"audio", "volume", Type::Int, "Volume",
+         "The whole game's sound. Over 100% raises quiet sound for quiet speakers or headphones; a limiter keeps the loudest moments from "
+         "crackling. 100% is as the game plays it.",
+         nullptr, &s.volume, nullptr, 0, 200}),
         {"audio", "speakers", Type::Choice, "Speakers",
          "Stereo, or 5.1 surround. Auto uses 5.1 when your sound output has 6 or more channels " SPEAKERS_AUTO ", stereo otherwise. "
          "In 5.1 the sounds that come from a place in the game move between the front and the back speakers as it did on the Xbox "
@@ -244,6 +251,10 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          nullptr, &s.speakers, nullptr, 0, 0, {"auto", "stereo", "5.1", "headphones"}, nullptr, nullptr,
          {"Auto", "Stereo", "5.1 surround", "Spatial headphones"}, audio::OfferedSpeakerChoices(kSpatialOutput)},
         {"audio", "menu_sounds", Type::Bool, "Menu sounds", "Sounds as you move around this menu and change settings.", &s.menu_sounds},
+        // a derived feature ("guide"): the game has a guide.md (core/guide.h). A launcher can't know whether a player dropped one in, so it never lists this
+        Needs("guide", MenuOnly({"menu", "guide_text_size", Type::Choice, "Guide text size",
+         "How big the text on the Guide page is. It changes at once, and the page stays where you were reading.",
+         nullptr, &s.guide_text_size, nullptr, 0, 0, {"small", "medium", "large"}, nullptr, nullptr, {"Small", "Medium", "Large"}})),
         Needs("system_link", {"network", "join_ip", Type::String, "Co-op host address",
          "Also looks for a co-op host at this address, past the local network. Empty searches the local network only.",
          nullptr, nullptr, &s.join_ip, 0, 0, {}, "join_ip"}),
@@ -334,6 +345,7 @@ const std::vector<const char*>& KnownFeatures() {
 
 bool Supports(const char* feature) {
     if (std::strcmp(feature, "in_menus") == 0) return kGame.in_menus != nullptr;
+    if (std::strcmp(feature, "guide") == 0) return guide::Current() != nullptr;
     return Listed(kGame.features, feature);
 }
 bool Hidden(const cfg::Desc& d) { return d.feature && !Supports(d.feature); }
@@ -344,33 +356,50 @@ void ApplyGameSettings(Settings& s) {
         if (d.flag && (Hidden(d) || Unchecked(d))) *d.flag = false;
 }
 
+namespace {
+std::string Key(const cfg::Desc& d) { return std::string(d.section) + "." + d.key; }
+bool HasKey(const std::vector<cfg::Desc>& l, const char* key) {
+    return std::any_of(l.begin(), l.end(), [&](const cfg::Desc& d) { return Key(d) == key; });
+}
+}  // namespace
+
 // the host's settings the game supports, then the game's; the defaults are the values here before Load
 std::vector<cfg::Desc> SettingsList() {
     std::vector<cfg::Desc> l;
     for (cfg::Desc& d : HostSettings(Get()))
         if (!Hidden(d)) l.push_back(std::move(d));
-    // the game's own settings go with the graphics ones, before textures
+    // the game's own settings go with the graphics ones, before textures; one that asks (Desc::after) goes right after the setting it names
     auto at = std::find_if(l.begin(), l.end(), [](const cfg::Desc& d) { return std::string(d.section) == "textures"; });
-    l.insert(at, kGame.options.begin(), kGame.options.end());
+    std::vector<const cfg::Desc*> anchored;
+    for (const cfg::Desc& o : kGame.options) {
+        if (o.after && HasKey(l, o.after)) anchored.push_back(&o);
+        else at = l.insert(at, o) + 1;
+    }
+    std::map<std::string, size_t> placed;  // by anchor: how many options already sit after it, so that they keep their order
+    for (const cfg::Desc* o : anchored) {
+        auto anchor = std::find_if(l.begin(), l.end(), [&](const cfg::Desc& d) { return Key(d) == o->after; });
+        if (anchor == l.end()) l.push_back(*o);  // an anchor that is another option, listed later
+        else l.insert(anchor + std::ptrdiff_t(1 + placed[o->after]++), *o);
+    }
     return l;
 }
 
 namespace {
 // the menu's settings, by platform (the renderer and host of each act on different ones); the game's own are GameInfo::live_settings
 const char* const kLiveMac[] = {
-    "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent",
+    "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent", "graphics.anti_aliasing",
     "graphics.smaa", "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening",
     "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
-    "textures.replace", "textures.dump", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
+    "textures.replace", "textures.dump", "audio.volume", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
     "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity",
-    "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify", "audio.menu_sounds"};
+    "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify", "audio.menu_sounds", "menu.guide_text_size"};
 const char* const kLiveWindows[] = {
     "display.show_fps", "display.vsync", "display.render_percent", "graphics.upscaler", "graphics.upscaler_quality", "graphics.anti_aliasing",
     "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening", "graphics.smooth_2d",
     "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges", "graphics.movie_display",
-    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.speakers", "input.vibration", "input.stick_deadzone",
+    "graphics.movie_sharpening", "graphics.cutscene_audio_delay", "audio.volume", "audio.speakers", "input.vibration", "input.stick_deadzone",
     "input.trigger_threshold", "window.pause_unfocused", "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity", "keyboard.mouse_invert_y", "keyboard.mouse_menus", "keyboard.enabled",
-    "keyboard.player", "achievements.notify", "discord.enabled", "audio.menu_sounds"};
+    "keyboard.player", "achievements.notify", "discord.enabled", "audio.menu_sounds", "menu.guide_text_size"};
 }  // namespace
 
 bool IsLiveOn(bool windows, const cfg::Desc& d) {

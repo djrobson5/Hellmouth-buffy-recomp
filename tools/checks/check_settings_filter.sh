@@ -11,7 +11,7 @@
 source "$(dirname "$0")/common.sh"
 check_begin settings-filter
 need_toml
-SDK_SRC="$RT/app/settings_list.cpp $RT/core/settings_file.cpp"
+SDK_SRC="$RT/app/settings_list.cpp $RT/core/settings_file.cpp $RT/core/guide.cpp"
 build() {  # build <variant> [extra sources]
     local v=$1
     shift

@@ -200,7 +200,7 @@ void CloseLogOnCrash() {
 // icon.png beside it, when there is one.
 // A Mac app icon is a rounded square on Apple's grid (a shape of 824 in a 1024 canvas, corners of 185: tools/make_icon.py), with
 // transparent space around it; macOS shows a window icon as it is given, so a full-square picture would sit in the Dock as a hard
-// square. The picture's part (whole texels x0..x1, y0..y1) is scaled bilinearly into that shape, the corners with a pixel of soft edge.
+// square, and a rounded square filling the canvas comes out about 1.25 times the other icons' size (measured on macOS 27.2). The picture's part (whole texels x0..x1, y0..y1) is scaled bilinearly into that shape, the corners with a pixel of soft edge.
 std::vector<uint8_t> AppleIconShape(const gpu::pack::Image& image, int x0, int y0, int x1, int y1, int size) {
     std::vector<uint8_t> out(size_t(size) * size_t(size) * 4, 0);
     const float shape = float(size) * 824.0f / 1024.0f, corner = float(size) * 185.0f / 1024.0f, edge = (float(size) - shape) / 2;

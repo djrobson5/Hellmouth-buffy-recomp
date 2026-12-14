@@ -17,7 +17,7 @@ for f in imgui imgui_draw imgui_tables imgui_widgets; do
     clang++ -std=c++20 -O1 -w -I"$IMGUI" -c "$IMGUI/$f.cpp" -o "$O/$f.o" || { echo "FAIL  $f.cpp does not compile"; exit 1; } &
 done
 wait
-clang++ -std=c++20 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-nontrivial-memcall -I"$RT" -I"$IMGUI" -isystem "$TOML_INCLUDE" \
-    "$HERE/menu_paint_check.cpp" "$RT/app/menu_paint.cpp" "$RT/app/menu_fonts.cpp" "$RT/app/menu_model.cpp" "$RT/app/settings_list.cpp" "$RT/core/settings_file.cpp" \
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-nontrivial-memcall -I"$RT" -I"$IMGUI" -isystem "$TOML_INCLUDE" -DGUIDE_FIXTURE="\"$HERE/fixture/guide.md\"" \
+    "$HERE/menu_paint_check.cpp" "$RT/app/menu_paint.cpp" "$RT/app/menu_fonts.cpp" "$RT/app/menu_model.cpp" "$RT/app/settings_list.cpp" "$RT/core/settings_file.cpp" "$RT/core/guide.cpp" \
     "$HERE/fixture/game_info.cpp" "$O"/imgui*.o -o "$O/menu_paint_check" || { echo "FAIL  menu_paint_check does not compile"; exit 1; }
 "$O/menu_paint_check" $P

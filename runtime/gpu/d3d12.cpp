@@ -2618,8 +2618,6 @@ D3D12Backend::~D3D12Backend() {
 }
 
 
-constexpr float kUpscaledMin = 1.01f;  // host texels per console texel past rounding: the target is upscaled
-
 ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                                 DrawTextures& stages) {
     TexInfo& info = stages.info[stage];
@@ -3323,8 +3321,6 @@ void FillSurfaceConstants(const State& s, GuestExtent size, DrawConstants& c) {
     c.misc[2] = float(Cmp(s.rs[kRsShadowFunc]) - 1);
     c.misc[3] = s.rs[kRsSpecularEnable] ? 1.0f : 0.0f;
 }
-
-constexpr float kGlowBoxTexels = 3.0f;  // console texels across the box each wide tap averages
 
 void D3D12Backend::FillTexelConstants(int i, const TextureDesc& d, const DrawTextures& stages, DrawConstants& c) {
     c.texsize[i][0] = float(d.width);

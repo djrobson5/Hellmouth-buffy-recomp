@@ -8,6 +8,7 @@
 #include <imgui.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,8 +24,9 @@ struct Picture {
 
 // what a press on the menu means, for the model's mouse entry points
 struct Click {
-    enum Kind : uint8_t { Row, Slider, Page, Slot, Dialog, Sounds, Scroll, Remove } kind = Row;
-    int a = 0, b = 0;    // Row, Slider: the item; Page: the page's id; Slot, Remove: the row and the slot; Scroll: the rows to move (negative: up)
+    enum Kind : uint8_t { Row, Slider, Page, Slot, Dialog, Sounds, Scroll, Remove, GuideScreen, GuidePart } kind = Row;
+    int a = 0, b = 0;    // Row, Slider: the item (on the Guide's contents, its row); Page: the page's id; Slot, Remove: the row and the slot; Scroll: the rows to move (negative: up);
+                         // GuideScreen: a screen up (-1) or down (1) in the reader; GuidePart: the part of the guide
     float fraction = 0;  // Slider: how far along its width
     bool yes = false;    // Dialog: the yes button
 };
@@ -42,6 +44,8 @@ struct PaintIn {
     bool mouse_clicked = false;     // it went down this frame
 };
 
+struct GuideCache;  // (menu_paint.cpp)
+
 class Painter {
 public:
     // Paints one frame. `out` gets what the pointer did: a press (only while the menu is open and not waiting for a key), and a slider being dragged
@@ -58,6 +62,9 @@ public:
     };
     const std::vector<Hit>& Hits() const { return hits_; }
 
+    // What the last Paint of the Guide's reader learned of the part it drew, for the model's scrolling (Menu::SetGuideLayout): null when it drew no reader
+    const GuideLayout* GuideReport() const { return report_ok_ ? &report_ : nullptr; }
+
     // characters the last frames asked the fonts for and they don't have (and the look has no shape for): the check wants none
     static int GlyphMisses();
     // the codepoints drawn as shapes, not from a font (▲ ▼ ✓ ← →)
@@ -66,6 +73,9 @@ public:
 private:
     std::vector<Hit> hits_;
     int drag_ = -1;
+    std::shared_ptr<GuideCache> gcache_;  // the reader's text, wrapped: of one part at one text size
+    GuideLayout report_;
+    bool report_ok_ = false;
 };
 
 }  // namespace app::menu

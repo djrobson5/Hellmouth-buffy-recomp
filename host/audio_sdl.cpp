@@ -1,6 +1,6 @@
 // mixer output through SDL, as xaudio2.cpp: 10 ms pieces, three queued at most. AUDIO_LOG in the environment logs the
 // loudest sample and the queue each second, to tell silence from sound without listening. AUDIO_DUMP=<file.wav> writes what is
-// sent to the device (after the pause and mute) as a WAV of 32 bit float samples with the mode's channels: a file of its own for each
+// sent to the device (after the pause, mute and volume) as a WAV of 32 bit float samples with the mode's channels: a file of its own for each
 // speaker mode the run has, and for each instance after the first (see DumpPath).
 //
 // The speaker mode ([audio] speakers) is 2 channels or 6 (5.1, SDL's order: front left and right, centre, LFE, back left and right).
@@ -9,6 +9,7 @@
 // Spatial headphones is a third: the mixer renders the 5.1 mix and each block goes through an AUSpatialMixer (spatial_mac.h), which makes
 // it 2 channels for headphones; the stream's end is then 2 channels. The unit is made when the mode is entered and dropped when it is left;
 // if it cannot be made, the plain 5.1 mix plays.
+// [audio] volume (audio/volume.h) is the last stage, over the whole block as the device gets it (after the spatial mixer), the menu's sounds included.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include "audio/menu_sound.h"
+#include "audio/volume.h"
 #include "audio/wav_dump.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -82,6 +84,9 @@ void StartOutput(Mixer render) {
                  mode.spatial && !unit ? ", but spatial headphones could not start" : "", dev_channels);
         };
         logMode();
+        // [audio] volume: the last stage of the output, on what the device gets; said at the start when it is not 100, and at each change
+        VolumeStage volume(app::Get().volume);
+        if (volume.Percent() != 100) LOGR("audio: volume %u%%", volume.Percent());
         static const bool log = std::getenv("AUDIO_LOG") != nullptr;
         float peak = 0;
         std::vector<float> b(kFrames * channels), o(kFrames * 2);
@@ -149,6 +154,9 @@ void StartOutput(Mixer render) {
             // the menu's sounds go over whatever is there, the game's mix or the silence: held or not (the close sound plays as the game resumes). d is what
             // the device gets, so this is the front pair of the 5.1 output, both of the stereo and of the spatial headphones' (which are stereo by now)
             audio::menu_sound::Mix(d.data(), kFrames, out_channels);
+            // the master volume goes over all of it, the menu's sounds too: the last thing done to what the device gets (and the dump)
+            if (volume.Set(app::Get().volume)) LOGR("audio: volume %u%%", volume.Percent());
+            volume.Apply(d.data(), kFrames, out_channels);
             dump.Write(d.data(), kFrames);
             if (s) SDL_PutAudioStreamData(s, d.data(), int(bytes));
             // without a device the mixer still takes its time: the game waits on its sounds ending

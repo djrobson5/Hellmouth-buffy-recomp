@@ -42,6 +42,15 @@ struct Desc {
     // Int: what follows the number where the in-game menu shows it ("%" for a share, " ms"); null shows the bare number. The menu's alone:
     // --describe-settings and the settings file do not have it.
     const char* unit = nullptr;
+    // Int: how far a key press or a drag moves the slider in the in-game menu (the drag snaps to it); 0 leaves it to the range (menu_model.h SliderStep).
+    // The menu's alone, as unit is.
+    int64_t step = 0;
+    // A game's option (GameInfo::options): the "section.key" of the setting it is listed right after, in the menu and in the settings file. Options
+    // with the same one keep their order. Null, or a setting that is not in the list: with the game's other options, before the textures.
+    const char* after = nullptr;
+    // Only in the in-game menu and the settings file: --describe-settings leaves it out, so a launcher does not list it (its own manifest can still
+    // write the key, as any key of the file).
+    bool menu_only = false;
 };
 // the choices a menu or launcher shows
 inline size_t Offered(const Desc& d) { return d.offered && d.offered < d.choices.size() ? d.offered : d.choices.size(); }

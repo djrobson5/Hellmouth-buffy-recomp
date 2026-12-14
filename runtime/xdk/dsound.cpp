@@ -13,10 +13,12 @@
 
 #include "audio/audio.h"
 #include "audio/reverb.h"
+#include "audio/sound_groups.h"
 #include "xbe/xbe.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
 #include "xdk/rewind.h"
+#include "xdk/sound_groups.h"
 
 using namespace kernel;
 
@@ -190,6 +192,7 @@ struct Voice {
     std::deque<Packet> packets;
     // levels
     float volume = 1, headroom = 1;
+    uint8_t group = 0;  // the title's sound group (xdk/sound_groups.h): its gain is set by the player, 0 is none
     uint8_t nbins = 0, bin[8] = {};
     int32_t bin_mb[32] = {};  // by mix bin
     std::vector<float> curve;  // rolloff
@@ -207,6 +210,7 @@ struct Done {
 
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
+audio::SoundGroups g_groups;  // under g_lock; the player's settings, not the title's state, so the rewind leaves them alone
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
 // the I3DL2 mix bin: every voice's send, through the room reverb the console's DSP ran. DSOUND_REVERB=0 leaves it out.
 constexpr uint32_t kI3dl2Bin = 10;
@@ -430,8 +434,13 @@ void Render(float* out, uint32_t frames, uint32_t channels) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     bool reverb = g_reverb_set && ReverbOn();
     if (reverb) g_send.assign(frames, 0.0f);
+    const audio::SoundGroups::Block groups = g_groups.Begin();  // each group's gain over this block
+    static const bool stats = std::getenv("DSOUND_STATS") != nullptr;  // send, wet and group levels, every 2 s below
+    static double group_pre[audio::kMaxSoundGroups] = {}, group_post[audio::kMaxSoundGroups] = {};
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        const uint32_t group = v.group < audio::kMaxSoundGroups ? v.group : 0;
+        const bool scaled = groups.Scaled(group);  // false when the group is 1 throughout: the samples are not touched
         float g[2][2], g6[2][6];
         if (six) Levels51(v, g6);
         else Levels(v, g);
@@ -492,6 +501,13 @@ void Render(float* out, uint32_t frames, uint32_t channels) {
             float t = float(v.pos - f);
             a += (a1 - a) * t;
             b += (b1 - b) * t;
+            if (stats) group_pre[group] += double(a) * a + double(b) * b;
+            if (scaled) {  // before the output and the reverb send, so the send follows the group
+                const float k = groups.At(group, i, frames);
+                a *= k;
+                b *= k;
+            }
+            if (stats) group_post[group] += double(a) * a + double(b) * b;
             if (six) {
                 for (int k = 0; k < 6; k++) out[i * 6 + k] += a * g6[0][k] + b * g6[1][k];
             } else {
@@ -502,7 +518,6 @@ void Render(float* out, uint32_t frames, uint32_t channels) {
             v.pos += step;
         }
     }
-    static const bool stats = std::getenv("DSOUND_STATS") != nullptr;  // send and wet levels, every 2 s below
     static double send_e = 0, wet_e = 0, dry_e = 0;
     static int senders = 0, send_mb_min = 0, send_mb_max = -10000;
     if (stats) {
@@ -581,6 +596,12 @@ void Render(float* out, uint32_t frames, uint32_t channels) {
         LOGI("dsound: %d voices, %d buffers playing (%d paused, %d held), streams %d/%d fed, %d 3d, %d near silent, "
              "peak %.2f, %d plays", n, play, pause, sync, sactive, streams, d3, quiet, peak, g_starts.exchange(0));
         peak = 0;
+        std::string by_group;  // each group's energy before and after its gain (0 is no group)
+        for (uint32_t g = 0; g < audio::kMaxSoundGroups; g++) {
+            if (group_pre[g] > 0) by_group += " " + std::to_string(g) + ":" + std::to_string(int(std::lround(db(group_pre[g])))) + "/" + std::to_string(int(std::lround(db(group_post[g])))) + " dB";
+            group_pre[g] = group_post[g] = 0;
+        }
+        LOGI("dsound: groups (before/after the gain)%s", by_group.c_str());
         std::string calls;
         for (auto& [k, c] : g_calls) calls += " " + k + "=" + std::to_string(c.first) + (c.second ? "/" + std::to_string(c.second) + "?" : "");
         g_calls.clear();
@@ -1323,7 +1344,24 @@ STREAM(SetOutputBuffer, 2) { return 0; }
 // (this, desc, stream out, outer unknown): the device method form of DirectSoundCreateStream
 HLE_STDCALL(IDirectSound_CreateSoundStream, 4) { return NewStream(a[1], a[2]); }
 
+// ---- sound groups (xdk/sound_groups.h): a title's own sorting of its sounds, for the player's sliders
+
+namespace xdk {
+
+void SetVoiceGroup(uint32_t buffer, uint32_t group) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = Find(buffer)) v->group = uint8_t(group < audio::kMaxSoundGroups ? group : 0);
+}
+
+void SetSoundGroupGain(uint32_t group, float gain) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_groups.Set(group, gain);
+}
+
+}  // namespace xdk
+
 // ---- the rewind (xdk/rewind.h): the voices and the callbacks waiting to run. Their memory is the guest's, and put back with it.
+// A voice is copied whole, its group with it; the groups' gains are the player's settings and are not part of the snapshot.
 
 namespace xdk {
 

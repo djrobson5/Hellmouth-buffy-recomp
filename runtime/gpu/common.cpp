@@ -11,6 +11,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/msaa.h"
 
 namespace gpu {
 
@@ -123,14 +124,7 @@ float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
 
 // anti-aliasing: a target's pixels carried into its multisampled twin (every sample the pixel's), colour or depth,
 // and a multisampled depth buffer resolved into the plain one (its first sample)
-const char* kMsUpHlsl = R"(
-Texture2D<float4> img : register(t0);
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    float2 t = float2((id << 1) & 2, id & 2);
-    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
-}
-float4 psmain(float4 p : SV_Position) : SV_Target { return img.Load(int3(p.xy, 0)); }
-)";
+const char* kMsUpHlsl = msaa::kUpHlsl;  // shared with the Vulkan renderer (gpu/msaa.h)
 const char* kMsUpDepthHlsl = R"(
 Texture2D<float> img : register(t0);
 float4 vs(uint id : SV_VertexID) : SV_Position {

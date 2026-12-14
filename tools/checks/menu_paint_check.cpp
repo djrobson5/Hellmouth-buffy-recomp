@@ -3,7 +3,7 @@
 // open menu, windows of other shapes and sizes, with and without the game's picture) rasterized here by a small software renderer that takes the
 // triangles as a graphics card would (clipped, the vertex colours and the font atlas' texels, blended by alpha), and written as PNG files to look at.
 // It checks what can be checked of a picture without looking: that every vertex is a number and inside what a window can hold, that no character
-// was asked of a font that lacks it (the five drawn as shapes are known), the backdrop's colours at the corners and the middle, that the design is
+// was asked of a font that lacks it (the seven drawn as shapes are known), the backdrop's colours at the corners and the middle, that the design is
 // where the mock has it (the focused row's border, the tabs, the title), that what each press means is what the model should be told (a tab, a row, a
 // slider's two ends, a key, a button of a question), and that a drag follows the pointer. Prints PASS or FAIL for each; tools/checks/check_menu_paint.sh
 // builds and runs it, with the folder for the pictures as its argument (none: they are not written).
@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@
 
 #include "app/menu_fonts.h"
 #include "app/menu_paint.h"
+#include "core/guide.h"
 
 namespace app {
 // as the harness's Get(): the SDK's values, then what the game's declaration turns off
@@ -54,6 +56,7 @@ void Check(bool ok, const std::string& what) {
 struct Rig {
     bool windows = false;
     bool keyboard = true;
+    std::shared_ptr<const guide::Doc> guide;  // the made up guide of tools/checks/fixture/guide.md, for the scenes that have one
     keys::Map map;
     Rig() {
         std::string t[keys::kCount];
@@ -72,13 +75,17 @@ struct Rig {
                                     "Becoming Seven", "Doubleland", "Restful", "Prophecy of Tests"};
             for (int i = 0; i < 12; i++)
                 v.push_back({titles[i], "Beat the boss of the place number " + std::to_string(i + 1) + ", with a description that is a little long to see how it wraps.", i < 3,
-                             i < 3 ? "2026-12-0" + std::to_string(i + 1) + " 20:15" : "", "ach" + std::to_string(i), uint32_t(i == 11 ? 25 : i == 5 ? 0 : 10)});
+                             i < 3 ? "2026-12-0" + std::to_string(i + 1) + " 20:15" : "", "ach" + std::to_string(i), uint32_t(i == 11 ? 25 : i == 5 ? 0 : 10),
+                             // a counter: earned (nothing shown), short of the target, past it, with no points (the count has the row to itself)
+                             uint64_t(i == 0 ? 100 : i == 3 ? 82 : i == 4 ? 250 : i == 5 ? 7 : 0), uint32_t(i == 0 || i == 3 || i == 4 || i == 5 ? 100 : 0)});
             return v;
         };
         e.keys_now = [this] { return map; };
         e.default_keys = [](uint32_t a) { return std::string(keys::kDefaults[a]); };
         e.keys_apply = [this](const keys::Map& m, const keys::Outcome&) { map = m; };
         e.setting_changed = [](const cfg::Desc&) {};
+        e.guide = [this] { return guide; };
+        e.actions.push_back({"achievements.notify", "Show a test note", "Shows a note like the one an earned achievement gets, in the corner of the screen.", [] { return ActionResult{}; }});
         return e;
     }
 };
@@ -245,6 +252,7 @@ int main(int argc, char** argv) {
     io.IniFilename = nullptr;
     io.DeltaTime = 1.0f / 60.0f;
     io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // as both of the game's backends say: a dense screen may have more than 65535 vertices in a list
     Check(LoadFonts(io), "the four fonts load into the atlas");
     io.Fonts->AddFontDefault();  // the font the game's other windows would have
     unsigned char* pixels = nullptr;
@@ -273,12 +281,12 @@ int main(int argc, char** argv) {
                 if (!f->FindGlyphNoFallback(ImWchar(c))) missing += " U+" + std::to_string(c) + " in " + f->ConfigData->Name + ";";
         Check(missing.empty(), "every character the look takes from a font is in it" + (missing.empty() ? std::string() : " (not:" + missing + ")"));
         std::string wrongly;
-        for (uint32_t c : {0x25B2u, 0x25BCu, 0x2713u, 0x2190u, 0x2192u})
+        for (uint32_t c : {0x25B2u, 0x25BCu, 0x2713u, 0x2190u, 0x2192u, 0x2191u, 0x2193u})
             for (ImFont* f : {fonts.exo400, fonts.exo600, fonts.exo700, fonts.mono})
                 if (f->FindGlyphNoFallback(ImWchar(c))) wrongly += " U+" + std::to_string(c);
         Check(wrongly.empty() && Painter::IsShapeGlyph(0x25B2) && Painter::IsShapeGlyph(0x2713) && Painter::IsShapeGlyph(0x2190) && Painter::IsShapeGlyph(0x2192) &&
-                  Painter::IsShapeGlyph(0x25BC) && !Painter::IsShapeGlyph(0x2039),
-              "the five characters no font has (the triangles, the check mark, the arrows) are the ones drawn as shapes");
+                  Painter::IsShapeGlyph(0x25BC) && Painter::IsShapeGlyph(0x2191) && Painter::IsShapeGlyph(0x2193) && !Painter::IsShapeGlyph(0x2039),
+              "the seven characters no font has (the triangles, the check mark, the four arrows) are the ones drawn as shapes");
     }
 
     int shot_no = 0;
@@ -309,6 +317,7 @@ int main(int argc, char** argv) {
         in.mouse_clicked = clicked;
         std::vector<Click> local;
         painter.Paint(in, clicks ? *clicks : local);
+        if (const GuideLayout* l = painter.GuideReport()) m.SetGuideLayout(*l, now);  // what the game's overlay does after each frame
         ImGui::Render();
         r.frame = Rasterize(ImGui::GetDrawData(), r.img, atlas, atlas_id, &picture, &picture_id_object, &icon, &icon_id_object);
         r.hits = painter.Hits();
@@ -332,6 +341,29 @@ int main(int argc, char** argv) {
         std::function<void(Menu&)> setup;
         bool pad = false;
         bool windows = false;
+        bool guide = false;  // the game has the made up guide (tools/checks/fixture/guide.md)
+        bool big_facts = false;  // ... or one whose facts box is far too long for the side panel (made up here)
+    };
+    const std::shared_ptr<const guide::Doc> made_up = std::make_shared<const guide::Doc>(guide::Parse(guide::ReadText(GUIDE_FIXTURE)));
+    Check(made_up->parts.size() == 9, "the made up guide is the one the other checks have: 9 parts");
+    // a guide whose first section has a facts box of 40 long items, and four parts
+    const std::shared_ptr<const guide::Doc> big_facts = [] {
+        std::string t = "# Overgrown\n\n## The Long Level\n\n> **At a glance**\n";
+        for (int i = 1; i <= 40; i++)
+            t += "> - Fact " + std::to_string(i) + ": a made up fact about the level that runs on for long enough to need a second line or even a third one in the panel\n";
+        t += "\n### First\n\nText of the first.\n\n### Second\n\nText of the second.\n\n### Third\n\nText of the third.\n\n### Fourth\n\nText of the fourth.\n";
+        return std::make_shared<const guide::Doc>(guide::Parse(t));
+    }();
+    Check(big_facts->parts.size() == 4 && big_facts->Facts(0) && big_facts->Facts(0)->items.size() == 40, "the made up guide with the oversized facts box: 4 parts, 40 facts");
+    // a frame of the menu on its own, for the painter to tell the model how tall the part is (a scene's setup is before its own first frame)
+    auto lay = [&](Menu& m) {
+        Painter p;
+        frame_of(m, 2.0, Shot{}, p);
+    };
+    auto to_guide = [&](Menu& m, int part) {
+        m.PickPage(kGuidePage, 0);
+        if (part) m.PickGuidePart(part, 0);
+        lay(m);
     };
     auto vk = [](const char* name) -> uint32_t {
         for (const keys::Key& k : keys::kKeys)
@@ -370,10 +402,52 @@ int main(int argc, char** argv) {
     scenes.push_back({{"picture-1080p", 1920, 1080}, [&](Menu&) {}});
     scenes.push_back({{"picture-small", 640, 360}, [&](Menu&) {}});
     scenes.push_back({{"picture-windows"}, [&](Menu&) {}, false, true});
+    // the Guide: the first text, a part with a facts box, boxes, a list and bold words; scrolled on the pad; the contents; the other text sizes; other windows
+    scenes.push_back({{"game-with-guide"}, [&](Menu& m) { to_page(m, 2); for (int i = 0; i < 12; i++) m.Press(Button::Down, Source::Key, 0); }, false, false, true});
+    scenes.push_back({{"guide-intro"}, [&](Menu& m) { to_guide(m, 0); }, false, false, true});
+    scenes.push_back({{"guide-reader"}, [&](Menu& m) { to_guide(m, 3); }, false, false, true});
+    scenes.push_back({{"guide-reader-pad-scrolled"}, [&](Menu& m) {
+                          to_guide(m, 3);
+                          for (int i = 0; i < 4; i++) m.Press(Button::Down, Source::Pad, 0);
+                      },
+                      true, false, true});
+    scenes.push_back({{"guide-reader-end"}, [&](Menu& m) {
+                          to_guide(m, 8);
+                          for (int i = 0; i < 3; i++) m.Press(Button::Down, Source::Key, 0);
+                      },
+                      false, false, true});
+    scenes.push_back({{"guide-contents"}, [&](Menu& m) {
+                          to_guide(m, 3);
+                          m.Press(Button::Remove, Source::Key, 0);
+                      },
+                      false, false, true});
+    scenes.push_back({{"guide-contents-pad-end"}, [&](Menu& m) {
+                          to_guide(m, 0);
+                          m.Press(Button::Remove, Source::Pad, 0);
+                          for (int i = 0; i < 12; i++) m.Press(Button::Down, Source::Pad, 0);
+                      },
+                      true, false, true});
+    scenes.push_back({{"guide-large"}, [&](Menu& m) {
+                          app::Get().guide_text_size = 2;
+                          to_guide(m, 3);
+                      },
+                      false, false, true});
+    scenes.push_back({{"guide-small"}, [&](Menu& m) {
+                          app::Get().guide_text_size = 0;
+                          to_guide(m, 3);
+                      },
+                      false, false, true});
+    scenes.push_back({{"guide-4x3", 1024, 768}, [&](Menu& m) { to_guide(m, 3); }, false, false, true});
+    scenes.push_back({{"guide-small-window", 640, 360}, [&](Menu& m) { to_guide(m, 3); }, true, false, true});
+    scenes.push_back({{"guide-windows"}, [&](Menu& m) { to_guide(m, 3); }, false, true, true});
+    scenes.push_back({{"guide-big-facts"}, [&](Menu& m) { to_guide(m, 2); }, false, false, true, true});
 
     for (Scene& sc : scenes) {
         Rig rig;
         rig.windows = sc.windows;
+        rig.guide = sc.big_facts ? big_facts : sc.guide ? made_up : nullptr;
+        guide::SetCurrent(rig.guide);  // (the setting of the text size is listed while there is a guide)
+        app::Get().guide_text_size = 1;
         Painter painter;
         Menu m(rig.MakeEnv());
         m.Open(0, sc.pad ? Source::Pad : Source::Key);
@@ -402,7 +476,7 @@ int main(int argc, char** argv) {
             Check(Count(r.img, row, 139 / 255.0f, 226 / 255.0f, 58 / 255.0f, 0.2f) > int(row.w), sc.shot.name + ": the focused row has its lime border");
         }
         // the hits: a tab for each page, a row for each of the rows showing, and no others
-        int tabs = 0, rows = 0, sliders = 0, slots = 0, buttons = 0, sounds = 0;
+        int tabs = 0, rows = 0, sliders = 0, slots = 0, buttons = 0, sounds = 0, screens = 0, parts = 0, more = 0;
         for (const Painter::Hit& h : r.hits) {
             tabs += h.click.kind == Click::Page;
             rows += h.click.kind == Click::Row;
@@ -410,10 +484,50 @@ int main(int argc, char** argv) {
             slots += h.click.kind == Click::Slot;
             buttons += h.click.kind == Click::Dialog;
             sounds += h.click.kind == Click::Sounds;
+            screens += h.click.kind == Click::GuideScreen;
+            parts += h.click.kind == Click::GuidePart;
+            more += h.click.kind == Click::Scroll;
         }
+        const bool on_guide = m.HasGuide() && m.PageId() == kGuidePage;
         const int shown = std::min(kVisibleRows, m.KeysScreen() ? 0 : m.ItemCount() - m.Scroll());
         if (m.CurrentDialog() != Dialog::None) {
             Check(buttons == 2 && tabs == 0 && rows == 0 && sounds == 0, sc.shot.name + ": with a question up, its two buttons are all there is to press");
+        } else if (on_guide) {
+            const GuideSideView side = m.GuideSide();
+            const bool contents = m.GuideContents();
+            Check(tabs == int(m.Pages().size()) && rows == (contents ? std::min(kGuideRows, m.GuideRowCount()) : 0) && parts >= std::min(3, int(side.parts.size())) && parts <= int(side.parts.size()) && sounds <= 1 && slots == 0 &&
+                      screens == (contents ? 0 : int(m.MoreAbove()) + int(m.MoreBelow())) && more == (contents ? int(m.MoreAbove()) + int(m.MoreBelow()) : 0),
+                  sc.shot.name + ": a tab for each page, " + std::to_string(rows) + " rows, a hit for each of " + std::to_string(parts) + " parts shown, a MORE mark for each way there is more (" +
+                      std::to_string(screens + more) + ")");
+            // the text: bright in the window, the crumb over it in the accent, nothing past the panel (a line of text may not reach the gap between the panels)
+            const Rect view{int(ox + 137 * s), int(oy + 215 * s), int(614 * s), int(352 * s)};
+            const Rect crumb{int(ox + 137 * s), int(oy + 165 * s), int(614 * s), int(24 * s)};
+            const Rect gap{int(ox + 780 * s), int(oy + 160 * s), int(24 * s), int(420 * s)};
+            Check(Brightest(r.img, view) > 0.7f && Count(r.img, crumb, 166 / 255.0f, 239 / 255.0f, 92 / 255.0f, 0.12f) > int(20 * s) && Brightest(r.img, gap) < 0.25f,
+                  sc.shot.name + ": bright text in the window, the crumb in the accent, nothing in the gap between the panels");
+            if (sc.big_facts) {
+                // the parts list keeps its rows inside the side panel, above its foot (the foot's rule is at about y 551), however long the facts box
+                bool inside = parts >= 3, current = false;
+                for (const Painter::Hit& h : r.hits)
+                    if (h.click.kind == Click::GuidePart) {
+                        inside = inside && h.a.y >= oy + 300 * s && h.b.y <= oy + 551 * s && h.b.x <= ox + 1168 * s;
+                        current = current || h.click.a == m.GuidePart();
+                    }
+                Check(inside && current, sc.shot.name + ": 40 long facts: at least three of the four parts keep their rows (the one being read among them), inside the side panel above its foot (" + std::to_string(parts) + " rows)");
+            }
+            if (!contents) {
+                const GuideReaderView rv = m.GuideReader();
+                // bold words are in the accent: the part with them in it, whatever its size
+                bool bold = false;
+                for (const guide::Block& b : rv.part->blocks)
+                    for (const guide::Span& sp : b.spans) bold = bold || sp.bold;
+                const int lime = Count(r.img, view, 166 / 255.0f, 239 / 255.0f, 92 / 255.0f, 0.1f);
+                if (bold && sc.shot.name.find("scrolled") == std::string::npos && sc.shot.name != "guide-reader-end") Check(lime > int(40 * s), sc.shot.name + ": the bold words are in the accent colour (" + std::to_string(lime) + " pixels)");
+            } else {
+                // a row of the contents in the window: the focused one has its border
+                const Rect rows_rect{int(ox + 129 * s), int(oy + 215 * s), int(630 * s), int(352 * s)};
+                Check(Count(r.img, rows_rect, 139 / 255.0f, 226 / 255.0f, 58 / 255.0f, 0.15f) > int(rows_rect.w), sc.shot.name + ": the focused row of the contents has its lime border");
+            }
         } else if (m.KeysScreen()) {
             Check(tabs == int(m.Pages().size()) && slots > 0 && rows == 0 && sounds == 1, sc.shot.name + ": a tab for each page, a hit for each key and +, the sounds button; " + std::to_string(slots) + " slots");
         } else {
@@ -560,6 +674,78 @@ int main(int argc, char** argv) {
         clicks.clear();
         frame_of(m, 10.1, shot, painter, &clicks, centre(r.hits[r.hits.size() / 2]), true, true);
         Check(m.Capturing() && clicks.empty(), "while the menu waits for a key a press on the menu says nothing");
+    }
+
+    // ---- the Guide's reader: what the painter tells the model, and what a press on it says ----
+    {
+        Rig rig;
+        rig.guide = made_up;
+        guide::SetCurrent(made_up);
+        Shot shot{"", 1280, 720};
+        float content[3] = {0, 0, 0}, line[3] = {0, 0, 0};
+        bool ok = true;
+        for (int size = 0; size < 3; size++) {
+            app::Get().guide_text_size = uint32_t(size);
+            Painter painter;
+            Menu m(rig.MakeEnv());
+            m.Open(0, Source::Key);
+            m.PickPage(kGuidePage, 0);
+            m.PickGuidePart(3, 0);
+            frame_of(m, 2, shot, painter);
+            const GuideLayout* l = painter.GuideReport();
+            ok = ok && l && l->part == 3 && l->size == size && l->view > 300 && l->view < 380 && l->blocks.size() == made_up->parts[3].blocks.size() && l->blocks[0] == 0 && l->content > l->view * 0.8f;
+            for (size_t i = 1; l && i < l->blocks.size(); i++) ok = ok && l->blocks[i] > l->blocks[i - 1] && l->blocks[i] < l->content;
+            if (l) content[size] = l->content, line[size] = l->line;
+        }
+        Check(ok, "the painter's report of the reader: this part and size, a window of about 350 units, where each of the 5 blocks starts, rising");
+        Check(content[0] < content[1] && content[1] < content[2] && line[0] < line[1] && line[1] < line[2], "a bigger text size lays the part out taller: " + std::to_string(int(content[0])) + ", " + std::to_string(int(content[1])) + ", " + std::to_string(int(content[2])));
+        app::Get().guide_text_size = 1;
+
+        Painter painter;
+        Menu m(rig.MakeEnv());
+        m.Open(0, Source::Key);
+        m.PickPage(kGuidePage, 0);
+        m.PickGuidePart(3, 0);
+        frame_of(m, 2, shot, painter);  // (the first frame of a part tells the model how tall it is; the MORE marks follow in the next)
+        Result r = frame_of(m, 2, shot, painter);
+        auto find = [&](Click::Kind kind, int a) -> const Painter::Hit* {
+            for (const Painter::Hit& h : r.hits)
+                if (h.click.kind == kind && h.click.a == a) return &h;
+            return nullptr;
+        };
+        auto centre = [](const Painter::Hit& h) { return ImVec2((h.a.x + h.b.x) * 0.5f, (h.a.y + h.b.y) * 0.5f); };
+        std::vector<Click> clicks;
+        const Painter::Hit* part = find(Click::GuidePart, 5);
+        if (part) frame_of(m, 2, shot, painter, &clicks, centre(*part), true, true);
+        Check(part && clicks.size() == 1 && clicks[0].kind == Click::GuidePart && clicks[0].a == 5, "a press on a part of the side list says: that part");
+        // the MORE mark below (this part is taller than its window), and none above at the top
+        const Painter::Hit* down = find(Click::GuideScreen, 1);
+        clicks.clear();
+        if (down) frame_of(m, 2, shot, painter, &clicks, centre(*down), true, true);
+        Check(down && !find(Click::GuideScreen, -1) && clicks.size() == 1 && clicks[0].kind == Click::GuideScreen && clicks[0].a == 1, "at the top of a long part the one MORE mark (below) says: a screen down");
+        // scrolled to the end: the end line is in the window and there is no more below; a MORE above
+        m.GuideScrollBy(1e6f, Source::Pad, 3);
+        r = frame_of(m, 4, {"guide-end-of-part", 1280, 720}, painter);
+        const Rect foot{137, 535, 614, 32};
+        Check(!m.MoreBelow() && m.MoreAbove() && find(Click::GuideScreen, -1) && !find(Click::GuideScreen, 1) && Brightest(r.img, foot) > 0.35f,
+              "scrolled to the end of a part: the line that ends it is in the window, MORE only above");
+        // on the other pages, and in the contents, the painter reports no reader
+        m.Press(Button::Remove, Source::Key, 5);
+        frame_of(m, 6, shot, painter);
+        Check(painter.GuideReport() == nullptr, "in the contents there is no reader to report");
+        m.Press(Button::Back, Source::Key, 7);
+        m.PickPage(2, 8);
+        frame_of(m, 9, shot, painter);
+        Check(painter.GuideReport() == nullptr, "on a settings page there is no reader to report");
+        // the contents: a click on a row says that row
+        m.PickPage(kGuidePage, 10);
+        m.Press(Button::Remove, Source::Key, 11);
+        r = frame_of(m, 12, shot, painter);
+        const Painter::Hit* row = find(Click::Row, 4);
+        clicks.clear();
+        if (row) frame_of(m, 12, shot, painter, &clicks, centre(*row), true, true);
+        Check(row && clicks.size() == 1 && clicks[0].kind == Click::Row && clicks[0].a == 4, "a press on a row of the contents says that row");
+        guide::SetCurrent(nullptr);
     }
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);

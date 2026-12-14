@@ -44,6 +44,7 @@
 #include "gpu/backend.h"
 #include "gpu/common.h"
 #include "gpu/mips.h"
+#include "gpu/msaa.h"
 #include "gpu/perf.h"
 #include "gpu/shaders.h"
 #include "gpu/shadow.h"
@@ -231,7 +232,8 @@ private:
         uint32_t levels = 1, layers = 1;
         uint32_t w = 0, h = 0;
     };
-    bool MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewType view, VkImageAspectFlags view_aspect);
+    // device_local_only: no fallback to other memory (anti-aliasing's twins: a count that does not fit in the card's memory is stepped down)
+    bool MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewType view, VkImageAspectFlags view_aspect, bool device_local_only = false);
     void DestroyImage(Image& im);
     void Retire(Image& im);
     bool CreateDummy(Image& im, VkImageType type, VkImageViewType view, VkFormat fmt, uint32_t layers);
@@ -252,10 +254,31 @@ private:
         bool drawn = false;            // the GPU wrote it since the last read-back
         VkImageView sample_view = VK_NULL_HANDLE;  // a depth target read by a shader: its depth alone
         Image fb;  // the copy a draw reads of the target it draws into
+        // anti-aliasing: the multisampled twin draws go to, for the targets at the frame's size (WantMs); the plain image above is what
+        // everything else reads, resolved from the twin when ms_new, and written past it (uploads, copies, passes) when res_new
+        Image ms;
+        bool ms_new = false;   // the twin holds draws the plain image lacks
+        bool res_new = false;  // the plain image holds writes the twin lacks
     };
     Target* EnsureTarget(const Surface& s, bool depth);
     Target* FindTarget(const Surface& s, bool depth);
     void DestroyTarget(Target& t);
+    // anti-aliasing ([graphics] anti_aliasing). The notes are at WantMs. Draws, clears and the passes that change the picture go to a target's
+    // twin when every target of the draw has one (UseMs); everything that reads or partly writes the plain image calls ReadyRes first, and a
+    // draw into the twin calls ReadyMs
+    bool QuerySamples();
+    uint32_t PickSamples();
+    bool WantMs(const Target& t) const;
+    bool MakeMs(Target& t);
+    bool MsFits(const Target& t) const;
+    void MsWritten(bool depth);  // a barrier after writes made outside a draw, into an image that stays an attachment
+    bool UseMs(const Target* rt, const Target* ds) const { return (rt || ds) && (!rt || rt->ms.image) && (!ds || ds->ms.image); }
+    void ReadyRes(Target& t);
+    void ReadyMs(Target& t);
+    void ClearMsStencil(Target& t);
+    void ResWritten(Target& t) {
+        if (t.ms.image) t.res_new = true;
+    }
     // a console rect in the target's own pixels, clamped to it
     static VkRect2D ScaledRect(const Target& t, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
     void MaskedClear(const State& s, Target& t, uint32_t count, const uint8_t* rects, uint32_t color, uint32_t mask);
@@ -283,7 +306,9 @@ private:
     };
     // multiply: the colour blended as dst * src (ambient occlusion's grey); the same shader serves with and without
     // stencil_mask: the pass is drawn with the depth buffer's stencil attached, where it is not 0 (the stencil set to 0 there)
-    VkPipeline PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply = false, bool stencil_mask = false);
+    // samples: the sample count of the image it draws into (anti-aliasing's twin), 1 for the plain one
+    VkPipeline PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply = false, bool stencil_mask = false,
+                            uint32_t samples = 1);
     bool PassImage(Image& im, VkFormat fmt, uint32_t w, uint32_t h);
     // depth_in: the inputs (bit i for t_i) that are the depth buffer's depth view, read in its read only layout. stencil: the depth buffer's
     // view (depth and stencil, in its attachment layout) to draw with, for a pipeline made with stencil_mask
@@ -356,6 +381,7 @@ private:
         bool target = false;
         uint32_t width = 1, height = 1;        // the console's, for its texture coordinates
         uint32_t bound_w = 1, bound_h = 1;     // of the picture bound: a texture pack's may be larger
+        float wide = 0;                        // kTexWide: host texels per console texel of the target read into a smaller one
     };
     struct PipeKey {
         VkShaderModule vs, ps;
@@ -366,7 +392,10 @@ private:
         uint32_t cull, ccw, fill;
         int32_t zbias;
         float zslope;
+        uint32_t samples;   // anti-aliasing: the targets' sample count, 1 without
+        uint32_t reserved;  // nothing yet; the key is hashed as bytes, so it has no padding (the assert below)
     };
+    static_assert(sizeof(PipeKey) == 2 * sizeof(VkShaderModule) + 4 * (2 + 16 + 16 + 4 + 5 + 10 + 3 + 2 + 2), "PipeKey has padding, which is hashed");
     VkShaderModule ShaderModule(uint64_t key, const std::string& hlsl, spirv::Stage stage, const char* entry = "main");
     void BindTexture(const State& s, int i, Target* rt, Target* ds, StageBind& sb, TexInfo& info);
     VkImageView GuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi, StageBind& sb);
@@ -476,6 +505,10 @@ private:
     // render scale ([display] render_percent of the window's height), wider by xmul_ for a game with wide targets
     float scale_ = 1.0f, xmul_ = 1.0f;
     uint32_t guest_w_ = 640, guest_h_ = 480;
+    // anti-aliasing: the sample count draws use (1 off), what the card takes for the frame's targets (a mask of counts, msaa::Supported), the
+    // most a twin was made for (a twin that could not be made lowers it to the next count down, and the next check makes the targets again;
+    // the setting or the render scale changing lifts it), and the setting last seen
+    uint32_t samples_ = 1, ms_supported_ = 0, ms_logged_ = ~0u, ms_cap_ = 8, ms_asked_ = 0;
     void PickScale();
     bool ScaleChanged();
     uint32_t scratch_w_ = 0, scratch_h_ = 0;
@@ -486,7 +519,7 @@ private:
     VkPipelineLayout pipe_layout_ = VK_NULL_HANDLE;
     VkPipelineCache pipe_cache_ = VK_NULL_HANDLE;
     VkPipelineLayout clear_layout_ = VK_NULL_HANDLE;  // MaskedClear's: the colour as a push constant
-    VkPipeline clear_pipes_[16] = {};                 // by colour write mask
+    VkPipeline clear_pipes_[4][16] = {};              // by sample count (1, 2, 4, 8) and colour write mask
     VkDeviceSize ubo_align_ = 256;
     bool anisotropy_ = false;  // the card's samplerAnisotropy, asked for at device creation
     bool fill_lines_ = false;  // fillModeNonSolid: wireframe
@@ -553,6 +586,9 @@ bool VkBackend::Init(uint32_t width, uint32_t height) {
         Destroy();  // nothing left holding the window, so Direct3D 12 can take it
         return false;
     }
+    QuerySamples();
+    ms_asked_ = app::Get().msaa;
+    samples_ = PickSamples();
     g_colour_look = std::min(app::Get().colour_look, kColourLooks - 1);
     // scanned even with [textures] replace off, so the menu can turn it on
     pack_lib_.Scan(app::TextureDir(), "dump");
@@ -743,6 +779,8 @@ bool VkBackend::CreateDevice() {
 
     std::vector<const char*> names = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     if (dynamic_rendering_) names.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    // anti-aliasing resolves the twin's depth and stencil as the end of a rendering (core in 1.2; asked for by name where it is listed too)
+    if (HasExtension(ext, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME)) names.push_back(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
     // a device that lacks parts of Vulkan (MoltenVK) says so with this, and must then have it turned on
     if (HasExtension(ext, "VK_KHR_portability_subset")) names.push_back("VK_KHR_portability_subset");
 
@@ -981,10 +1019,11 @@ void VkBackend::Destroy() {
         if (pipe_layout_) vkDestroyPipelineLayout(device_, pipe_layout_, nullptr);
         if (draw_pipe_layout_) vkDestroyPipelineLayout(device_, draw_pipe_layout_, nullptr);
         draw_pipe_layout_ = VK_NULL_HANDLE;
-        for (VkPipeline& cp : clear_pipes_) {
-            if (cp) vkDestroyPipeline(device_, cp, nullptr);
-            cp = VK_NULL_HANDLE;
-        }
+        for (auto& row : clear_pipes_)
+            for (VkPipeline& cp : row) {
+                if (cp) vkDestroyPipeline(device_, cp, nullptr);
+                cp = VK_NULL_HANDLE;
+            }
         if (clear_layout_) vkDestroyPipelineLayout(device_, clear_layout_, nullptr);
         clear_layout_ = VK_NULL_HANDLE;
         if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
@@ -1046,6 +1085,7 @@ bool VkBackend::FindMemory(uint32_t bits, VkMemoryPropertyFlags want, uint32_t& 
 void VkBackend::DestroyTarget(Target& t) {
     if (t.sample_view) vkDestroyImageView(device_, t.sample_view, nullptr);
     DestroyImage(t.fb);
+    DestroyImage(t.ms);
     if (t.view) vkDestroyImageView(device_, t.view, nullptr);
     if (t.image) vkDestroyImage(device_, t.image, nullptr);
     if (t.memory) vkFreeMemory(device_, t.memory, nullptr);
@@ -1155,8 +1195,16 @@ VkBackend::Target* VkBackend::EnsureTarget(const Surface& s, bool depth) {
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &range);
     }
-    LOG_FIRST(16, "vulkan: %s target %08X %ux%u, drawn at %ux%u", depth ? "depth" : "colour", mem::VirtualFromPhysical(s.data),
-              gw, gh, t.w, t.h);
+    // a twin, cleared the same (a target the twin could not be made for goes on without it, and the count is lowered at the next check)
+    if (WantMs(t) && !MakeMs(t)) {
+        // the next count down is tried, from the next check on (ScaleChanged makes the targets again); this one goes on without a twin
+        const uint32_t lower = samples_ >= 8 ? 4 : samples_ >= 4 ? 2 : 1;
+        LOGR("vulkan: anti-aliasing %ux: a %ux%u target's twin could not be made (card memory or limits): %s", samples_, t.w, t.h,
+             lower >= 2 ? "trying the next count down" : "anti-aliasing goes off");
+        ms_cap_ = lower;
+    }
+    LOG_FIRST(16, "vulkan: %s target %08X %ux%u, drawn at %ux%u%s", depth ? "depth" : "colour", mem::VirtualFromPhysical(s.data),
+              gw, gh, t.w, t.h, t.ms.image ? ", with a twin for anti-aliasing" : "");
     return &(targets_[key] = t);
 }
 
@@ -1289,18 +1337,26 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
     EndRendering();
     VkCommandBuffer cb = Cmd();
     if (!cb) return false;
-    if (rt) ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (ds) ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    // anti-aliasing: the draw goes to the twins when every target has one, else to the plain images (a pair with only one twin is a twin that
+    // could not be made); each is made as new as the image drawn into first
+    const bool ms = UseMs(rt, ds);
+    for (Target* t : {rt, ds}) {
+        if (!t) continue;
+        if (ms) ReadyMs(*t);
+        else ReadyRes(*t);
+    }
+    if (rt) ToLayout(ms ? rt->ms.image : rt->image, false, ms ? rt->ms.layout : rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (ds) ToLayout(ms ? ds->ms.image : ds->image, true, ms ? ds->ms.layout : ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
     VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
     if (rt) {
-        ca.imageView = rt->view;
+        ca.imageView = ms ? rt->ms.view : rt->view;
         ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     }
     if (ds) {
-        da.imageView = ds->view;
+        da.imageView = ms ? ds->ms.view : ds->view;
         da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1317,8 +1373,12 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
     Recorded();
     g_perf.render_begins++;
     rendering_ = true;
-    if (rt) rt->drawn = true;
-    if (ds) ds->drawn = true;
+    for (Target* t : {rt, ds}) {
+        if (!t) continue;
+        t->drawn = true;
+        if (ms) t->ms_new = true;
+        else ResWritten(*t);
+    }
     render_rt_ = rt;
     render_ds_ = ds;
     return true;
@@ -1331,6 +1391,264 @@ void VkBackend::EndRendering() {
     g_perf.render_ends++;
     rendering_ = false;
     render_rt_ = render_ds_ = nullptr;
+}
+
+// ---- anti-aliasing
+//
+// [graphics] anti_aliasing (0, 2, 4, 8 samples), as Direct3D 12 does it (d3d12.cpp PickSamples, WantMs, ReadyRes, ReadyMs), in Vulkan terms:
+//  - A target at the frame's size (the console's back buffer size, colour and depth) has a twin, an image of the same size with N samples;
+//    the others (shadow maps, water, glows: render to texture passes of other sizes) keep one sample. The twin is made with the target,
+//    cleared as it is, made again when the render scale or the sample count changes (ScaleChanged).
+//  - Draws, clears and the multiply passes of contact shading and soft shadow edges go to the twins when every target of the draw has one
+//    (UseMs, BeginRendering); the pipelines are made for the count (PipeKey::samples, PassPipeline, MaskedClear).
+//  - The plain image is what everything else reads. It is resolved from the twin when it is read or partly written, not at the end of
+//    each rendering: ReadyRes does it, lazily, flagged by ms_new. Colour is vkCmdResolveImage. Depth and stencil go through a rendering
+//    with nothing drawn that stores the twin and resolves it (resolveMode SAMPLE_ZERO, VK_KHR_depth_stencil_resolve): the first sample of
+//    each pixel, as Direct3D 12's depth resolve takes, and the stencil with it, which D3D12 leaves behind. Callers: BindTexture (a stage
+//    reading a target, and the copy a draw takes of the target it draws into), Copy, Sync, BlitToScreen (the front buffer: the picture
+//    pass, SMAA and the upscale down read the resolved image), SceneDone and SoftShadowFade (the depth they read).
+//  - What was written into the plain image (the CPU's pixels, a copy, the passes in a mixed pair) is carried into the twin before a draw
+//    goes there (ReadyMs, flagged by res_new): colour by a pass that gives every sample of a pixel the plain pixel (msaa::kUpHlsl).
+//    Depth is not carried: nothing writes a plain depth image outside a draw into it, short of a twin that failed to be made.
+//  - Contact shading and soft shadow edges (Vulkan only; Direct3D 12 has neither) read the resolved depth, and their multiply pass is drawn
+//    into the colour twin, so the picture keeps its samples. Soft shadows' stencil mask runs on the resolved stencil, then the twin's
+//    stencil is cleared (the mask pass sets every set stencil to 0), which leaves both as the game's fade quad would.
+//  - The count is the setting lowered to what the card takes for colour, depth and stencil framebuffers and for the formats (QuerySamples,
+//    msaa::Pick); logged once for each choice. Not mapped from Direct3D 12: alpha to coverage for cut-outs (g_alpha_edges: no game sets it
+//    here), the upscaler's exclusion (Vulkan has no upscaler), and the occlusion query's sample ratio (no queries).
+
+// the counts this card takes for the frame's targets, said once in the log
+bool VkBackend::QuerySamples() {
+    ms_supported_ = 0;
+    VkPhysicalDeviceProperties p{};
+    vkGetPhysicalDeviceProperties(gpu_, &p);
+    VkPhysicalDeviceDepthStencilResolveProperties dsr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    p2.pNext = &dsr;
+    if (vkGetPhysicalDeviceProperties2) vkGetPhysicalDeviceProperties2(gpu_, &p2);
+    // the depth and stencil resolve is the end of a rendering with nothing drawn: sample zero for both, with the dynamic rendering the
+    // renderer draws with
+    if (!dynamic_rendering_ || !vkGetPhysicalDeviceProperties2 || !(dsr.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) ||
+        !(dsr.supportedStencilResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)) {
+        LOGR("vulkan: anti-aliasing is not available: the card cannot resolve depth and stencil buffers by their first sample");
+        return false;
+    }
+    auto format_counts = [&](VkFormat f, VkImageUsageFlags usage) {
+        VkImageFormatProperties ip{};
+        if (!vkGetPhysicalDeviceImageFormatProperties ||
+            vkGetPhysicalDeviceImageFormatProperties(gpu_, f, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &ip) != VK_SUCCESS)
+            return 0u;
+        return uint32_t(ip.sampleCounts);
+    };
+    ms_supported_ = msaa::Supported(p.limits.framebufferColorSampleCounts, p.limits.framebufferDepthSampleCounts,
+                                    p.limits.framebufferStencilSampleCounts,
+                                    format_counts(kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
+                                    format_counts(depth_fmt_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
+    LOGR("vulkan: anti-aliasing: the card takes %s%s%s%s", ms_supported_ & 2 ? "2x " : "", ms_supported_ & 4 ? "4x " : "", ms_supported_ & 8 ? "8x" : "",
+         ms_supported_ ? "" : "no count");
+    return ms_supported_ != 0;
+}
+
+// the setting's sample count, lowered to what the card takes (1: off); logged when the choice changes
+uint32_t VkBackend::PickSamples() {
+    const uint32_t want = app::Get().msaa;
+    // the counts the card takes, up to the most a twin was made for
+    const uint32_t allowed = ms_supported_ & (ms_cap_ >= 8 ? 14u : ms_cap_ >= 4 ? 6u : ms_cap_ >= 2 ? 2u : 0u);
+    const uint32_t n = msaa::Pick(want, allowed);
+    const bool capped = n != msaa::Pick(want, ms_supported_);
+    const uint32_t id = want << 8 | n;
+    if (id != ms_logged_) {
+        ms_logged_ = id;
+        if (n >= 2 && n == want) LOGR("vulkan: anti-aliasing %ux", n);
+        else if (n >= 2) LOGR("vulkan: anti-aliasing %ux (%ux is not %s)", n, want, capped ? "possible in this graphics card's memory" : "supported by this graphics card");
+        else if (want >= 2) LOGR("vulkan: anti-aliasing is not %s", capped ? "possible in this graphics card's memory" : "supported by this graphics card");
+    }
+    return n;
+}
+
+// the frame's own targets (the console's back buffer size) and the depth drawn with them
+bool VkBackend::WantMs(const Target& t) const { return samples_ >= 2 && samples_ <= ms_cap_ && t.gw == guest_w_ && t.gh == guest_h_; }
+
+// the twin, cleared like the plain target (black, depth 1, stencil 0) by a rendering that clears it
+bool VkBackend::MakeMs(Target& t) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
+    if (!MsFits(t)) return false;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = t.depth ? depth_fmt_ : kColorFormat;
+    ci.extent = {t.w, t.h, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.samples = VkSampleCountFlagBits(samples_);
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = t.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!MakeImage(t.ms, ci, VK_IMAGE_VIEW_TYPE_2D,
+                   t.depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
+                   true))  // card memory only: a twin in host memory would be slower than no anti-aliasing
+        return false;
+    VkCommandBuffer cb = Cmd();
+    if (!cb) {
+        DestroyImage(t.ms);
+        return false;
+    }
+    EndRendering();
+    ToLayout(t.ms.image, t.depth, t.ms.layout, t.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfoKHR a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+    a.imageView = t.ms.view;
+    a.imageLayout = t.ms.layout;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (t.depth) a.clearValue.depthStencil = {1.0f, 0};
+    VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+    ri.renderArea = {{0, 0}, {t.w, t.h}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = t.depth ? 0 : 1;
+    ri.pColorAttachments = t.depth ? nullptr : &a;
+    ri.pDepthAttachment = t.depth ? &a : nullptr;
+    ri.pStencilAttachment = t.depth ? &a : nullptr;
+    vkCmdBeginRenderingKHR(cb, &ri);
+    vkCmdEndRenderingKHR(cb);
+    g_perf.copies++;
+    MsWritten(t.depth);
+    return true;
+}
+
+// whether the card can make the twin at this size and count: the size within the format's limits for this count
+bool VkBackend::MsFits(const Target& t) const {
+    VkImageFormatProperties ip{};
+    if (!vkGetPhysicalDeviceImageFormatProperties) return false;
+    const VkImageUsageFlags usage = t.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                            : VkImageUsageFlags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (vkGetPhysicalDeviceImageFormatProperties(gpu_, t.depth ? depth_fmt_ : kColorFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0,
+                                                 &ip) != VK_SUCCESS)
+        return false;
+    // the bytes it takes, at most: 4 for colour, 8 for depth with stencil (D32S8 pads), for every sample
+    const uint64_t bytes = uint64_t(t.w) * t.h * samples_ * (t.depth ? 8 : 4);
+    return (ip.sampleCounts & samples_) && t.w <= ip.maxExtent.width && t.h <= ip.maxExtent.height && bytes <= ip.maxResourceSize;
+}
+
+// writes made outside a draw (a clear, the carry-over pass) into an image that stays an attachment: its layout does not change, so ToLayout
+// would record nothing before the next rendering loads it; this orders the writes before that rendering's loads and writes (a memory
+// barrier, which covers every image: nothing here changes a layout)
+void VkBackend::MsWritten(bool depth) {
+    VkCommandBuffer cb = Cmd();
+    if (!cb) return;
+    EndRendering();
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
+    const VkPipelineStageFlags stages = depth ? VkPipelineStageFlags(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+                                              : VkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    if (depth) {
+        b.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    } else {
+        b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    }
+    vkCmdPipelineBarrier(cb, stages, stages, 0, 1, &b, 0, nullptr, 0, nullptr);
+    g_perf.barriers++;
+}
+
+// the plain image as new as the twin: before anything but a draw into the twin reads or partly writes it
+void VkBackend::ReadyRes(Target& t) {
+    if (!t.ms.image || !t.ms_new) return;
+    VkCommandBuffer cb = Cmd();
+    if (!cb) return;
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
+    EndRendering();
+    t.ms_new = false;
+    g_perf.copies++;
+    if (!t.depth) {
+        ToLayout(t.ms.image, false, t.ms.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageResolve r{};
+        r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        r.extent = {t.w, t.h, 1};
+        vkCmdResolveImage(cb, t.ms.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+        // the plain image stays in TRANSFER_DST for what follows (a copy's partial blit, the CPU's upload): its writes ordered first
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+        g_perf.barriers++;
+        return;
+    }
+    // depth and stencil: a rendering that draws nothing, loads and stores the twin and resolves it into the plain image by its first sample
+    ToLayout(t.ms.image, true, t.ms.layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    ToLayout(t.image, true, t.layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfoKHR a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+    a.imageView = t.ms.view;
+    a.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    a.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    a.resolveImageView = t.view;
+    a.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+    ri.renderArea = {{0, 0}, {t.w, t.h}};
+    ri.layerCount = 1;
+    ri.pDepthAttachment = &a;
+    ri.pStencilAttachment = &a;
+    vkCmdBeginRenderingKHR(cb, &ri);
+    vkCmdEndRenderingKHR(cb);
+    MsWritten(true);  // both are written by it (the twin stored, the plain image resolved), and stay attachments
+}
+
+// the twin as new as the plain image: before a draw into the twin
+void VkBackend::ReadyMs(Target& t) {
+    if (!t.ms.image || !t.res_new) return;
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
+    if (t.depth) {
+        t.res_new = false;
+        // only a draw writes a plain depth image outside its twin's pair, and that is a twin that was not made: this frame's depth in it is lost
+        LOG_FIRST(2, "vulkan: anti-aliasing: depth %08X written outside its twin, not carried over", t.data);
+        return;
+    }
+    VkPipeline pipe = PassPipeline(msaa::kUpHlsl, 10, "psmain", kColorFormat, false, false, samples_);
+    VkCommandBuffer cb = Cmd();
+    if (!pipe || !cb) {
+        LOG_FIRST(2, "vulkan: anti-aliasing: the pass that carries a target over to its twin could not be made");
+        return;
+    }
+    EndRendering();
+    ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ToLayout(t.ms.image, false, t.ms.layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    const float none[4] = {};
+    const VkImageView in[3] = {t.view, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    g_perf.copies++;
+    if (!RunPass(cb, pipe, none, sizeof(none), in, {t.ms.view, {t.w, t.h}, 0, 0, int32_t(t.w), int32_t(t.h)}, VK_ATTACHMENT_LOAD_OP_DONT_CARE)) {
+        LOG_FIRST(2, "vulkan: anti-aliasing: the pass that carries a target over to its twin could not be recorded");
+        return;  // res_new stays: the next draw into the twin tries again
+    }
+    t.res_new = false;
+    MsWritten(false);
+}
+
+// the twin's stencil back to 0 over the whole target, its depth as it is (soft shadow edges: the mask pass did it in the plain image)
+void VkBackend::ClearMsStencil(Target& t) {
+    VkCommandBuffer cb = Cmd();
+    if (!cb || !t.ms.image) return;
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
+    EndRendering();
+    ToLayout(t.ms.image, true, t.ms.layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfoKHR depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+    depth.imageView = t.ms.view;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfoKHR stencil = depth;
+    stencil.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    stencil.clearValue.depthStencil = {1.0f, 0};
+    VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+    ri.renderArea = {{0, 0}, {t.w, t.h}};
+    ri.layerCount = 1;
+    ri.pDepthAttachment = &depth;
+    ri.pStencilAttachment = &stencil;
+    vkCmdBeginRenderingKHR(cb, &ri);
+    vkCmdEndRenderingKHR(cb);
+    MsWritten(true);
 }
 
 // some colour channels cleared: a full-screen triangle with that write mask, scissored to each rect
@@ -1355,7 +1673,10 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
         li.pPushConstantRanges = &pr;
         if (vkCreatePipelineLayout(device_, &li, nullptr, &clear_layout_) != VK_SUCCESS) return;
     }
-    if (!clear_pipes_[mask]) {
+    // for the sample count of the targets the clear goes to (BeginRendering below chooses the same way)
+    const uint32_t samples = UseMs(&t, nullptr) ? samples_ : 1;
+    VkPipeline& clear_pipe = clear_pipes_[samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0][mask];
+    if (!clear_pipe) {
         VkShaderModule vs = ShaderModule(0xC1EA5000ull, kMaskedClearHlsl, spirv::Stage::Vertex, "vs");
         VkShaderModule ps = ShaderModule(0xC1EA5001ull, kMaskedClearHlsl, spirv::Stage::Pixel, "ps");
         if (!vs || !ps) return;
@@ -1371,7 +1692,7 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
         rs.cullMode = VK_CULL_MODE_NONE;
         rs.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = VkSampleCountFlagBits(samples);
         VkPipelineColorBlendAttachmentState cb{};
         cb.colorWriteMask = mask;
         VkPipelineColorBlendStateCreateInfo bs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -1397,8 +1718,8 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
         pi.pColorBlendState = &bs;
         pi.pDynamicState = &dy;
         pi.layout = clear_layout_;
-        if (vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &clear_pipes_[mask]) != VK_SUCCESS) {
-            clear_pipes_[mask] = VK_NULL_HANDLE;
+        if (vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &clear_pipe) != VK_SUCCESS) {
+            clear_pipe = VK_NULL_HANDLE;
             return;
         }
     }
@@ -1421,7 +1742,7 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
     VkCommandBuffer cb = Cmd();
     float col[4] = {float((color >> 16) & 0xFF) / 255.0f, float((color >> 8) & 0xFF) / 255.0f, float(color & 0xFF) / 255.0f,
                     float(color >> 24) / 255.0f};
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, clear_pipes_[mask]);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, clear_pipe);
     vkCmdPushConstants(cb, clear_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(col), col);
     VkViewport v{0, 0, float(t.w), float(t.h), 0, 1};
     vkCmdSetViewport(cb, 0, 1, &v);
@@ -1739,7 +2060,7 @@ bool VkBackend::CreateDummy(Image& im, VkImageType type, VkImageViewType view, V
 }
 
 // an image with its own memory and one view; view_aspect: what the view reads
-bool VkBackend::MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewType view, VkImageAspectFlags view_aspect) {
+bool VkBackend::MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewType view, VkImageAspectFlags view_aspect, bool device_local_only) {
     g_perf.img_creates++;
     g_perf.mem_allocs++;
     VkResult r = vkCreateImage(device_, &ci, nullptr, &im.image);
@@ -1749,7 +2070,7 @@ bool VkBackend::MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewTyp
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     if (!FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, ai.memoryTypeIndex) &&
-        !FindMemory(req.memoryTypeBits, 0, ai.memoryTypeIndex)) {
+        (device_local_only || !FindMemory(req.memoryTypeBits, 0, ai.memoryTypeIndex))) {
         DestroyImage(im);
         return false;
     }
@@ -1869,6 +2190,7 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
         !fi.compressed) {
         Target& t = tit->second;
         if (&t == ds) return;  // the depth buffer being drawn with: not read, as D3D12 does
+        ReadyRes(t);  // anti-aliasing: what the stage reads is the plain image, resolved from the twin
         info.kind = kTex2D;
         sb.target = true;
         if (t.depth) {
@@ -1907,6 +2229,14 @@ void VkBackend::BindTexture(const State& s, int i, Target* rt, Target* ds, Stage
             sb.view = t.fb.view;
             sb.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             return;
+        }
+        // a pass shrinking an upscaled target (the glow chain) averages each tap over a console texel (D3D12's kTexWide: BindTargetTexture),
+        // else taps one console texel apart land on single pixels and skip the rest: exact at 2x, ghosting above it
+        const float up = float(t.w) / float(t.gw);
+        if (rt && up > kUpscaledMin && (t.gw > rt->gw || t.gh > rt->gh)) {
+            sb.wide = up;
+            info.flags |= kTexWide;
+            LOG_FIRST(1, "vulkan: wide taps on a target read into a smaller one (%ux%u at %.2fx into %ux%u)", t.gw, t.gh, up, rt->gw, rt->gh);
         }
         ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         sb.view = t.view;
@@ -2327,7 +2657,7 @@ VkPipeline VkBackend::Pipeline(const PipeKey& k) {
     rs.lineWidth = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples = VkSampleCountFlagBits(std::max(k.samples, 1u));
 
     VkStencilOpState so{VkStencil(k.sfail), VkStencil(k.spass), VkStencil(k.szfail), VkCmp(k.sfunc), k.smask, k.swmask, 0};
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -2569,6 +2899,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     k.strip = a.strip;
     k.has_rt = rt != nullptr;
     k.has_ds = ds != nullptr;
+    k.samples = UseMs(rt, ds) ? samples_ : 1;  // anti-aliasing: BeginRendering draws into the twins under the same rule
     k.blend = SimpleState(s, kMBlendEnable) != 0;
     if (k.blend) {
         k.src = SimpleState(s, kMSrcBlend);
@@ -2645,6 +2976,13 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             if (sb[i].target && !(info[i].flags & kTexExact)) {
                 c.texsize[i][2] = -0.5f / float(sb[i].width);
                 c.texsize[i][3] = -0.5f / float(sb[i].height);
+                // a 3 console texel box per tap keeps the console chain's glow width and brightness (D3D12's FillTexelConstants)
+                if (sb[i].wide > 0) {
+                    const float n = std::ceil(kGlowBoxTexels * sb[i].wide * 0.5f);
+                    c.spread[i][0] = kGlowBoxTexels / (n * float(sb[i].width));
+                    c.spread[i][1] = kGlowBoxTexels / (n * float(sb[i].height));
+                    c.spread[i][2] = n;
+                }
             }
         }
         const auto& t = s.tss[size_t(i)];
@@ -2918,6 +3256,7 @@ vkreuse::Settings VkBackend::ReadSettings() const {
     r.widen = g_program_widen.load();
     r.lod_bias = a.lod_bias;
     r.aniso = a.aniso;
+    r.samples = samples_;
     r.flags = uint32_t(a.sharpening != 0) | uint32_t(a.smooth_2d) << 1 | uint32_t(a.console_textures) << 2 |
               uint32_t(g_movie.load()) << 3 | uint32_t(g_sharpen_off.load()) << 4 | uint32_t(g_pack_off.load()) << 5 |
               uint32_t(a.texture_dump) << 6 | uint32_t(a.texture_replace) << 7;
@@ -2982,16 +3321,24 @@ void VkBackend::PickScale() {
         xmul_ = std::max(1.0f, app::FrameAspect() / (4.0f / 3.0f));
 }
 
-// the menu changed the render scale (or the window's height did): every target is made again at the new size
+// the menu changed the render scale (or the window's height did) or the anti-aliasing: every target is made again at the new size, with
+// its twin
 bool VkBackend::ScaleChanged() {
     float s = scale_, x = xmul_;
+    const uint32_t n = samples_;
     PickScale();
-    if (s == scale_ && x == xmul_) return false;
+    // a count that did not fit is tried again once the setting or the size changes
+    if (app::Get().msaa != ms_asked_ || s != scale_ || x != xmul_) {
+        ms_asked_ = app::Get().msaa;
+        ms_cap_ = 8;
+    }
+    samples_ = PickSamples();  // the menu's anti-aliasing: the twins are made again with the targets
+    if (s == scale_ && x == xmul_ && n == samples_) return false;
     Submit(true);
     vkDeviceWaitIdle(device_);
     for (auto& [key, t] : targets_) DestroyTarget(t);
     targets_.clear();
-    LOGR("vulkan: render scale %.3f (%.2f across): targets made again", scale_, scale_ * xmul_);
+    LOGR("vulkan: render scale %.3f (%.2f across), anti-aliasing %ux: targets made again", scale_, scale_ * xmul_, samples_);
     return true;
 }
 
@@ -3068,6 +3415,11 @@ void VkBackend::UploadTarget(Target& t) {
         vkCmdBlitImage(Cmd(), scratch_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
     }
+    // anti-aliasing: what the CPU wrote covers the whole plain image, so it is the newer of the two now
+    if (t.ms.image) {
+        t.ms_new = false;
+        t.res_new = true;
+    }
     LOG_FIRST(4, "vulkan: target %08X takes what the CPU wrote", t.data);
 }
 
@@ -3119,6 +3471,8 @@ void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
         regions.push_back(c);
     }
     if (regions.empty()) return;
+    ReadyRes(*st);  // anti-aliasing: both as the GPU drew them (the copy may cover only part of the destination)
+    ReadyRes(*dt);
     if (CpuWrote(*dt)) UploadTarget(*dt);  // the copy may cover only part of it
     ToLayout(st->image, false, st->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     ToLayout(dt->image, false, dt->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -3126,6 +3480,7 @@ void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
     vkCmdBlitImage(Cmd(), st->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dt->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    uint32_t(regions.size()), regions.data(), VK_FILTER_NEAREST);
     dt->drawn = true;
+    ResWritten(*dt);
 }
 
 // the buffer read-backs go through, grown as needed
@@ -3178,6 +3533,7 @@ void VkBackend::Sync(uint32_t data, uint32_t) {
     Target& t = it->second;
     VkDeviceSize bytes = VkDeviceSize(t.gw) * t.gh * 4;
     if (!EnsureReadback(bytes)) return;
+    ReadyRes(t);  // anti-aliasing: the CPU reads the resolved picture
     ToLayout(t.image, false, t.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy c{};
     c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -3414,9 +3770,11 @@ void VkBackend::UploadGammaRamp() {
 
 // a full-screen pass's pipeline for one output format: null if it can't be made, and the caller goes without it. id: a
 // number for this shader, for the module cache.
-VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply, bool stencil_mask) {
-    // the flags sit in bits 30 and 31 of the format's place: every VkFormat is below 2^30 (the extensions' start at 1,000,000,000)
-    uint64_t key = 0xC1EA510000000000ull | uint64_t(id) << 32 | uint64_t(stencil_mask) << 31 | uint64_t(multiply) << 30 | uint64_t(fmt);
+VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply, bool stencil_mask, uint32_t samples) {
+    // the flags sit in bits 30 and 31 of the format's place: every VkFormat is below 2^30 (the extensions' start at 1,000,000,000); above
+    // it the pass's number (below 16) and the sample count's power of two (0 to 3)
+    const uint64_t sample_bits = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+    uint64_t key = 0xC1EA510000000000ull | sample_bits << 36 | uint64_t(id) << 32 | uint64_t(stencil_mask) << 31 | uint64_t(multiply) << 30 | uint64_t(fmt);
     auto it = pipelines_.find(key);
     if (it != pipelines_.end()) return it->second;
     VkPipeline made = VK_NULL_HANDLE;
@@ -3435,7 +3793,7 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         rs.cullMode = VK_CULL_MODE_NONE;
         rs.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = VkSampleCountFlagBits(std::max(samples, 1u));
         VkPipelineColorBlendAttachmentState cb{};
         cb.colorWriteMask = 0xF;
         if (multiply) {  // colour: dst * src; alpha left as it is, and not written
@@ -3673,9 +4031,12 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     }();
     const float strength = std::min(app::Get().ao_strength, 100u) / 100.0f;
     if (strength <= 0.0f && !debug) return;
+    // anti-aliasing: the occlusion and its blur are made from the plain depth buffer (resolved first) into plain images; the pass that
+    // multiplies it into the picture is drawn into the colour twin, for its samples
+    const bool ms = UseMs(rt, ds);
     VkPipeline occ = PassPipeline(ao::kHlsl, 4, "aomain", VK_FORMAT_R8_UNORM);
     VkPipeline blur = PassPipeline(ao::kHlsl, 5, "blurmain", VK_FORMAT_R8_UNORM);
-    VkPipeline apply = PassPipeline(ao::kHlsl, 6, "applymain", kColorFormat, !debug);
+    VkPipeline apply = PassPipeline(ao::kHlsl, 6, "applymain", kColorFormat, !debug, false, ms ? samples_ : 1);
     if (!occ || !blur || !apply) {
         ao_failed_ = true;
         LOGR("vulkan: ambient occlusion's shaders could not be made; it stays off");
@@ -3691,13 +4052,21 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     ao_frame_ = presents_;
     Recorded();
     EndRendering();
-    LOG_FIRST(1, "vulkan: contact shading (ambient occlusion) on at %ux%u, radius %g units, strength %g%s", w, h, ao::kRadius, strength * 100.0f,
-              debug ? ", showing the term alone" : "");
+    LOG_FIRST(1, "vulkan: contact shading (ambient occlusion) on at %ux%u, radius %g units, strength %g%s%s", w, h, ao::kRadius, strength * 100.0f,
+              debug ? ", showing the term alone" : "", ms ? ", into the anti-aliased picture" : "");
+    ReadyRes(*ds);
+    if (ms) ReadyMs(*rt);
+    else ReadyRes(*rt);
+    // what the apply pass draws into: the colour twin, or the plain image
+    VkImage rt_image = ms ? rt->ms.image : rt->image;
+    VkImageLayout& rt_layout = ms ? rt->ms.layout : rt->layout;
+    const VkImageView rt_view = ms ? rt->ms.view : rt->view;
     // the depth read as a texture, and the colour target ordered after the scene's last writes (a barrier each way: attachment to
-    // attachment with no layout change would be none)
+    // attachment with no layout change would be none; the twin has no sampled use, so its way out is a copy source)
+    const VkImageLayout other = ms ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ToLayout(rt_image, false, rt_layout, other);
+    ToLayout(rt_image, false, rt_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     const float fw = float(w), fh = float(h);
     auto constants = [&](float dx, float dy, float* c) {
         const float v[16] = {p.m11, p.m22, p.m31, p.m32,  p.m33, p.m43, fw, fh,
@@ -3705,9 +4074,9 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
         std::memcpy(c, v, sizeof(v));
     };
     float c[16];
-    auto pass = [&](VkPipeline pipe, Image* out, Target* into, const VkImageView (&in)[3], VkAttachmentLoadOp load) {
+    auto pass = [&](VkPipeline pipe, Image* out, const VkImageView (&in)[3], VkAttachmentLoadOp load) {
         if (out) ToLayout(out->image, false, out->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        const VkImageView view = out ? out->view : into->view;
+        const VkImageView view = out ? out->view : rt_view;
         const bool ok = RunPass(cb, pipe, c, sizeof(c), in, {view, {w, h}, 0, 0, int32_t(w), int32_t(h)}, load, 1);
         if (out) ToLayout(out->image, false, out->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return ok;
@@ -3716,17 +4085,19 @@ void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     const VkImageView over_a[3] = {ds->sample_view, ao_a_.view, VK_NULL_HANDLE};
     const VkImageView over_b[3] = {ds->sample_view, ao_b_.view, VK_NULL_HANDLE};
     constants(0, 0, c);
-    bool ok = pass(occ, &ao_a_, nullptr, depth_only, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    bool ok = pass(occ, &ao_a_, depth_only, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     constants(1, 0, c);
-    ok = ok && pass(blur, &ao_b_, nullptr, over_a, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    ok = ok && pass(blur, &ao_b_, over_a, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     constants(0, 1, c);
-    ok = ok && pass(apply, nullptr, rt, over_b, VK_ATTACHMENT_LOAD_OP_LOAD);
+    ok = ok && pass(apply, nullptr, over_b, VK_ATTACHMENT_LOAD_OP_LOAD);
     // the HUD's draws write the colour target again as an attachment: order them after the pass's writes (a layout change each way
     // records a barrier; attachment to attachment would record none)
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ToLayout(rt_image, false, rt_layout, other);
+    ToLayout(rt_image, false, rt_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (!ok) LOG_FIRST(2, "vulkan: ambient occlusion's passes could not be recorded (the upload ring or a set pool is full)");
     rt->drawn = true;
+    if (ms) rt->ms_new = true;
+    else ResWritten(*rt);
 }
 
 // Soft shadow edges (gpu/shadow.h), "Soft shadow edges" in the menu: [graphics] soft_shadows. The game's hook (src/game/shadows.cpp) says,
@@ -3759,9 +4130,12 @@ bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
                   s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h, s.viewport.min_z, s.viewport.max_z);
         return false;
     }
+    // anti-aliasing: the mask and the blur work on the plain depth and stencil (resolved first, by the first sample of each pixel), and the
+    // multiply goes into the colour twin; the twin's stencil is cleared once the mask has taken the shadow
+    const bool ms = UseMs(rt, ds);
     VkPipeline mask = PassPipeline(shadow::kHlsl, 7, "maskmain", VK_FORMAT_R8_UNORM, false, true);
     VkPipeline blur = PassPipeline(shadow::kHlsl, 8, "blurmain", VK_FORMAT_R8_UNORM);
-    VkPipeline apply = PassPipeline(shadow::kHlsl, 9, "applymain", kColorFormat, true);
+    VkPipeline apply = PassPipeline(shadow::kHlsl, 9, "applymain", kColorFormat, true, false, ms ? samples_ : 1);
     if (!mask || !blur || !apply) {
         soft_failed_ = true;
         LOGR("vulkan: soft shadow edges' shaders could not be made; the shadows stay hard");
@@ -3779,14 +4153,22 @@ bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
     fade_alpha_ = 0;  // the quad is taken: any other draw before the game's end is its own
     Recorded();
     EndRendering();
-    LOG_FIRST(1, "vulkan: soft shadow edges on at %ux%u: the blur reaches %g pixels (%d taps of %g) each side, the shadow's alpha %.3f", w, h, b.reach, b.taps, b.step,
-              alpha);
+    LOG_FIRST(1, "vulkan: soft shadow edges on at %ux%u: the blur reaches %g pixels (%d taps of %g) each side, the shadow's alpha %.3f%s", w, h, b.reach, b.taps, b.step,
+              alpha, ms ? ", into the anti-aliased picture" : "");
+    ReadyRes(*ds);
+    if (ms) ReadyMs(*rt);
+    else ReadyRes(*rt);
+    // what the apply pass draws into: the colour twin, or the plain image
+    VkImage rt_image = ms ? rt->ms.image : rt->image;
+    VkImageLayout& rt_layout = ms ? rt->ms.layout : rt->layout;
+    const VkImageView rt_view = ms ? rt->ms.view : rt->view;
+    const VkImageLayout other = ms ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     // the stencil the volumes left, ordered after their writes, and the colour target after the scene's (a barrier each way: attachment to
     // attachment with no layout change would be none)
     ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ToLayout(rt_image, false, rt_layout, other);
+    ToLayout(rt_image, false, rt_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     auto constants = [&](float dx, float dy, float* c) {
         const float v[12] = {p.m33, p.m43, float(w), float(h), alpha, b.reach, b.step, float(b.taps), dx, dy, shadow::kDepthRelative, shadow::kDepthAbsolute};
         std::memcpy(c, v, sizeof(v));
@@ -3794,7 +4176,7 @@ bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
     float c[12];
     const PassArea whole_a{soft_a_.view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
     const PassArea whole_b{soft_b_.view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
-    const PassArea whole_rt{rt->view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
+    const PassArea whole_rt{rt_view, {w, h}, 0, 0, int32_t(w), int32_t(h)};
     const VkImageView none[3] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
     const VkImageView over_a[3] = {ds->sample_view, soft_a_.view, VK_NULL_HANDLE};
     const VkImageView over_b[3] = {ds->sample_view, soft_b_.view, VK_NULL_HANDLE};
@@ -3807,6 +4189,7 @@ bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
         LOG_FIRST(2, "vulkan: soft shadow edges' mask could not be recorded (the upload ring or a set pool is full): the shadow's quad is drawn as the game asked");
         return false;
     }
+    if (ms) ClearMsStencil(*ds);  // the plain stencil is 0 again where the mask took it; the twin's follows
     bool ok = true;
     // 2: along x, with the depth read as a texture
     ToLayout(ds->image, true, ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -3818,12 +4201,20 @@ bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
     constants(0, 1, c);
     ok = ok && RunPass(cb, apply, c, sizeof(c), over_b, whole_rt, VK_ATTACHMENT_LOAD_OP_LOAD, 1);
     // the next draw writes the colour target again as an attachment: order it after the pass's writes (a barrier each way, as above)
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    ToLayout(rt->image, false, rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ToLayout(rt_image, false, rt_layout, other);
+    ToLayout(rt_image, false, rt_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (!ok) LOG_FIRST(2, "vulkan: soft shadow edges' blur could not be recorded (the upload ring or a set pool is full): this fade's shadow is lost");
     rt->drawn = true;
     ds->drawn = true;
+    if (ms) rt->ms_new = true;
+    else ResWritten(*rt);
     return true;
+}
+
+// how many drawn pixels cover a shown one across the larger axis: over 1, the frame is averaged down by the pass (DrawPicture);
+// up to 1 it is shown as it is. The tolerance is D3D12's: a ratio a hair over 1 is not a shrink.
+static float ShrinkRatio(uint32_t drawn_w, uint32_t drawn_h, int32_t shown_w, int32_t shown_h) {
+    return std::max(float(drawn_w) / float(std::max(shown_w, 1)), float(drawn_h) / float(std::max(shown_h, 1)));
 }
 
 // the kBlitHlsl constants: uvrect, opts (gamma, alpha, taps, multiply), sharp (strength, texel), hdr, look, look2, shade, light
@@ -3854,7 +4245,7 @@ bool VkBackend::DrawPicture(VkCommandBuffer cb, Target& front, uint32_t index, c
     uint32_t src_w = front.w, src_h = front.h;
     // drawn larger than shown (render_percent over 100): averaged down first, every pixel shown the mean of the drawn pixels
     // it covers, so fine detail doesn't pulse as the picture moves; sharpening and SMAA then work on the shown pixels
-    float k = std::max(float(front.w) / float(area.w), float(front.h) / float(area.h));
+    float k = ShrinkRatio(front.w, front.h, area.w, area.h);
     if (k > 1.01f) {
         VkPipeline down = PassPipeline(kBlitHlsl, 0, "psmain", kColorFormat);
         if (down && PassImage(shown_, kColorFormat, uint32_t(area.w), uint32_t(area.h))) {
@@ -3905,13 +4296,18 @@ void VkBackend::BlitToScreen(VkCommandBuffer cb, Target* front, uint32_t index) 
     black.float32[3] = 1.0f;
     vkCmdClearColorImage(cb, images_[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
     if (front) {
+        ReadyRes(*front);  // anti-aliasing: the window shows the resolved picture
         int32_t x0, y0, w, h;
         PictureRect(x0, y0, w, h);
         // sharpening on the frame as shown ([ turns it off to compare), neither it nor SMAA on a movie: its picture is the movie's
         const float sharpen = g_sharpen_off || g_movie ? 0.0f : std::min(app::Get().sharpening, 100u) / 100.0f;
         const bool smaa = app::Get().smaa && !g_movie;
         const bool look = g_colour_look && app::Get().look_strength;
-        if ((gamma_ || sharpen > 0 || smaa || look) &&
+        // drawn larger than shown (render_percent over 100): through the pass, which averages every n x n drawn pixels into a shown
+        // one. The plain blit below takes one bilinear tap a shown pixel, which averages 2x2 at exactly twice the size but skips
+        // drawn pixels above it, so edges came out more jagged at 250% and 300% than at 200%. D3D12 always goes through its pass.
+        const bool shrink = ShrinkRatio(front->w, front->h, w, h) > 1.01f;
+        if ((shrink || gamma_ || sharpen > 0 || smaa || look) &&
             DrawPicture(cb, *front, index, {image_views_[index], extent_, x0, y0, w, h}, sharpen, smaa))
             return;
         ToLayout(front->image, false, front->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
