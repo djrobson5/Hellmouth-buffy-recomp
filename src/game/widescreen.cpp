@@ -15,6 +15,7 @@
 #include "game/extras.h"
 #include "game/hud_place.h"
 #include "game/rewind.h"
+#include "game/secrets.h"
 #include "game/widescreen.h"
 #include "gpu/backend.h"
 #include "gpu/texture.h"
@@ -381,6 +382,7 @@ X86_FUNC(sub_00018800) {
     __imp__sub_00018800(ctx, base);
     extras::LevelStarted(ctx);
     snapback::LevelStarted(ctx);
+    secrets::LevelStarted();
 }
 
 bool InLevel() { return g_in_level; }

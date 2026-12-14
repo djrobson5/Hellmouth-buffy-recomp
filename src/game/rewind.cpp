@@ -36,6 +36,7 @@
 
 #include "core/log.h"
 #include "game/extras.h"
+#include "game/secrets.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "kernel/rewind.h"
@@ -772,6 +773,7 @@ bool Death(X86Context& ctx, uint32_t arg) { return ::Death(ctx, arg); }
 // TGameManagerImplementation::Frame, from ExecuteGame's loop only: Swap and the other callers come from loading and menus
 X86_EXTERN_FUNC(__imp__sub_000183A0);
 X86_FUNC(sub_000183A0) {
+    if (kernel::R32(ctx.esp) == kFrameReturn) secrets::Frame(ctx);  // the secret assist reads the level once it is up
     if (snapback::Enabled() && kernel::R32(ctx.esp) == kFrameReturn) {
         // the native stack in use here, the same at every call of this: a restore only goes back to the same call chain
         kernel::Thread* self = kernel::Current();
