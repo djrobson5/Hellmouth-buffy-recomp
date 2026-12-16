@@ -198,6 +198,23 @@ Thread* Current();
 ThreadRef CurrentRef();
 void StartHostThread(const char* name, std::function<void(X86Context&)> fn);
 void RunDpcs(X86Context& ctx);
+// DPC level (DISPATCH_LEVEL). The console has one processor: while a thread is at DPC level no DPC routine runs and no other thread
+// does, and a DPC routine runs to its end before any thread goes on. Library code relies on it as its only lock (XACT's engine keeps
+// its lists so, between its timer DPC and the title's calls). Here the threads are the host's and run side by side, so the level is a
+// lock: a thread takes it when it raises to DPC level and gives it back when it lowers under it, and the DPC thread holds it around
+// each routine, with its IRQL at 2 meanwhile. XBE_DPC_LOCK=0 leaves the level a number, as it was.
+void EnterDpcLevel();  // the calling thread takes the level, once however often it is asked
+void LeaveDpcLevel();  // and gives it back, if it has it
+// a host thread about to run guest code the console runs at DPC level: the level taken, and the thread's IRQL at 2, for the scope
+struct DpcLevel {
+    DpcLevel();
+    ~DpcLevel();
+    DpcLevel(const DpcLevel&) = delete;
+    DpcLevel& operator=(const DpcLevel&) = delete;
+
+private:
+    uint8_t old_ = 0;
+};
 void InitKernelData();
 void LogGuestStack(X86Context& ctx, int words);
 X86Context& CurrentContext();

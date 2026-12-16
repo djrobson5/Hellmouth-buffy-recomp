@@ -332,6 +332,54 @@ bool g_dpc_thread = false;
 
 }  // namespace
 
+namespace {
+std::mutex g_dpc_level;
+// a thread that ends with the level (a title's thread at DPC level, one the rewind stops) gives it back
+struct DpcLevelOwner {
+    bool owned = false;
+    ~DpcLevelOwner() {
+        if (owned) g_dpc_level.unlock();
+    }
+};
+thread_local DpcLevelOwner t_dpc_level;
+bool DpcLockOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("XBE_DPC_LOCK");
+        return !e || e[0] != '0';
+    }();
+    return on;
+}
+}  // namespace
+
+void EnterDpcLevel() {
+    if (!DpcLockOn() || t_dpc_level.owned) return;
+    g_dpc_level.lock();
+    t_dpc_level.owned = true;
+    // a lock like a title's own to the rewind: a thread parked with it is not one to capture or put back as if it had none
+    if (Thread* t = Current()) t->locks_held++;
+}
+
+void LeaveDpcLevel() {
+    if (!t_dpc_level.owned) return;
+    t_dpc_level.owned = false;
+    if (Thread* t = Current()) t->locks_held--;
+    g_dpc_level.unlock();
+}
+
+DpcLevel::DpcLevel() {
+    if (!DpcLockOn()) return;
+    EnterDpcLevel();
+    uint8_t& irql = G<uint8_t>(Current()->kpcr + 0x24);
+    old_ = irql;
+    irql = 2;
+}
+
+DpcLevel::~DpcLevel() {
+    if (!DpcLockOn()) return;
+    G<uint8_t>(Current()->kpcr + 0x24) = old_;
+    LeaveDpcLevel();
+}
+
 void RunDpcs(X86Context& ctx) {
     for (;;) {
         {
@@ -350,7 +398,9 @@ void RunDpcs(X86Context& ctx) {
         uint32_t dpc = d[0];
         G<uint8_t>(dpc + 2) = 0;  // Inserted
         uint32_t routine = R32(dpc + 0x0C), context = R32(dpc + 0x10);  // KDPC.DeferredRoutine and DeferredContext
-        if (routine) CallGuest(ctx, routine, {dpc, context, d[1], d[2]});
+        if (!routine) continue;
+        DpcLevel level;  // after the gate: a thread at DPC level does not park, so the wait here is short and the gate's holder gets its turn
+        CallGuest(ctx, routine, {dpc, context, d[1], d[2]});
     }
 }
 
