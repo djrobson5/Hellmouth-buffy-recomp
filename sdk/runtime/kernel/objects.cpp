@@ -359,6 +359,8 @@ void EnterDpcLevel() {
     if (Thread* t = Current()) t->locks_held++;
 }
 
+bool OwnsDpcLevel() { return t_dpc_level.owned; }
+
 void LeaveDpcLevel() {
     if (!t_dpc_level.owned) return;
     t_dpc_level.owned = false;

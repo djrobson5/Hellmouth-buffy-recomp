@@ -20,6 +20,7 @@
 #include "app/app.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
+#include "gpu/perf.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
@@ -415,6 +416,7 @@ void VerticalBlank(X86Context& ctx) {
 gpu::State& State() { return g_state; }
 
 void WaitVBlank(int max_ms) {
+    kernel::OffTurn off;
     std::unique_lock<std::mutex> l(g_blank_mutex);
     uint64_t seen = g_blank_seq;
     g_blank_cv.wait_for(l, std::chrono::milliseconds(max_ms), [&] { return g_blank_seq != seen; });
@@ -668,6 +670,7 @@ HLE_STDCALL(D3D_MakeRequestedSpace, 2) {
 }
 
 HLE_STDCALL(D3DDevice_BlockUntilVerticalBlank, 0) {
+    kernel::OffTurn off;
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
     return 0;
 }
@@ -783,6 +786,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     // the in-game menu or a pause in the background: the game waits here, its last picture shown again with the
     // menu over it, until it may go on
     if (app::Paused() && g_backend) app::Hold([&] { g_backend->Present(SurfaceOf(g_buffers[1])); });
+    gpu::PaceGameFrame();
     if (g_title_surfaces) {
         // surfaces the title supplied (present params +0x34): the title tracks which one is the back buffer itself
         // (The Two Towers flips an index at each Swap and picks its surface by it), so the surfaces rotate, not their

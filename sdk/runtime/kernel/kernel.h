@@ -205,6 +205,7 @@ void RunDpcs(X86Context& ctx);
 // each routine, with its IRQL at 2 meanwhile. XBE_DPC_LOCK=0 leaves the level a number, as it was.
 void EnterDpcLevel();  // the calling thread takes the level, once however often it is asked
 void LeaveDpcLevel();  // and gives it back, if it has it
+bool OwnsDpcLevel();   // the calling thread has it
 // a host thread about to run guest code the console runs at DPC level: the level taken, and the thread's IRQL at 2, for the scope
 struct DpcLevel {
     DpcLevel();
@@ -269,14 +270,53 @@ bool StopHostWriters(int timeout_ms);
 void StartHostWriters();
 std::vector<ThreadRef> QuiesceGuestThreads(int timeout_ms);
 void ResumeGuestThreads();
+// Turns (GameInfo::take_turns, or XBE_TURNS=1). The console has one processor: only one of the title's threads runs at a time, and
+// a title can come to rely on it, with data its threads share that no lock guards. Here the threads are the host's and run side by
+// side. With turns on, a thread the title made (StartThread) runs guest code only while it has the turn. It has it from its start to
+// its end, but for the time it is in an OffTurn scope: a kernel wait, delay or yield, a file read, a frame being shown
+// (D3DDevice_Swap), a park, or any other place the host makes it wait. The turn goes to the threads that ask for it in the order
+// they asked. Guest code called from inside such a scope (an APC out of an alertable wait) takes the turn for its length (OnTurn, in
+// CallGuest). A thread that has the DPC level keeps the turn through such a scope, as no other thread runs then on the console
+// (and one that took the turn would wait for the level, held by a thread waiting for the turn). The turn is only given up, never
+// taken away: a thread that spins on another's work without a kernel call would wait
+// for ever, and "turns:" in the log names the holder when a thread has waited long. The host's own threads that run guest code (DPC
+// routines, DirectSound's callbacks, the vertical blank's) are not part of it.
+// Host code that makes a title's thread wait outside these places must put the wait in an OffTurn scope, and must not hold a
+// host lock across the scope's end that a thread with the turn may want.
+extern bool g_turns;  // set once, before the title's first thread starts
+void InitTurns();     // Boot: reads the game's flag and the environment
+void TurnOff();
+void TurnOn();
+struct OffTurn {
+    OffTurn() { if (g_turns) TurnOff(); }
+    ~OffTurn() { if (g_turns) TurnOn(); }
+    OffTurn(const OffTurn&) = delete;
+    OffTurn& operator=(const OffTurn&) = delete;
+};
+struct OnTurn {
+    OnTurn() { if (g_turns) Enter(); }
+    ~OnTurn() { if (depth_) Leave(); }
+    OnTurn(const OnTurn&) = delete;
+    OnTurn& operator=(const OnTurn&) = delete;
+
+private:
+    void Enter();
+    void Leave();
+    int depth_ = 0;
+};
+
 // set by a game: told on the calling thread around each kernel call that waits or gives up the processor (waits,
 // delays, yields, file reads) and each frame shown (D3DDevice_Swap): false before, true after. Null: nothing told.
+// The thread is off its turn for the scope (OffTurn).
 extern void (*g_blocking)(bool done);
 struct Blocking {
     Blocking() { if (g_blocking) g_blocking(false); }
     ~Blocking() { if (g_blocking) g_blocking(true); }
     Blocking(const Blocking&) = delete;
     Blocking& operator=(const Blocking&) = delete;
+
+private:
+    OffTurn off_;  // made first, ended last: the game is told with the turn already given up, and before it is taken back
 };
 bool RunApcs(Thread& t);
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3);

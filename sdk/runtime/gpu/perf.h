@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 
 #include "core/diag.h"
@@ -161,6 +163,58 @@ inline void FrameHitch(const T& p, Extra extra) {
     frames++;
 }
 
+// Frame pacing (XBE_PERF's "pacing" line): the times from one frame to the next over a second, at two places. "shown" is
+// from one present's return to the next, on the thread that presents. "game" is from one return of the title's swap
+// call to the next (PaceGameFrame, after the pacer and any hold), which is the step the title's own clock sees. The fps
+// line gives only their mean, and the slow frame line only a frame of two 60 Hz frames or more: frames that come 14 and
+// 19 ms apart are in neither. Not here: when a frame reached the screen, which the display decides after the present.
+struct PaceStat {
+    void Add(double ms) {
+        std::lock_guard lock(m_);
+        if (n_ < kMax) v_[n_++] = ms;
+    }
+    // the second's figures, and a new second
+    std::string Take() {
+        double v[kMax];
+        int n;
+        {
+            std::lock_guard lock(m_);
+            n = n_;
+            std::copy(v_, v_ + n, v);
+            n_ = 0;
+        }
+        if (!n) return "no frames";
+        std::sort(v, v + n);
+        double median = v[n / 2];
+        int off1 = 0, off2 = 0, off4 = 0;
+        for (int i = 0; i < n; i++) {
+            double d = v[i] > median ? v[i] - median : median - v[i];
+            off1 += d >= 1.0;
+            off2 += d >= 2.0;
+            off4 += d >= 4.0;
+        }
+        char line[200];
+        std::snprintf(line, sizeof line, "%d frames, shortest %.2f median %.2f longest %.2f ms, off the median by 1 ms %d, "
+                      "2 ms %d, 4 ms %d", n, v[0], median, v[n - 1], off1, off2, off4);
+        return line;
+    }
+
+private:
+    static constexpr int kMax = 512;
+    std::mutex m_;
+    double v_[kMax];
+    int n_ = 0;
+};
+inline PaceStat g_pace_shown, g_pace_game;
+// the title's swap call is about to return (xdk/d3d8.cpp)
+inline void PaceGameFrame() {
+    if (!diag::Perf()) return;
+    static PerfClock::time_point last{};
+    PerfClock::time_point now = PerfClock::now();
+    if (last != PerfClock::time_point{}) g_pace_game.Add(std::chrono::duration<double, std::milli>(now - last).count());
+    last = now;
+}
+
 template <class T, class Mid, class Tail>
 inline void FramePerf(T& p, Mid mid, Tail tail) {
     static PerfClock::time_point perf_start = PerfClock::now();
@@ -170,6 +224,9 @@ inline void FramePerf(T& p, Mid mid, Tail tail) {
     static T before;
     double frame_ms = PerfMs(last_frame);
     last_frame = PerfClock::now();
+    static bool paced = false;  // not perf_frames: it starts over each second
+    if (paced) g_pace_shown.Add(frame_ms);
+    paced = true;
     if (frame_ms > 33.0 && perf_frames) {
         double host = (p.draw + p.clear + p.copy + p.present + p.sync) - (before.draw + before.clear + before.copy +
                                                                           before.present + before.sync);
@@ -196,6 +253,7 @@ inline void FramePerf(T& p, Mid mid, Tail tail) {
              n * 1000.0 / el, el / n, host / n, p.draw / n, p.assemble / n, p.bind / n, p.sig / n, p.texup / n,
              p.compile / n, p.clear / n, p.copy / n, p.sync / n, p.present / n, p.swap / n, p.wait / n,
              (el - host) / n);
+        LOGR("perf: pacing: shown %s | game %s", g_pace_shown.Take().c_str(), g_pace_game.Take().c_str());
         LOGR("perf: draw parts per frame: before (observer, assemble, 2D placement) %.2f, targets %.2f, shaders and "
              "pipeline %.2f [vertex %.2f, textures %.2f, pixel %.2f, pipeline %.2f], constants %.2f, views and state "
              "%.2f, geometry and draw call %.2f ms",
