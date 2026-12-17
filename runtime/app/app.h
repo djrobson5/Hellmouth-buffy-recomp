@@ -437,6 +437,10 @@ struct GameInfo {
     // menu_picture names is not in the data folder, it is written there from the XBE at the start, before the window is made
     // (menu_picture.h). Needs menu_picture.file. A game with the picture made some other way (Hellmouth's first start) leaves it off.
     bool picture_from_xbe_icon = false;
+    // The game's own threads take turns, one running game code at a time, as on the console's one processor (kernel::g_turns in
+    // kernel/kernel.h). For a game whose threads share data in a way that only holds when no two of them run at once: Sudeki's
+    // loader and main threads. XBE_TURNS=0 or 1 in the environment overrides it.
+    bool take_turns = false;
 };
 extern const GameInfo kGame;
 

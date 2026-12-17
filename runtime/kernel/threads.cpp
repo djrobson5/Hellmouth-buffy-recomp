@@ -6,6 +6,7 @@
 #include <memory>
 #include <shared_mutex>
 
+#include "app/app.h"
 #include "kernel/kernel.h"
 #include "kernel/rewind.h"
 
@@ -183,6 +184,123 @@ Thread* Current() { return t_current.get(); }
 ThreadRef CurrentRef() { return t_current; }
 X86Context& CurrentContext() { return *t_current->ctx; }
 
+// ---- turns (kernel.h) ----
+bool g_turns = false;
+namespace {
+std::mutex g_turn_lock;
+std::condition_variable g_turn_cv;
+uint64_t g_turn_next = 0, g_turn_serving = 0;  // tickets: the next to hand out, and the one whose turn it is
+bool g_turn_held = false;
+uint32_t g_turn_holder = 0;        // thread id, for the log
+// XBE_PERF=1: once a second, how long threads waited for the turn (under g_turn_lock)
+struct TurnPerf {
+    std::chrono::steady_clock::time_point since;
+    uint32_t takes = 0, waited = 0, over4 = 0;  // turns taken, those that had to wait, and those that waited 4 ms or more
+    long long total_us = 0, longest_us = 0;
+    uint32_t longest_thread = 0, longest_holder = 0;
+} g_turn_perf;
+bool TurnPerfOn() {
+    static const bool on = [] { const char* e = std::getenv("XBE_PERF"); return e && e[0] == '1'; }();
+    return on;
+}
+void TurnPerfSecond(std::chrono::steady_clock::time_point now) {
+    TurnPerf& p = g_turn_perf;
+    if (now - p.since < std::chrono::seconds(1)) return;
+    if (p.waited)
+        LOGI("perf: turns: %u taken, %u waited (%u for 4 ms or more), %.1f ms waited in all, longest %.1f ms (thread %X, thread %X had it)",
+             p.takes, p.waited, p.over4, double(p.total_us) / 1e3, double(p.longest_us) / 1e3, p.longest_thread, p.longest_holder);
+    p = TurnPerf{};
+    p.since = now;
+}
+thread_local bool t_turn = false;  // one of the title's threads, while it lives
+thread_local int t_turn_off = 0;   // OffTurn scopes it is in
+thread_local bool t_turn_given = false;  // and whether the outermost gave the turn up (not at DPC level)
+
+void TakeTurn() {
+    const uint32_t id = Current() ? Current()->id : 0;
+    std::unique_lock<std::mutex> lock(g_turn_lock);
+    const uint64_t mine = g_turn_next++;
+    const auto ready = [&] { return g_turn_serving == mine && !g_turn_held; };
+    const bool perf = TurnPerfOn();
+    if (perf) g_turn_perf.takes++;
+    if (!ready()) {
+        // a long wait is said once it is over, and every two seconds while it lasts (a thread that never gets the turn)
+        using namespace std::chrono;
+        const auto since = steady_clock::now();
+        const auto ms = [&] { return (long long)duration_cast<milliseconds>(steady_clock::now() - since).count(); };
+        const uint32_t holder = g_turn_holder;
+        while (!g_turn_cv.wait_for(lock, seconds(2), ready))
+            LOGW("turns: thread %X has waited %lld ms for its turn, thread %X has it (%llu ahead)", id, ms(), g_turn_holder,
+                 (unsigned long long)(mine - g_turn_serving));
+        static steady_clock::time_point said;  // under g_turn_lock
+        if (const long long waited = ms(); waited >= 100 && steady_clock::now() - said >= seconds(1)) {
+            said = steady_clock::now();
+            LOGI("turns: thread %X waited %lld ms for its turn (thread %X had it when it asked)", id, waited, holder);
+        }
+        if (perf) {
+            TurnPerf& p = g_turn_perf;
+            const long long us = (long long)duration_cast<microseconds>(steady_clock::now() - since).count();
+            p.waited++;
+            p.over4 += us >= 4000;
+            p.total_us += us;
+            if (us > p.longest_us) p.longest_us = us, p.longest_thread = id, p.longest_holder = holder;
+        }
+    }
+    if (perf) TurnPerfSecond(std::chrono::steady_clock::now());
+    g_turn_held = true;
+    g_turn_holder = id;
+    g_turn_serving++;
+}
+void GiveTurn() {
+    {
+        std::lock_guard<std::mutex> lock(g_turn_lock);
+        g_turn_held = false;
+    }
+    g_turn_cv.notify_all();
+}
+// the title's thread at its start, and at its end by whichever way it goes
+void StartTurns() {
+    if (!g_turns) return;
+    t_turn = true;
+    t_turn_off = 0;
+    t_turn_given = false;
+    TakeTurn();
+}
+void EndTurns() {
+    if (!t_turn) return;
+    t_turn = false;
+    if (!t_turn_given) GiveTurn();
+}
+}  // namespace
+
+void InitTurns() {
+    const char* e = std::getenv("XBE_TURNS");
+    g_turns = e && (e[0] == '0' || e[0] == '1') ? e[0] == '1' : app::kGame.take_turns;
+    if (g_turns) LOGI("kernel: the title's threads take turns");
+}
+void TurnOff() {
+    if (!t_turn || t_turn_off++ != 0 || OwnsDpcLevel()) return;
+    t_turn_given = true;
+    GiveTurn();
+}
+void TurnOn() {
+    if (!t_turn || --t_turn_off != 0 || !t_turn_given) return;
+    t_turn_given = false;
+    TakeTurn();
+}
+void OnTurn::Enter() {
+    if (!t_turn || !t_turn_given) return;
+    depth_ = t_turn_off;
+    t_turn_off = 0;
+    t_turn_given = false;
+    TakeTurn();
+}
+void OnTurn::Leave() {
+    GiveTurn();
+    t_turn_given = true;
+    t_turn_off = depth_;
+}
+
 std::vector<ThreadRef> Threads() {
     std::lock_guard<std::mutex> lock(g_threads_lock);
     return g_threads;
@@ -233,12 +351,14 @@ void StartThread(ThreadRef t) {
         SuspendPoint();  // a thread that starts while the guest is held waits for it to be let go
         LOGI("thread %X starts at %08X (%08X, %08X)", t->id, si.system_routine ? si.system_routine : si.start_routine,
              si.start_routine, si.start_context);
+        StartTurns();
         uint32_t code;
         if (si.system_routine)
             code = CallGuest(ctx, si.system_routine, {si.start_routine, si.start_context});
         else
             code = CallGuest(ctx, si.start_routine, {si.start_context});
         LOGI("thread %X returned %08X", t->id, code);
+        EndTurns();
         MarkExited(*t, code);
         Unregister(t.get());
         t_current.reset();
@@ -267,6 +387,7 @@ void ExitThread(uint32_t code) {
     Thread* t = Current();
     if (t) {
         LOGI("thread %X exits with %08X", t->id, code);
+        EndTurns();
         MarkExited(*t, code);
         Unregister(t);
     }
@@ -313,6 +434,7 @@ void LeaveBlocked() {
 // the memory being put back may hold something else at)
 [[noreturn]] static void QuietExit(Thread& t) {
     LOGI("thread %X stopped by the rewind", t.id);
+    EndTurns();
     Unregister(&t);
     t.exited = true;
     t_current.reset();
@@ -330,6 +452,7 @@ void SuspendPoint() {
     if (g_hold.load() && g_hold_owner.load() != t) {
         EnterBlocked(Thread::kParked, __builtin_frame_address(1));  // the kernel call's frame, as where it blocks
         {
+            OffTurn off;
             std::unique_lock<std::mutex> lock(g_hold_lock);
             g_hold_cv.wait(lock, [&] { return !g_hold.load() || t->doomed.load(); });
         }
@@ -339,6 +462,7 @@ void SuspendPoint() {
     if (t->suspend.load() <= 0) return;
     EnterBlocked(Thread::kParked, __builtin_frame_address(1));
     {
+        OffTurn off;
         std::unique_lock<std::mutex> lock(t->apc_lock);
         t->resume_cv.wait(lock, [&] { return t->suspend.load() <= 0 || t->doomed.load(); });
     }
@@ -392,12 +516,14 @@ void HoldPoint(uint8_t blocked) {
         t->kstate = Thread::kRunning;  // says it runs before it looks at the hold (the holder sets the hold, then reads the states)
         if (!g_hold.load() || g_hold_owner.load() == t) return;
         t->kstate = blocked;
+        OffTurn off;
         std::unique_lock<std::mutex> lock(g_hold_lock);
         g_hold_cv.wait(lock, [&] { return !g_hold.load() || t->doomed.load(); });
     }
 }
 
 std::vector<ThreadRef> QuiesceGuestThreads(int timeout_ms) {
+    OffTurn off;  // the others reach their blocking calls with the turn
     g_hold_owner = Current();
     g_hold.store(true);  // before the states are read (and a thread says it runs before it looks at this): a thread read as blocked stops when it leaves
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -447,6 +573,7 @@ bool RunApcs(Thread& t) {
             if (was == Thread::kRunning) EnterBlocked(Thread::kParked, __builtin_frame_address(0));  // not in a call that says where it is
             else t.kstate = was;
             {
+                OffTurn off;
                 std::unique_lock<std::mutex> lock(g_hold_lock);
                 g_hold_cv.wait(lock, [&] { return !g_hold.load() || t.doomed.load(); });
             }
@@ -526,6 +653,7 @@ bool StopThreads(const std::vector<ThreadRef>& threads, int timeout_ms) {
         t->resume_cv.notify_all();
     }
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    OffTurn off;  // a thread that still runs needs the turn to reach where it stops
     for (;;) {
         bool all = true;
         for (const ThreadRef& t : threads) all = all && t->exited.load();

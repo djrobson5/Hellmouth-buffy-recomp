@@ -342,6 +342,7 @@ uint32_t CallGuest(X86Context& ctx, uint32_t fn, const uint32_t* args, size_t co
         uint32_t eax, ecx, edx, ebx, esi, edi, ebp;
     } saved{ctx.eax, ctx.ecx, ctx.edx, ctx.ebx, ctx.esi, ctx.edi, ctx.ebp};
     uint32_t esp = ctx.esp;
+    OnTurn turn;  // guest code called out of a wait (an APC) runs with the turn, as all of the title's threads' guest code does
     for (const uint32_t* p = args + count; p != args;) {
         ctx.esp -= 4;
         W32(ctx.esp, *--p);

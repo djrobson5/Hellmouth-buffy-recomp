@@ -129,6 +129,7 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
     }
     if (app::kGame.loaded) app::kGame.loaded();
 
+    InitTurns();
     InitKernelData();
     dispatch::Init();
 
