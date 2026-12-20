@@ -349,6 +349,9 @@ extern void (*g_relaunch_hook)();
 // set by a host that can't replace the process with exec (the Android app): called in Relaunch where a POSIX host would exec. It starts the
 // next instance and ends this process; it returns only when it could not
 extern void (*g_relaunch_host)();
+// set by a renderer that keeps a cache on disk (the Vulkan backend's pipeline cache file): called, from the thread that runs it, in Relaunch before
+// the next process starts (which reads the file) and in Shutdown, where the process ends without the renderer's destructor
+extern void (*g_save_gpu_caches)();
 extern std::string g_launch_file;
 // The display a title keeps up through a quick reboot (D3DDevice_PersistDisplay): its front buffer goes to a file
 // beside launch.bin, and the next instance finds it as a surface at AvGetSavedDataAddress.

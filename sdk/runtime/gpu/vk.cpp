@@ -19,8 +19,10 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -183,6 +185,12 @@ uint64_t HandleNumber(H h) {
     if constexpr (std::is_pointer_v<H>) return uint64_t(reinterpret_cast<uintptr_t>(h));
     else return uint64_t(h);
 }
+
+class VkBackend;
+// the pipeline cache file's lock, and the backend whose cache it is (null once that is destroyed): a save from the thread that relaunches
+// or ends the run must not meet the backend's own destruction
+std::mutex g_pipe_lock;
+VkBackend* g_pipe_owner = nullptr;
 
 class VkBackend final : public Backend {
 public:
@@ -563,6 +571,21 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout pipe_layout_ = VK_NULL_HANDLE;
     VkPipelineCache pipe_cache_ = VK_NULL_HANDLE;
+    // the pipeline cache's file (vulkan-pipelines.bin in the shader cache folder), so that the pipelines one run built are hits in the next, the
+    // level's new process included. Loaded when the cache is made, if its header is this card's and driver's; saved (a temporary file, then
+    // renamed) after a burst of new pipelines has been quiet for a moment, before a relaunch or the end of the run (SavePipelineCacheNow).
+    // pipes_new_ counts the pipelines made since the last save (any thread that draws); the save itself is g_pipe_lock's. XBE_VK_NO_PIPELINE_FILE=1: no file.
+    std::atomic<uint32_t> pipes_new_{0};
+    std::atomic<int64_t> pipe_first_ns_{0}, pipe_last_ns_{0};  // steady clock: the first and the latest of those
+    bool pipe_file_ = false;                                    // saving on (g_pipe_lock)
+    std::filesystem::path pipe_path_;
+    size_t pipe_saved_size_ = 0;
+    uint64_t pipe_saved_hash_ = 0;
+    std::vector<uint8_t> PipelineFileData(const VkPhysicalDeviceProperties& p);
+    void NotePipelineMade();
+    void MaybeSavePipelineCache();
+    void SavePipelineCache(const char* why);  // g_pipe_lock held
+    static void SavePipelineCacheNow();       // kernel::g_save_gpu_caches: Relaunch and Shutdown call it, from any thread
     VkPipelineLayout clear_layout_ = VK_NULL_HANDLE;  // MaskedClear's: the colour as a push constant
     VkPipeline clear_pipes_[4][16] = {};              // by sample count (1, 2, 4, 8) and colour write mask
     VkDeviceSize ubo_align_ = 256;
@@ -1061,6 +1084,14 @@ bool VkBackend::CreateFrames() {
 void VkBackend::Destroy() {
     if (device_) {
         vkDeviceWaitIdle(device_);
+        {
+            std::lock_guard lock(g_pipe_lock);
+            if (g_pipe_owner == this) {
+                SavePipelineCache("exit");
+                g_pipe_owner = nullptr;
+            }
+            pipe_file_ = false;
+        }
 #ifdef VK_HAS_UI
         if (ui_) ImGui_ImplVulkan_Shutdown();
         app::g_ui_picture = nullptr;
@@ -1979,6 +2010,7 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
             clear_pipe = VK_NULL_HANDLE;
             return;
         }
+        NotePipelineMade();
     }
     std::vector<VkRect2D> rs;
     auto add = [&](int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
@@ -2306,7 +2338,26 @@ bool VkBackend::CreateDrawResources() {
     r = vkCreatePipelineLayout(device_, &pl, nullptr, &draw_pipe_layout_);
     if (r != VK_SUCCESS) return Fail("vkCreatePipelineLayout (draws)", r);
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    vkCreatePipelineCache(device_, &ci, nullptr, &pipe_cache_);
+    VkPhysicalDeviceProperties cache_props{};
+    vkGetPhysicalDeviceProperties(gpu_, &cache_props);
+    const std::vector<uint8_t> initial = PipelineFileData(cache_props);
+    ci.initialDataSize = initial.size();
+    ci.pInitialData = initial.empty() ? nullptr : initial.data();
+    VkResult cache_r = vkCreatePipelineCache(device_, &ci, nullptr, &pipe_cache_);
+    if (cache_r != VK_SUCCESS && !initial.empty()) {  // the driver took the file's data for damaged after all: empty then
+        LOGR("vulkan: pipeline cache file: not used: the driver refused it (%s)", ResultName(cache_r));
+        pipe_saved_size_ = 0;
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        pipe_cache_ = VK_NULL_HANDLE;
+        cache_r = vkCreatePipelineCache(device_, &ci, nullptr, &pipe_cache_);
+    }
+    if (cache_r != VK_SUCCESS) pipe_cache_ = VK_NULL_HANDLE, pipe_file_ = false;
+    if (pipe_file_ && pipe_cache_) {
+        std::lock_guard lock(g_pipe_lock);
+        g_pipe_owner = this;
+        kernel::g_save_gpu_caches = &VkBackend::SavePipelineCacheNow;
+    }
 
     // what a stage without a texture reads: 1x1 black of each kind, and a depth texel for a shadow stage
     if (!CreateDummy(dummy_[0], VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D, kColorFormat, 1) ||
@@ -3036,6 +3087,8 @@ VkPipeline VkBackend::Pipeline(const PipeKey& k) {
     if (r != VK_SUCCESS) {
         LOG_FIRST(8, "vulkan: a pipeline could not be made (%s)", ResultName(r));
         p = VK_NULL_HANDLE;
+    } else {
+        NotePipelineMade();
     }
     pipelines_[key] = p;
     return p;
@@ -4167,9 +4220,10 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         pi.pColorBlendState = &bs;
         pi.pDynamicState = &dy;
         pi.layout = pipe_layout_;
-        if ((dynamic_rendering_ || pi.renderPass) && vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &made) == VK_SUCCESS)
+        if ((dynamic_rendering_ || pi.renderPass) && vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &made) == VK_SUCCESS) {
             pass_formats_[made] = fmt;  // RunPass makes its render pass from it
-        else
+            NotePipelineMade();
+        } else
             made = VK_NULL_HANDLE;
         no_pass = !dynamic_rendering_ && !pi.renderPass;
     }
@@ -4814,6 +4868,148 @@ void VkBackend::PresentFailed(const char* why) {
 
 // the frame's logging (gpu/perf.h, as d3d12.cpp's) once what was presented is timed: a frame that did not reach the
 // screen (a new swapchain, a minimised window, a target size change) is not one
+// ---- the pipeline cache's file ----
+
+namespace {
+constexpr size_t kPipeFileMax = size_t(64) << 20;  // a cache beyond this is thrown away (and not written again in this run)
+constexpr int64_t kPipeQuietNs = 2'000'000'000;    // a save once no pipeline has been made for this long...
+constexpr int64_t kPipeLongNs = 30'000'000'000;    // ...or this long after the first of a burst that goes on
+int64_t SteadyNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+uint64_t HashBytes(const uint8_t* p, size_t n) {  // FNV-1a over 8 byte words: a few ms for a few MB
+    uint64_t h = 1469598103934665603ull;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        std::memcpy(&w, p + i, 8);
+        h = (h ^ w) * 1099511628211ull;
+    }
+    for (; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h ^ n;
+}
+}  // namespace
+
+// the file's bytes when they are a cache this card and driver made (VkPipelineCacheHeaderVersionOne: the header's size and version, the vendor and
+// device ids, the driver's cache uuid), else none, with the reason in the log once. Also decides whether the file is used at all.
+std::vector<uint8_t> VkBackend::PipelineFileData(const VkPhysicalDeviceProperties& p) {
+    std::vector<uint8_t> data;
+    auto not_used = [&](const char* why) {
+        LOGR("vulkan: pipeline cache file: not used: %s", why);
+        return std::vector<uint8_t>();
+    };
+    if (const char* e = std::getenv("XBE_VK_NO_PIPELINE_FILE"); e && e[0] && e[0] != '0') return not_used("XBE_VK_NO_PIPELINE_FILE");
+    pipe_path_ = app::ShaderCacheDir() / "vulkan-pipelines.bin";
+    pipe_file_ = true;  // from here on this run saves, whatever the file held
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(pipe_path_, ec);
+    if (ec) return not_used("no file yet");
+    if (size > kPipeFileMax) {
+        std::filesystem::remove(pipe_path_, ec);
+        return not_used("the file was beyond 64 MB, started again");
+    }
+    if (size < sizeof(VkPipelineCacheHeaderVersionOne)) return not_used("the file is too short");
+    data.resize(size_t(size));
+    {
+        std::ifstream in(pipe_path_, std::ios::binary);
+        if (!in.read(reinterpret_cast<char*>(data.data()), std::streamsize(data.size()))) return not_used("the file could not be read");
+    }
+    VkPipelineCacheHeaderVersionOne h;
+    std::memcpy(&h, data.data(), sizeof(h));
+    if (h.headerSize < sizeof(h) || h.headerSize > data.size()) return not_used("the header's size is wrong");
+    if (h.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) return not_used("the header's version is not 1");
+    if (h.vendorID != p.vendorID || h.deviceID != p.deviceID) return not_used("made by another card");
+    if (std::memcmp(h.pipelineCacheUUID, p.pipelineCacheUUID, VK_UUID_SIZE) != 0) return not_used("made by another driver or version of it");
+    pipe_saved_size_ = data.size();
+    pipe_saved_hash_ = HashBytes(data.data(), data.size());
+    LOGR("vulkan: pipeline cache file: %zu KB loaded", data.size() / 1024);
+    return data;
+}
+
+void VkBackend::NotePipelineMade() {
+    const int64_t now = SteadyNs();
+    if (pipes_new_.fetch_add(1) == 0) pipe_first_ns_ = now;
+    pipe_last_ns_ = now;
+}
+
+// between frames on the thread that draws: a save once a burst of new pipelines (a level's load) has been quiet for a moment, so a burst is one write
+void VkBackend::MaybeSavePipelineCache() {
+    if (!pipes_new_.load(std::memory_order_relaxed)) return;
+    const int64_t now = SteadyNs();
+    if (now - pipe_last_ns_ < kPipeQuietNs && now - pipe_first_ns_ < kPipeLongNs) return;
+    std::lock_guard lock(g_pipe_lock);
+    SavePipelineCache("quiet");
+}
+
+// g_pipe_lock held. A VkPipelineCache is internally synchronized (it is not made EXTERNALLY_SYNCHRONIZED), so reading it here while the
+// thread that draws makes pipelines in it is allowed; the lock is for the file, the saved state and the backend's end.
+void VkBackend::SavePipelineCache(const char* why) {
+    if (!pipe_file_ || !pipe_cache_ || !device_) return;
+    const uint32_t made = pipes_new_.exchange(0);
+    if (!made) return;
+    const auto t0 = PerfClock::now();
+    std::vector<uint8_t> data;
+    VkResult r = VK_INCOMPLETE;
+    for (int tries = 0; tries < 3 && r == VK_INCOMPLETE; tries++) {  // more may be added between the size and the data
+        size_t n = 0;
+        r = vkGetPipelineCacheData(device_, pipe_cache_, &n, nullptr);
+        if (r != VK_SUCCESS) break;
+        data.resize(n + n / 16 + 4096);
+        n = data.size();
+        r = vkGetPipelineCacheData(device_, pipe_cache_, &n, data.data());
+        data.resize(n);
+    }
+    if (r != VK_SUCCESS || data.size() < sizeof(VkPipelineCacheHeaderVersionOne)) {
+        LOGW("vulkan: pipeline cache file: not saved: the cache's data could not be read (%s)", ResultName(r));
+        pipe_file_ = false;
+        return;
+    }
+    std::error_code ec;
+    if (data.size() > kPipeFileMax) {
+        std::filesystem::remove(pipe_path_, ec);
+        LOGR("vulkan: pipeline cache file: %zu KB is beyond 64 MB: removed, the next start begins empty, no more saves in this run", data.size() / 1024);
+        pipe_file_ = false;
+        return;
+    }
+    const uint64_t hash = HashBytes(data.data(), data.size());
+    if (data.size() == pipe_saved_size_ && hash == pipe_saved_hash_) {
+        LOGR("vulkan: pipeline cache file: %zu KB unchanged by %u pipelines (%s), %.1f ms", data.size() / 1024, made, why, PerfMs(t0));
+        return;
+    }
+    std::filesystem::create_directories(pipe_path_.parent_path(), ec);
+    std::filesystem::path tmp = pipe_path_;
+    tmp += ".tmp";
+    bool ok;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+        out.close();
+        ok = !out.fail();
+    }
+    if (ok) {
+#ifdef _WIN32
+        ok = MoveFileExW(tmp.c_str(), pipe_path_.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+        std::filesystem::rename(tmp, pipe_path_, ec);
+        ok = !ec;
+#endif
+    }
+    if (!ok) {
+        std::filesystem::remove(tmp, ec);
+        LOGW("vulkan: pipeline cache file: %s could not be written; no more saves in this run", pipe_path_.string().c_str());
+        pipe_file_ = false;
+        return;
+    }
+    pipe_saved_size_ = data.size();
+    pipe_saved_hash_ = hash;
+    LOGR("vulkan: pipeline cache file: saved %zu KB after %u new pipelines (%s), %.1f ms", data.size() / 1024, made, why, PerfMs(t0));
+}
+
+// kernel::g_save_gpu_caches: Relaunch (before the next process starts, which loads the file) and Shutdown, which end the process without this
+// backend's destructor, from whichever thread they run on
+void VkBackend::SavePipelineCacheNow() {
+    std::lock_guard lock(g_pipe_lock);
+    if (g_pipe_owner) g_pipe_owner->SavePipelineCache("relaunch or exit");
+}
+
 void VkBackend::Present(const Surface& front) {
     bool presented;
     {
@@ -4821,6 +5017,7 @@ void VkBackend::Present(const Surface& front) {
         presented = PresentFrame(front);
     }
     if (presented) LogFrame();
+    MaybeSavePipelineCache();  // between frames, on the thread that draws
 }
 
 bool VkBackend::PresentFrame(const Surface& front) {

@@ -187,9 +187,11 @@ std::wstring HandoverEvent(unsigned long process) {
 
 void (*g_relaunch_hook)() = nullptr;
 void (*g_relaunch_host)() = nullptr;
+void (*g_save_gpu_caches)() = nullptr;
 
 void Relaunch(const char* exe) {
     if (g_relaunch_hook) g_relaunch_hook();
+    if (g_save_gpu_caches) g_save_gpu_caches();  // likewise: the new process loads the renderer's cache files as it starts
     ach::Flush();  // before the new process reads the file
     logx::Flush();
 #ifdef _WIN32
@@ -337,6 +339,7 @@ void Shutdown(int code) {
 #endif
     TidyHardDisk();
     ach::Flush();
+    if (g_save_gpu_caches) g_save_gpu_caches();
     LOGR("Exit (%d)", code);
     logx::Flush();
 #ifdef _WIN32
