@@ -321,6 +321,9 @@ void UpdateShortcut();
 void Supervise();
 #endif
 void* MetalLayer();  // not Windows: the window's CAMetalLayer, null when the window has none (the renderer draws into it)
+#ifdef __ANDROID__
+void* AndroidWindow();  // Android: the window's ANativeWindow, which the renderer's surface is made from (null before the window is up)
+#endif
 void KeepScreenHeadroom();  // not Windows: after each swapchain is made (host::LayerKeepHeadroom says why)
 extern std::atomic<uint32_t> g_pixel_height;  // not Windows: the window's height in the screen's own pixels, for the render scale
 extern std::atomic<uint32_t> g_pixel_width;   // not Windows: its width, for the Native render resolution

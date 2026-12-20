@@ -346,6 +346,9 @@ const char* ImageExe(std::string xbe_path);
 // set by a game: called first in Relaunch, on the thread that relaunches, while this instance is still running (a game that rewinds
 // frees what it keeps for that)
 extern void (*g_relaunch_hook)();
+// set by a host that can't replace the process with exec (the Android app): called in Relaunch where a POSIX host would exec. It starts the
+// next instance and ends this process; it returns only when it could not
+extern void (*g_relaunch_host)();
 extern std::string g_launch_file;
 // The display a title keeps up through a quick reboot (D3DDevice_PersistDisplay): its front buffer goes to a file
 // beside launch.bin, and the next instance finds it as a surface at AvGetSavedDataAddress.

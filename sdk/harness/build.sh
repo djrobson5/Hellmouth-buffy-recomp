@@ -5,7 +5,8 @@
 #   -x regex of sources to leave out (repeatable)   -e extra source file (repeatable)
 #   -G folder for the generated objects (default <out>/gen), shared between builds of the same generated code
 # env: CXX (clang++), JOBS (the core count), ARCH (-march=x86-64-v2 on x86-64; another target's flags for a cross build),
-#      HOST_OPT (-O1) and HOST_FLAGS for the host sources, LINK_FLAGS for the link (sdk/host/build.sh sets them)
+#      HOST_OPT (-O1) and HOST_FLAGS for the host sources, LINK_FLAGS for the link (sdk/host/build.sh sets them),
+#      RENDER_THREAD (0: draws on the title's thread; the Android app sets 1)
 #      NO_GEN=1: the recompiled code is not part of this program (a host that loads it as a dylib, sdk/host/build.sh
 #      --game-code-dylib): the generated sources are not compiled or linked, only their headers are used
 # Leaves out the window, SDL input, XAudio2 and D3D12 parts of the runtime and the sources of the repo's other images
@@ -30,7 +31,7 @@ case "$($CXX -dumpmachine 2>/dev/null)" in *android*) PTHREAD_LIB= ;; *) PTHREAD
 BASE="-std=c++20 $ARCH -fno-strict-aliasing"
 # toml++ (header only) for the settings file code: TOML_INCLUDE, or the copy a CMake build of the repo fetched
 TOML_INCLUDE=${TOML_INCLUDE:-$(ls -d "$REPO"/out/build/*/_deps/tomlplusplus-src/include "$REPO"/build/*/_deps/tomlplusplus-src/include 2>/dev/null | head -1)}
-HOST="$BASE ${HOST_OPT:--O1} -g $HOST_FLAGS -I$REPO/src -I$RT -I$GEN -I$H -I$H/compat -I$TOML_INCLUDE -DXBE_RAW_VERTICES=0 -DXBE_RENDER_THREAD=0"
+HOST="$BASE ${HOST_OPT:--O1} -g $HOST_FLAGS -I$REPO/src -I$RT -I$GEN -I$H -I$H/compat -I$TOML_INCLUDE -DXBE_RAW_VERTICES=0 -DXBE_RENDER_THREAD=${RENDER_THREAD:-0}"
 
 # generated code, an object rebuilt only when its partition is newer
 export CXX BASE RT GEN GEN_OBJ HOST

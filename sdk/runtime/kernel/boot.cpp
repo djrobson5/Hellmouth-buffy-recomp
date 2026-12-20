@@ -186,6 +186,7 @@ std::wstring HandoverEvent(unsigned long process) {
 }
 
 void (*g_relaunch_hook)() = nullptr;
+void (*g_relaunch_host)() = nullptr;
 
 void Relaunch(const char* exe) {
     if (g_relaunch_hook) g_relaunch_hook();
@@ -312,6 +313,7 @@ void Relaunch(const char* exe) {
     keeper::KeepAcrossExec();  // the new program of this process is still the keeper's
     execv(path.c_str(), *_NSGetArgv());
 #else
+    if (g_relaunch_host) g_relaunch_host();  // an Android app's next instance is another activity (sdk/host/host_android.cpp)
     // the arguments (the game, --instance) go along, as on Windows and macOS: this process's own from /proc
     std::vector<std::string> args;
     {

@@ -2,8 +2,15 @@
 // are taken here on the first thread, which macOS asks of a window, and which is also what brings the controllers' state
 // up to date. The menu is overlay.cpp's, given its window side by ui_events.cpp. No splash. A level restart hands over
 // from one process's window to the next one's, as on Windows (StartHandover).
+#ifdef __ANDROID__
+// the app's entry is SDL_main, which SDLActivity runs from libmain.so: main below is renamed by this header
+#include <SDL3/SDL_main.h>
+#include <jni.h>
+#include <signal.h>
+#else
 #include <mach-o/dyld.h>
 #include <crt_externs.h>
+#endif
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/file.h>
@@ -45,6 +52,10 @@
 #include "kernel/kernel.h"
 #include "kernel/keeper.h"
 
+#ifdef __ANDROID__
+extern "C" char** environ;
+#endif
+
 namespace app {
 
 namespace {
@@ -53,6 +64,27 @@ SDL_Window* g_window = nullptr;
 void* g_metal_layer = nullptr;
 
 std::string Narrow(const std::wstring& s) { return std::filesystem::path(s).string(); }
+
+// the program's arguments, the executable's path and the environment: the C library's on macOS; on Android main's own (SDL_main is given
+// the Intent's arguments, and argv[0] is not a path), where the process's executable is the system's app_process
+#ifdef __ANDROID__
+int g_argc = 0;
+char** g_argv = nullptr;
+int ArgCount() { return g_argc; }
+char** ArgValues() { return g_argv; }
+char** Environment() { return environ; }
+bool SelfPath(char* out, uint32_t* size) {
+    const ssize_t n = readlink("/proc/self/exe", out, *size - 1);
+    if (n <= 0) return false;
+    out[n] = 0;
+    return true;
+}
+#else
+int ArgCount() { return *_NSGetArgc(); }
+char** ArgValues() { return *_NSGetArgv(); }
+char** Environment() { return *_NSGetEnviron(); }
+bool SelfPath(char* out, uint32_t* size) { return _NSGetExecutablePath(out, size) == 0; }
+#endif
 
 // A level restart replaces this process while its window is in a full-screen Space. macOS is still closing that Space when
 // the new process asks for full screen, and drops the request: SDL says it went through and no event ever comes. So it's
@@ -133,10 +165,16 @@ void ApplyNow(int full = -1) {
 
 std::filesystem::path ExeDir() {
     static const std::filesystem::path dir = [] {
+#ifdef __ANDROID__
+        // an app has no folder of its executable to read or write: the app's own files folder stands in for it
+        const char* files = SDL_GetAndroidExternalStoragePath();
+        return std::filesystem::path(files ? files : "/data/local/tmp");
+#else
         char p[4096];
         uint32_t size = sizeof p;
         return _NSGetExecutablePath(p, &size) == 0 ? std::filesystem::weakly_canonical(p).parent_path()
                                                    : std::filesystem::current_path();
+#endif
     }();
     return dir;
 }
@@ -175,6 +213,7 @@ bool g_print_titles = false;    // --titles, the same: the app's display name an
 // tell it from a force quit, which can write nothing. Only async-signal-safe calls in here.
 int g_crash_log = -1;
 
+#ifndef __ANDROID__
 void OnCrash(int sig) {
     char line[32] = "Exit (signal ";
     size_t n = std::strlen(line);
@@ -186,11 +225,39 @@ void OnCrash(int sig) {
     std::signal(sig, SIG_DFL);
     std::raise(sig);
 }
+#endif
+
+#ifdef __ANDROID__
+// Android's own handler (debuggerd's, which writes the tombstone and the backtrace to logcat) must still see the crash: it is put back
+// and the signal taken again (a fault runs the same instruction once more; abort() raises it again)
+struct sigaction g_previous[NSIG];
+
+void OnCrashAndroid(int sig, siginfo_t*, void*) {
+    char line[32] = "Exit (signal ";
+    size_t n = std::strlen(line);
+    if (sig >= 10) line[n++] = char('0' + sig / 10);
+    line[n++] = char('0' + sig % 10);
+    line[n++] = ')';
+    line[n++] = '\n';
+    (void)!write(g_crash_log, line, n);
+    sigaction(sig, &g_previous[sig], nullptr);
+}
+#endif
 
 void CloseLogOnCrash() {
     g_crash_log = open(logx::Path().c_str(), O_WRONLY | O_APPEND | O_CLOEXEC);
     if (g_crash_log < 0) return;
+#ifdef __ANDROID__
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
+        struct sigaction action {};
+        action.sa_sigaction = OnCrashAndroid;
+        action.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&action.sa_mask);
+        sigaction(sig, &action, &g_previous[sig]);
+    }
+#else
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) std::signal(sig, OnCrash);
+#endif
 }
 
 // The Dock's icon is SDL's window icon on this platform. It is the picture the in-game menu shows (GameInfo::menu_picture: its file in the data
@@ -268,12 +335,17 @@ void SetAppIcon(SDL_Window* window) {
 
 }  // namespace
 
+#ifdef __ANDROID__
+// the disc image an app's data folder holds (adb push <iso> /sdcard/Android/data/<package>/files/buffy.iso)
+constexpr const char* kAndroidDisc = "buffy.iso";
+#endif
+
 // the same options as on Windows (app.h), "--game <path>" or "--game=<path>"; an argument without dashes is the game
 const CommandLine& Args() {
     static const bool parsed = [] {
         CommandLine& c = g_args;
-        int n = *_NSGetArgc();
-        char** v = *_NSGetArgv();
+        int n = ArgCount();
+        char** v = ArgValues();
         for (int i = 1; i < n; i++) {
             std::string a = v[i];
             bool has_value = false;
@@ -317,6 +389,15 @@ const CommandLine& Args() {
         // path not named by an option of its own is under it (DataDir)
         if (c.data.empty())
             if (const char* env = std::getenv("RECOMPLAUNCHER_DATA"); env && *env) c.data = env;
+#ifdef __ANDROID__
+        // An app's data folder is its own external files folder (no permission is needed for it; adb push puts the disc image there), and the
+        // disc image in it is the game: through --game as ever, so that FindGame looks at it as it would anywhere
+        if (c.data.empty())
+            if (const char* files = SDL_GetAndroidExternalStoragePath(); files && *files) c.data = files;
+        if (c.game.empty() && !c.data.empty()) c.game = c.data / kAndroidDisc;
+        // a level load is another activity's start, which the arguments (--relaunched among them) go to by the Intent (host_android.cpp)
+        c.no_dialogs = true;
+#endif
         // a setup run for a launcher asks nobody anything
         if (c.prepare) c.no_dialogs = true;
         // a level restart is the environment's on this platform (kernel::Relaunch), the option is Windows's
@@ -480,6 +561,11 @@ void Fail(int code, const std::wstring& message) {
 }
 
 void* Window() { return g_window; }
+#ifdef __ANDROID__
+void* AndroidWindow() {
+    return g_window ? SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr) : nullptr;
+}
+#endif
 void* MetalLayer() { return g_metal_layer; }
 void KeepScreenHeadroom() {
     const char* env = std::getenv("XBE_SCREEN_HEADROOM");  // 0 leaves the layer alone, to compare
@@ -595,7 +681,7 @@ int HandoverOpen(const std::string& exe) {
         const std::filesystem::path path = std::filesystem::absolute(data, ec);
         if (!ec) setenv("RECOMPLAUNCHER_DATA", path.c_str(), 1);
     }
-    return host::OpenInstance(exe, AbsoluteArguments(*_NSGetArgc(), *_NSGetArgv()));
+    return host::OpenInstance(exe, AbsoluteArguments(ArgCount(), ArgValues()));
 }
 
 void HandoverFinished(int pid) {
@@ -992,6 +1078,9 @@ bool g_unmanaged = false;  // Keep found HELLMOUTH_SUPERVISED and no keeper behi
 // is done for it. A relaunched instance without a keeper, as one started by Launch Services is, has none either.
 // Before anything else is set up: no SDL (so no window or Dock icon), no log of the game's, no settings. nullopt: this process is the game.
 std::optional<int> Keep() {
+#ifdef __ANDROID__
+    return std::nullopt;  // no launcher's keeper on a phone: the game is the app's process
+#else
     using namespace app;
     const bool marked = std::getenv(keeper::kEnv) != nullptr;
     if (keeper::Attach()) return std::nullopt;
@@ -1002,25 +1091,80 @@ std::optional<int> Keep() {
     }
     if (std::getenv("XBE_RELAUNCHED")) return std::nullopt;
     const char* launcher = std::getenv("RECOMPLAUNCHER");
-    int argc = *_NSGetArgc();
-    char** argv = *_NSGetArgv();
+    int argc = ArgCount();
+    char** argv = ArgValues();
     if (!ShouldSuperviseArgv(WidenArgv(argc, argv), launcher && std::strcmp(launcher, "1") == 0, marked)) return std::nullopt;
     char self[4096];
     uint32_t size = sizeof self;
-    if (_NSGetExecutablePath(self, &size) != 0) return std::nullopt;
+    if (!SelfPath(self, &size)) return std::nullopt;
     // its own few lines, where the game keeps its logs (the game owns <log>.log; this is supervisor.log, as on Windows)
     std::error_code ec;
     const std::filesystem::path folder = LogFolder();
     std::filesystem::create_directories(folder, ec);
     const std::string name = Instance() > 1 ? "supervisor-" + std::to_string(Instance()) + ".log" : "supervisor.log";
     const std::string log = (folder / name).string();
-    return keeper::Run(self, argv, *_NSGetEnviron(), log.c_str());
+    return keeper::Run(self, argv, Environment(), log.c_str());
+#endif
 }
+
+#ifdef __ANDROID__
+// A level load on Android (kernel::Relaunch): a process can't exec itself here, so the activity of this process starts the other of the two
+// (GameA in process :a, GameB in :b; GameBase.java) with this one's arguments and --relaunched as its Intent's extras, and this process
+// ends. The next one is a fresh process: nothing of this one's environment goes with it, which is why the flag is an argument.
+void RelaunchAndroid() {
+    using namespace app;
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!env || !activity) {
+        LOGE("relaunch: no Java activity to start the next instance from");
+        return;
+    }
+    std::vector<std::string> args;
+    bool flagged = false;
+    for (int i = 1; i < ArgCount(); i++) {
+        args.push_back(ArgValues()[i]);
+        flagged = flagged || args.back() == "--relaunched";
+    }
+    if (!flagged) args.push_back("--relaunched");
+    auto failed = [&](const char* what) {
+        if (!env->ExceptionCheck()) return false;
+        LOGE("relaunch: %s threw a Java exception", what);
+        env->ExceptionDescribe();  // to logcat
+        env->ExceptionClear();
+        return true;
+    };
+    jclass string_class = env->FindClass("java/lang/String");
+    jobjectArray array = env->NewObjectArray(jsize(args.size()), string_class, nullptr);
+    for (size_t i = 0; i < args.size(); i++) env->SetObjectArrayElement(array, jsize(i), env->NewStringUTF(args[i].c_str()));
+    // the class is the activity's own (a native thread's FindClass doesn't see the app's classes)
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID relaunch = env->GetMethodID(cls, "relaunch", "([Ljava/lang/String;)V");
+    if (failed("GetMethodID(relaunch)") || !relaunch) {
+        LOGE("relaunch: the activity has no relaunch method");
+        return;
+    }
+    LOGR("relaunch: the other activity starts with %zu arguments, this process ends", args.size());
+    logx::Flush();
+    env->CallVoidMethod(activity, relaunch, array);
+    if (failed("relaunch")) return;
+    // the old activity is finishing (the task is cleared): it gets a moment to pause and let go of the screen, then the process is gone
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    logx::Flush();
+    std::_Exit(0);
+}
+#endif
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     using namespace app;
+#ifdef __ANDROID__
+    g_argc = argc;
+    g_argv = argv;
+    kernel::g_relaunch_host = RelaunchAndroid;
+#else
+    (void)argc, (void)argv;
+#endif
     if (const std::optional<int> kept = Keep()) return *kept;
     if (Args().version) {
         std::printf("%s\n", kGame.version);
@@ -1101,10 +1245,17 @@ int main() {
     std::string title = std::filesystem::path(kGame.title).string();
     if (Instance()) title += " [" + std::to_string(Instance()) + "]";
     Mode out = Output();
-    g_window = SDL_CreateWindow(title.c_str(), int(out.width), int(out.height),
-                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#ifdef __ANDROID__
+    // the screen's whole: Vulkan alone (no EGL surface, which the renderer's would be refused as in use)
+    const SDL_WindowFlags window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
+    const SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+    g_window = SDL_CreateWindow(title.c_str(), int(out.width), int(out.height), window_flags);
     if (!g_window) Fail(kExitNoD3D12, L"The window couldn't be opened: " + std::filesystem::path(SDL_GetError()).wstring());
+#ifndef __ANDROID__
     SetAppIcon(g_window);
+#endif
     const char* full_screen = std::getenv(kFullScreenEnv);
     if (full_screen) LOGR("window: full screen %s, as before the restart", full_screen[0] == '1' ? "on" : "off");
     // RecompLauncher's Big Picture mode (a controller, the couch) starts the game full screen whatever the setting says
@@ -1140,11 +1291,17 @@ int main() {
     LOGR("window: %dx%d, %dx%d pixels", int(out.width), int(out.height), pixel_w, pixel_h);
     // the Metal layer for Vulkan is made here as macOS wants it made on this thread. The picture from the CPU starts if
     // that renderer is the one chosen or Vulkan can't start, from the title's thread.
+#ifndef __ANDROID__
     if (Get().renderer == 1)
         if (SDL_MetalView view = SDL_Metal_CreateView(g_window)) g_metal_layer = SDL_Metal_GetLayer(view);
+#endif
     const char* fps_overlay = std::getenv("BUFFY_FPS_OVERLAY");
     if (fps_overlay ? fps_overlay[0] == '1' : Get().show_fps) host::FpsOverlayShow(g_metal_layer, true);
+#ifdef __ANDROID__
+    if (Get().renderer == 1) host::UiStart();  // the window's own surface is what the renderer draws on, there is no layer
+#else
     if (g_metal_layer) host::UiStart();
+#endif
     harness::g_show_start = [] {
         SDL_RunOnMainThread([](void*) { host::PreviewStart(g_window); }, nullptr, true);
     };

@@ -145,6 +145,8 @@ struct DrawGap {
 
 #ifdef _WIN32
 constexpr const char* kWindowSurfaceExtension = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+#elif defined(__ANDROID__)
+constexpr const char* kWindowSurfaceExtension = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
 #else
 constexpr const char* kWindowSurfaceExtension = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
 #endif
@@ -676,6 +678,8 @@ bool VkBackend::CreateInstance() {
     LoadInstance(instance_);
 #ifdef _WIN32
     if (!vkCreateWin32SurfaceKHR) return Fail("the instance functions could not be loaded");
+#elif defined(__ANDROID__)
+    if (!vkCreateAndroidSurfaceKHR) return Fail("the instance functions could not be loaded");
 #else
     if (!vkCreateMetalSurfaceEXT) return Fail("the instance functions could not be loaded");
 #endif
@@ -685,7 +689,14 @@ bool VkBackend::CreateInstance() {
 }
 
 bool VkBackend::CreateSurface() {
-#ifndef _WIN32
+#ifdef __ANDROID__
+    VkAndroidSurfaceCreateInfoKHR ai{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    ai.window = static_cast<ANativeWindow*>(app::AndroidWindow());
+    if (!ai.window) return Fail("the game window has no native window");
+    VkResult ar = vkCreateAndroidSurfaceKHR(instance_, &ai, nullptr, &surface_);
+    if (ar != VK_SUCCESS) return Fail("vkCreateAndroidSurfaceKHR", ar);
+    return true;
+#elif !defined(_WIN32)
     VkMetalSurfaceCreateInfoEXT mi{VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
     mi.pLayer = static_cast<const CAMetalLayer*>(app::MetalLayer());
     if (!mi.pLayer) return Fail("the game window has no Metal layer");
@@ -881,6 +892,15 @@ bool VkBackend::CreateSwapchain() {
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps);
     if (r != VK_SUCCESS) return Fail("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
     VkExtent2D ext = caps.currentExtent;
+#ifdef __ANDROID__
+    // what the panel's compositor wants: the picture is drawn upright (preTransform below is identity when the surface allows it), so a panel
+    // turned from the landscape the app is locked to is rotated by the compositor, which says so on every present with VK_SUBOPTIMAL_KHR
+    static bool surface_logged = false;
+    if (!std::exchange(surface_logged, true))
+        LOGR("vulkan: surface currentTransform 0x%x supportedTransforms 0x%x currentExtent %ux%u (min %ux%u, max %ux%u)", unsigned(caps.currentTransform),
+             unsigned(caps.supportedTransforms), caps.currentExtent.width, caps.currentExtent.height, caps.minImageExtent.width,
+             caps.minImageExtent.height, caps.maxImageExtent.width, caps.maxImageExtent.height);
+#endif
     if (ext.width == 0xFFFFFFFFu) {
 #ifdef _WIN32
         RECT rc{};
@@ -965,7 +985,7 @@ bool VkBackend::CreateSwapchain() {
     if (r != VK_SUCCESS) return Fail("vkCreateSwapchainKHR", r);
     swap_ = made;
     extent_ = ext;
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__ANDROID__)
     app::KeepScreenHeadroom();  // again for each swapchain: MoltenVK sets the layer up for its colours
 #endif
 
@@ -3981,7 +4001,7 @@ void VkBackend::RenderUi(VkCommandBuffer cb, uint32_t index) {
     if (app::kGame.ui) app::kGame.ui(fps_);
     app::DrawOverlay(fps_);
     // [display] show_fps: the frames presented a second, top right (on a Mac the window's own counter, fps_overlay.mm)
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
     if (app::Get().show_fps && fps_ > 0) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         float pad = std::max(8.0f, vp->Size.y / 120.0f);
@@ -4918,6 +4938,10 @@ bool VkBackend::PresentFrame(const Surface& front) {
     g_perf.swap += presented;
     frame_ = (frame_ + 1) % kFrames;
     last_draw_.valid = false;  // "the draw before" stays within a frame
+#ifdef __ANDROID__
+    // VK_SUBOPTIMAL_KHR is what a panel the compositor turns for us gives every frame (see CreateSwapchain); a new swapchain would be no better
+    if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS;
+#endif
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
         vkDeviceWaitIdle(device_);
         if (!CreateSwapchain()) LOG_FIRST(4, "vulkan: the swapchain could not be made again: %s", error_.c_str());

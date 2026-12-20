@@ -39,7 +39,10 @@ Settings& Get() {
     static Settings s = [] {
         Settings d;
         for (uint32_t i = 0; i < keys::kCount; i++) d.keys[i] = DefaultKeys(i);
-#ifndef _WIN32
+#ifdef __ANDROID__
+        // a handheld's screen is the window: the whole of it, at its own size (the desktop mode; a window of another size can't be asked for)
+        d.display_mode = DisplayMode::Borderless;
+#elif !defined(_WIN32)
         // a window that fits a laptop's screen, rather than taking the whole screen on first start
         d.display_mode = DisplayMode::Windowed;
         d.width = 960;

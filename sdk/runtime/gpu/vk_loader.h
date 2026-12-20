@@ -8,6 +8,10 @@
 #ifndef VK_USE_PLATFORM_WIN32_KHR
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
+#elif defined(__ANDROID__)
+#ifndef VK_USE_PLATFORM_ANDROID_KHR
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #elif defined(__APPLE__)
 #ifndef VK_USE_PLATFORM_METAL_EXT
 #define VK_USE_PLATFORM_METAL_EXT
@@ -31,6 +35,8 @@ namespace gpu::vk {
     X(vkGetPhysicalDeviceSurfacePresentModesKHR) GPU_VK_INSTANCE_WIN32(X)
 #ifdef _WIN32
 #define GPU_VK_INSTANCE_WIN32(X) X(vkCreateWin32SurfaceKHR)
+#elif defined(__ANDROID__)
+#define GPU_VK_INSTANCE_WIN32(X) X(vkCreateAndroidSurfaceKHR)
 #elif defined(__APPLE__)
 #define GPU_VK_INSTANCE_WIN32(X) X(vkCreateMetalSurfaceEXT)
 #else

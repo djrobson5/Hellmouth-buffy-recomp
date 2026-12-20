@@ -10,6 +10,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef XBE_ANDROID_LOG  // the Android app's host: lines also go to logcat, where a start that failed before the log file is open shows
+#include <android/log.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace logx {
@@ -73,6 +77,10 @@ void Write(Level lv, const char* fmt, ...) {
         if (lv >= Level::Warn) std::fflush(g_file);
     }
     std::fwrite(line, 1, size_t(n), stderr);
+#ifdef XBE_ANDROID_LOG
+    __android_log_write(lv == Level::Error ? ANDROID_LOG_ERROR : lv == Level::Warn ? ANDROID_LOG_WARN : lv == Level::Debug ? ANDROID_LOG_DEBUG : ANDROID_LOG_INFO,
+                        "Hellmouth", line);
+#endif
 }
 
 void Flush() {
