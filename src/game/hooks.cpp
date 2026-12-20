@@ -13,13 +13,31 @@
 // on the DiskManager lock during the first level load), after which every Lock waits until ShellAbort. Both are
 // replaced with atomic versions, which also give the ordering that the plain writes inside the lock need on ARM. The
 // count still means what it did: 1 held, 0 free.
-static std::atomic_ref<uint32_t> LockerCount(X86Context& ctx, uint8_t* base) {
-    return std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(base + ctx.ecx + 8));
+#ifdef __cpp_lib_atomic_ref
+using LockerRef = std::atomic_ref<uint32_t>;
+#else
+// libc++ before LLVM 19 (the Android NDK's) has no std::atomic_ref: the same operations on the builtins
+class LockerRef {
+public:
+    explicit LockerRef(uint32_t& v) : v_(v) {}
+    uint32_t load(std::memory_order o = std::memory_order_seq_cst) const { return __atomic_load_n(&v_, int(o)); }
+    bool compare_exchange_weak(uint32_t& expected, uint32_t desired, std::memory_order success, std::memory_order failure) const {
+        return __atomic_compare_exchange_n(&v_, &expected, desired, true, int(success), int(failure));
+    }
+    bool compare_exchange_strong(uint32_t& expected, uint32_t desired, std::memory_order success, std::memory_order failure) const {
+        return __atomic_compare_exchange_n(&v_, &expected, desired, false, int(success), int(failure));
+    }
+private:
+    uint32_t& v_;
+};
+#endif
+static LockerRef LockerCount(X86Context& ctx, uint8_t* base) {
+    return LockerRef(*reinterpret_cast<uint32_t*>(base + ctx.ecx + 8));
 }
 
 // CLocker::Lock (thiscall)
 X86_FUNC(sub_002AA870) {
-    std::atomic_ref<uint32_t> count = LockerCount(ctx, base);
+    LockerRef count = LockerCount(ctx, base);
     const auto start = std::chrono::steady_clock::now();
     bool warned = false, spinning = false;
     for (uint32_t tries = 0;; tries++) {

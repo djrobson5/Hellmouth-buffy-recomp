@@ -25,6 +25,8 @@ EXE=${EXE:-$(basename "$GEN")}; GEN_OBJ=${GEN_OBJ:-$OUT/gen}; mkdir -p "$GEN_OBJ
 H=$(dirname "$(realpath "$0")"); RT=$REPO/sdk/runtime
 CXX=${CXX:-clang++}; JOBS=${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}
 if [ -z "${ARCH+x}" ] && [ "$(uname -m)" = x86_64 ]; then ARCH=-march=x86-64-v2; fi
+# bionic (Android) has pthreads in libc and no libpthread
+case "$($CXX -dumpmachine 2>/dev/null)" in *android*) PTHREAD_LIB= ;; *) PTHREAD_LIB=-lpthread ;; esac
 BASE="-std=c++20 $ARCH -fno-strict-aliasing"
 # toml++ (header only) for the settings file code: TOML_INCLUDE, or the copy a CMake build of the repo fetched
 TOML_INCLUDE=${TOML_INCLUDE:-$(ls -d "$REPO"/out/build/*/_deps/tomlplusplus-src/include "$REPO"/build/*/_deps/tomlplusplus-src/include 2>/dev/null | head -1)}
@@ -61,5 +63,5 @@ if [ ${#stale[@]} -gt 0 ]; then
     printf '%s\n' "${stale[@]}" | xargs -P "$JOBS" -L1 sh -c 'echo "compile $0"; $CXX $HOST -c "$0" -o "$1"'
 fi
 gen_objs=(); [ -z "${NO_GEN:-}" ] && gen_objs=("$GEN_OBJ"/*.o)
-$CXX -o "$OUT/$EXE" "${objs[@]}" ${gen_objs[@]+"${gen_objs[@]}"} -lpthread $LINK_FLAGS
+$CXX -o "$OUT/$EXE" "${objs[@]}" ${gen_objs[@]+"${gen_objs[@]}"} $PTHREAD_LIB $LINK_FLAGS
 echo "built $OUT/$EXE"

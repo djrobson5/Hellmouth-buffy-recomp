@@ -144,7 +144,11 @@ void ApplyAffinity() {
     CPU_ZERO(&set);
     for (int i = 0; i < 64; i++)
         if (m >> i & 1) CPU_SET(i, &set);
+#ifdef __ANDROID__
+    sched_setaffinity(0, sizeof set, &set);  // bionic has no pthread_setaffinity_np; 0 is the calling thread
+#else
     pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+#endif
 #endif
 }
 

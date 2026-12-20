@@ -312,7 +312,16 @@ void Relaunch(const char* exe) {
     keeper::KeepAcrossExec();  // the new program of this process is still the keeper's
     execv(path.c_str(), *_NSGetArgv());
 #else
-    execl(path.c_str(), path.c_str(), nullptr);
+    // the arguments (the game, --instance) go along, as on Windows and macOS: this process's own from /proc
+    std::vector<std::string> args;
+    {
+        std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
+        for (std::string a; std::getline(cmdline, a, '\0');) args.push_back(a);
+    }
+    std::vector<char*> argv{path.data()};
+    for (size_t i = 1; i < args.size(); i++) argv.push_back(args[i].data());
+    argv.push_back(nullptr);
+    execv(path.c_str(), argv.data());
 #endif
     LOGE("relaunch: cannot start %s: %s", path.c_str(), std::strerror(errno));
     logx::Flush();
