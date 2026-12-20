@@ -9,6 +9,8 @@
 #include <dlfcn.h>
 #endif
 
+#include <cstdlib>
+
 namespace gpu::vk {
 
 #define GPU_VK_DEFINE(name) PFN_##name name = nullptr;
@@ -21,7 +23,10 @@ PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
 namespace {
 void* g_library = nullptr;
 VkInstance g_instance = VK_NULL_HANDLE;
+bool g_custom = false;
 }  // namespace
+
+bool CustomLoader() { return g_custom; }
 
 bool OpenLibrary(const char** reason) {
     if (vkGetInstanceProcAddr) return true;
@@ -34,20 +39,37 @@ bool OpenLibrary(const char** reason) {
     g_library = m;
     vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
         reinterpret_cast<void*>(::GetProcAddress(m, "vkGetInstanceProcAddr")));
-#elif defined(__APPLE__)
+#else
+    // XBE_VK_LOADER=<path to the Vulkan loader's library>: that loader in place of the usual one, for the layers it can run (the validation
+    // layer, with VK_INSTANCE_LAYERS and VK_LAYER_PATH; on a Mac also VK_DRIVER_FILES for MoltenVK's driver file)
+    if (const char* path = std::getenv("XBE_VK_LOADER"); path && *path) {
+        g_library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (!g_library) {
+            if (reason) *reason = "XBE_VK_LOADER's library could not be opened";
+            return false;
+        }
+        g_custom = true;
+    }
+#ifdef __APPLE__
     // MoltenVK itself, without the Vulkan loader: Homebrew's for a plain build, the copy inside a Mac app (sdk/host/bundle.sh)
-    g_library = dlopen("@rpath/libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (!g_library) g_library = dlopen("@rpath/libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!g_library) {
         if (reason) *reason = "libMoltenVK.dylib isn't installed (brew install molten-vk)";
         return false;
     }
-    vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(g_library, "vkGetInstanceProcAddr"));
+#elif defined(__ANDROID__)
+    if (!g_library) g_library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);  // Android's has no ".1"
+    if (!g_library) {
+        if (reason) *reason = "libvulkan.so isn't installed";
+        return false;
+    }
 #else
-    g_library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!g_library) g_library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!g_library) {
         if (reason) *reason = "libvulkan.so.1 isn't installed";
         return false;
     }
+#endif
     vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(g_library, "vkGetInstanceProcAddr"));
 #endif
     if (!vkGetInstanceProcAddr) {

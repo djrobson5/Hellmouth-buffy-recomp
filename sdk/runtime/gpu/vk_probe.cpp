@@ -20,7 +20,7 @@ bool Probe() {
     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&api);
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Athelas";
-    app.apiVersion = VK_API_VERSION_1_2;
+    app.apiVersion = VK_API_VERSION_1_1;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
     VkInstance instance = VK_NULL_HANDLE;
@@ -48,7 +48,7 @@ bool Probe() {
                 if (!std::strcmp(e.extensionName, name)) return true;
             return false;
         };
-        bool ok = p.apiVersion >= VK_API_VERSION_1_2 && has(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        bool ok = p.apiVersion >= VK_API_VERSION_1_1 && has(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         usable = usable || ok;
         LOGR("vulkan:   %s, Vulkan %u.%u%s%s%s", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
              VK_API_VERSION_MINOR(p.apiVersion), has("VK_KHR_dynamic_rendering") ? ", dynamic rendering" : "",

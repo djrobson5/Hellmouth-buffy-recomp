@@ -69,6 +69,8 @@ extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
 
 // opens vulkan-1.dll and loads the global functions; false (and why, in reason) when this PC has no Vulkan
 bool OpenLibrary(const char** reason);
+// true when XBE_VK_LOADER chose the loader (Mac and Linux): the instance then asks to see portability drivers (MoltenVK)
+bool CustomLoader();
 // the instance and device functions; a missing one is null (optional ones are checked before use)
 void LoadInstance(VkInstance instance);
 void LoadDevice(VkDevice device);

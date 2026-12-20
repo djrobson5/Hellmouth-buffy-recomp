@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iterator>
+#include <map>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -297,9 +299,28 @@ private:
     VkCommandBuffer Cmd();
     void Submit(bool wait);
     void ToLayout(VkImage image, bool depth, VkImageLayout& cur, VkImageLayout want);
-    // dynamic rendering into rt / ds (either may be null), kept open across draws until a transfer needs it closed
+    // dynamic rendering (or, without it, a render pass) into rt / ds (either may be null), kept open across draws until a transfer needs it closed
     bool BeginRendering(Target* rt, Target* ds);
     void EndRendering();
+    // The render pass path (no dynamic rendering). Every attachment is in its attachment layout through a pass, initial and final: the
+    // layout the tracker (ToLayout) holds for it while it is drawn into, so the passes change no layout and the tracker needs no knowledge
+    // of them. The depth buffer's depth and stencil are always loaded and stored. A pass is made for a colour format, a depth format (either
+    // may be none), a sample count and the colour's load op; a framebuffer for a pass, its views and a size. Framebuffers are dropped with the
+    // views they hold (ForgetFramebuffers, from DestroyImage, DestroyTarget and DestroySwapchain, which already wait for the GPU as they
+    // destroy the view), both kinds at Destroy.
+    VkRenderPass RenderPassFor(VkFormat color, VkFormat depth, uint32_t samples, VkAttachmentLoadOp color_load);
+    VkFramebuffer FramebufferFor(VkRenderPass pass, VkImageView color, VkImageView depth, VkExtent2D size);
+    void ForgetFramebuffers(VkImageView view);
+    bool BeginPass(VkCommandBuffer cb, VkFormat color_fmt, VkImageView color, VkFormat depth_fmt, VkImageView depth, VkExtent2D size,
+                   VkAttachmentLoadOp color_load);
+    void EndPass(VkCommandBuffer cb) {
+        if (dynamic_rendering_) vkCmdEndRenderingKHR(cb);
+        else vkCmdEndRenderPass(cb);
+    }
+    bool CanBeginPass() const { return dynamic_rendering_ ? vkCmdBeginRenderingKHR != nullptr : vkCmdBeginRenderPass != nullptr; }
+    std::map<std::array<uint64_t, 4>, VkRenderPass> render_passes_;
+    std::map<std::array<uint64_t, 5>, VkFramebuffer> framebuffers_;
+    std::unordered_map<VkPipeline, VkFormat> pass_formats_;  // the output format of each pass pipeline (PassPipeline), for RunPass's render pass
     void BlitToScreen(VkCommandBuffer cb, Target* front, uint32_t index);
     // the gamma ramp as a 256 x 1 lookup, as D3D12's: only a ramp that changes something leaves the plain blit
     uint8_t Brighten(uint8_t v) const;
@@ -400,7 +421,7 @@ private:
         int32_t zbias;
         float zslope;
         uint32_t samples;   // anti-aliasing: the targets' sample count, 1 without
-        uint32_t reserved;  // nothing yet; the key is hashed as bytes, so it has no padding (the assert below)
+        uint32_t render_pass;  // 1 on the render pass path (made against a render pass), 0 with dynamic rendering; the key is hashed as bytes, so it has no padding (the assert below)
     };
     static_assert(sizeof(PipeKey) == 2 * sizeof(VkShaderModule) + 4 * (2 + 16 + 16 + 4 + 5 + 10 + 3 + 2 + 2), "PipeKey has padding, which is hashed");
     VkShaderModule ShaderModule(uint64_t key, const std::string& hlsl, spirv::Stage stage, const char* entry = "main");
@@ -462,8 +483,9 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
     uint32_t family_ = 0;
-    bool dynamic_rendering_ = false;  // VK 1.3 or VK_KHR_dynamic_rendering; else render passes (for later phases)
-    bool timeline_ = false;           // VK 1.2 timeline semaphores
+    bool dynamic_rendering_ = false;  // VK_KHR_dynamic_rendering (core in 1.3); else render passes and framebuffers (XBE_VK_RENDER_PASSES=1 forces them)
+    bool timeline_ = false;           // VK 1.2 timeline semaphores (a 1.1 device goes without: nothing waits on one yet)
+    uint32_t api_ = VK_API_VERSION_1_2;  // the version the instance was asked for: 1.2, or 1.1 on a 1.1 loader
 
     VkSwapchainKHR swap_ = VK_NULL_HANDLE;
     VkFormat swap_fmt_ = VK_FORMAT_UNDEFINED;
@@ -624,9 +646,10 @@ bool VkBackend::Init(uint32_t width, uint32_t height) {
 bool VkBackend::CreateInstance() {
     uint32_t version = VK_API_VERSION_1_0;
     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&version);
-    if (version < VK_API_VERSION_1_2)
+    if (version < VK_API_VERSION_1_1)
         return Fail("the Vulkan loader is " + std::to_string(VK_API_VERSION_MAJOR(version)) + "." +
-                    std::to_string(VK_API_VERSION_MINOR(version)) + ", 1.2 is needed");
+                    std::to_string(VK_API_VERSION_MINOR(version)) + ", 1.1 is needed");
+    api_ = version >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
     uint32_t n = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> ext(n);
@@ -634,15 +657,20 @@ bool VkBackend::CreateInstance() {
     ext.resize(n);
     for (const char* need : {VK_KHR_SURFACE_EXTENSION_NAME, kWindowSurfaceExtension})
         if (!HasExtension(ext, need)) return Fail(std::string("the instance has no ") + need);
-    const char* names[] = {VK_KHR_SURFACE_EXTENSION_NAME, kWindowSurfaceExtension};
+    std::vector<const char*> names = {VK_KHR_SURFACE_EXTENSION_NAME, kWindowSurfaceExtension};
     VkApplicationInfo app_info{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app_info.pApplicationName = app::kGame.log;
     app_info.pEngineName = "taxbox";
-    app_info.apiVersion = VK_API_VERSION_1_2;
+    app_info.apiVersion = api_;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app_info;
-    ci.enabledExtensionCount = 2;
-    ci.ppEnabledExtensionNames = names;
+    // a Vulkan loader chosen with XBE_VK_LOADER shows a portability driver (MoltenVK) only to an instance that asks, where the loader offers it
+    if (CustomLoader() && HasExtension(ext, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        names.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    ci.enabledExtensionCount = uint32_t(names.size());
+    ci.ppEnabledExtensionNames = names.data();
     VkResult r = vkCreateInstance(&ci, nullptr, &instance_);
     if (r != VK_SUCCESS) return Fail("vkCreateInstance", r);
     LoadInstance(instance_);
@@ -707,8 +735,8 @@ bool VkBackend::PickDevice() {
             LOGR("vulkan: %s skipped: %s", p.deviceName, why);
             if (skipped.empty()) skipped = std::string(p.deviceName) + ": " + why;
         };
-        if (p.apiVersion < VK_API_VERSION_1_2) {
-            skip("Vulkan 1.2 is needed");
+        if (p.apiVersion < VK_API_VERSION_1_1) {
+            skip("Vulkan 1.1 is needed");
             continue;
         }
         uint32_t en = 0;
@@ -768,18 +796,33 @@ bool VkBackend::CreateDevice() {
     vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &en, ext.data());
     ext.resize(en);
 
-    // what the card has: timeline semaphores (1.2 core) and dynamic rendering (1.3 core or the KHR extension)
+    // what the card has: timeline semaphores (1.2 core) and dynamic rendering (1.3 core or the KHR extension). The version that counts is
+    // the lower of the card's and the instance's; a 1.1 one has no VkPhysicalDeviceVulkan12Features (invalid to chain before 1.2), and its
+    // KHR extensions' dependencies that 1.2 made core are asked for by name
+    const bool v12 = std::min(p.apiVersion, api_) >= VK_API_VERSION_1_2;
     VkPhysicalDeviceDynamicRenderingFeatures dr_have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
     VkPhysicalDeviceVulkan12Features v12_have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     bool dr_ext = HasExtension(ext, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
     bool dr_core = p.apiVersion >= VK_API_VERSION_1_3;
-    v12_have.pNext = (dr_ext || dr_core) ? &dr_have : nullptr;
+    // anti-aliasing resolves the twin's depth and stencil as the end of a rendering (core in 1.2; asked for by name where it is listed too,
+    // with the renderpass2 it needs on a 1.1 device). Dynamic rendering needs it
+    const bool dsr_ext = HasExtension(ext, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME) &&
+                         (v12 || HasExtension(ext, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME));
     VkPhysicalDeviceFeatures2 have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    have.pNext = &v12_have;
+    if (v12) {
+        v12_have.pNext = (dr_ext || dr_core) ? &dr_have : nullptr;
+        have.pNext = &v12_have;
+    } else {
+        have.pNext = dr_ext ? &dr_have : nullptr;
+    }
     if (vkGetPhysicalDeviceFeatures2) vkGetPhysicalDeviceFeatures2(gpu_, &have);
     // a 1.3 device on our 1.2 instance: the extension is the safe way to ask for it
-    dynamic_rendering_ = dr_ext && dr_have.dynamicRendering;
-    timeline_ = v12_have.timelineSemaphore;
+    dynamic_rendering_ = dr_ext && dr_have.dynamicRendering && (v12 || dsr_ext);
+    // XBE_VK_RENDER_PASSES=1: render passes and framebuffers on any card, to test that path where dynamic rendering exists
+    const char* force_passes = std::getenv("XBE_VK_RENDER_PASSES");
+    const bool forced_passes = force_passes && std::strcmp(force_passes, "1") == 0;
+    if (forced_passes) dynamic_rendering_ = false;
+    timeline_ = v12 && v12_have.timelineSemaphore;
 
     VkPhysicalDeviceDynamicRenderingFeatures dr_on{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
     dr_on.dynamicRendering = VK_TRUE;
@@ -787,7 +830,7 @@ bool VkBackend::CreateDevice() {
     v12_on.timelineSemaphore = timeline_ ? VK_TRUE : VK_FALSE;
     v12_on.pNext = dynamic_rendering_ ? &dr_on : nullptr;
     VkPhysicalDeviceFeatures2 on{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    on.pNext = &v12_on;
+    on.pNext = v12 ? static_cast<void*>(&v12_on) : dynamic_rendering_ ? static_cast<void*>(&dr_on) : nullptr;
     anisotropy_ = have.features.samplerAnisotropy;
     fill_lines_ = have.features.fillModeNonSolid;
     on.features.samplerAnisotropy = have.features.samplerAnisotropy;
@@ -804,8 +847,10 @@ bool VkBackend::CreateDevice() {
 
     std::vector<const char*> names = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     if (dynamic_rendering_) names.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
-    // anti-aliasing resolves the twin's depth and stencil as the end of a rendering (core in 1.2; asked for by name where it is listed too)
-    if (HasExtension(ext, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME)) names.push_back(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
+    if (dsr_ext) {
+        if (!v12) names.push_back(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+        names.push_back(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
+    }
     // a device that lacks parts of Vulkan (MoltenVK) says so with this, and must then have it turned on
     if (HasExtension(ext, "VK_KHR_portability_subset")) names.push_back("VK_KHR_portability_subset");
 
@@ -826,7 +871,7 @@ bool VkBackend::CreateDevice() {
     if (!vkCreateSwapchainKHR || !vkQueueSubmit || !vkCmdClearColorImage || !vkCmdPipelineBarrier)
         return Fail("the device functions could not be loaded");
     vkGetDeviceQueue(device_, family_, 0, &queue_);
-    LOGR("vulkan: dynamic rendering %s, timeline semaphores %s", dynamic_rendering_ ? "on" : "off (render passes)",
+    LOGR("vulkan: dynamic rendering %s, timeline semaphores %s", dynamic_rendering_ ? "on" : forced_passes ? "off (render passes, XBE_VK_RENDER_PASSES)" : "off (render passes)",
          timeline_ ? "on" : "off");
     return true;
 }
@@ -959,7 +1004,10 @@ void VkBackend::DestroySwapchain() {
         if (s) vkDestroySemaphore(device_, s, nullptr);
     rendered_.clear();
     for (VkImageView v : image_views_)
-        if (v) vkDestroyImageView(device_, v, nullptr);
+        if (v) {
+            ForgetFramebuffers(v);
+            vkDestroyImageView(device_, v, nullptr);
+        }
     image_views_.clear();
     images_.clear();
     if (swap_) vkDestroySwapchainKHR(device_, swap_, nullptr);
@@ -1072,6 +1120,11 @@ void VkBackend::Destroy() {
         render_rt_ = render_ds_ = nullptr;
         rendering_ = recording_ = false;
         DestroySwapchain();
+        for (auto& [key, fb] : framebuffers_) vkDestroyFramebuffer(device_, fb, nullptr);
+        framebuffers_.clear();
+        for (auto& [key, rp] : render_passes_) vkDestroyRenderPass(device_, rp, nullptr);
+        render_passes_.clear();
+        pass_formats_.clear();
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
     }
@@ -1107,6 +1160,7 @@ bool VkBackend::FindMemory(uint32_t bits, VkMemoryPropertyFlags want, uint32_t& 
 }
 
 void VkBackend::DestroyTarget(Target& t) {
+    ForgetFramebuffers(t.view);
     if (t.sample_view) vkDestroyImageView(device_, t.sample_view, nullptr);
     DestroyImage(t.fb);
     DestroyImage(t.ms);
@@ -1354,7 +1408,12 @@ void VkBackend::ResetResources() {
 
 // a full barrier between any earlier use and the next: simple and always right; finer stages come with profiling
 void VkBackend::ToLayout(VkImage image, bool depth, VkImageLayout& cur, VkImageLayout want) {
-    if (cur == want) return;
+    if (cur == want) {
+        // a transfer layout is asked for before a copy, blit or clear, which no render pass or dynamic rendering may hold: the caller's
+        // next command is one even when the image is already in it (the rendering of another target may be open)
+        if (want == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL || want == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) EndRendering();
+        return;
+    }
     EndRendering();  // no barriers inside a rendering
     VkCommandBuffer cb = Cmd();
     if (!cb) return;
@@ -1378,7 +1437,7 @@ void VkBackend::ToLayout(VkImage image, bool depth, VkImageLayout& cur, VkImageL
 }
 
 bool VkBackend::BeginRendering(Target* rt, Target* ds) {
-    if (!dynamic_rendering_ || !vkCmdBeginRenderingKHR) return false;  // render passes: a later step
+    if (!CanBeginPass()) return false;
     if (rt && ds && (rt->w != ds->w || rt->h != ds->h)) ds = nullptr;
     if (!rt && !ds) return false;
     if (rendering_ && rt == render_rt_ && ds == render_ds_) return true;
@@ -1395,29 +1454,34 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
     }
     if (rt) ToLayout(ms ? rt->ms.image : rt->image, false, ms ? rt->ms.layout : rt->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (ds) ToLayout(ms ? ds->ms.image : ds->image, true, ms ? ds->ms.layout : ds->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
-    VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
-    if (rt) {
-        ca.imageView = ms ? rt->ms.view : rt->view;
-        ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    }
-    if (ds) {
-        da.imageView = ms ? ds->ms.view : ds->view;
-        da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    }
     Target* size = rt ? rt : ds;
-    VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
-    ri.renderArea = {{0, 0}, {size->w, size->h}};
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = rt ? 1 : 0;
-    ri.pColorAttachments = rt ? &ca : nullptr;
-    ri.pDepthAttachment = ds ? &da : nullptr;
-    ri.pStencilAttachment = ds ? &da : nullptr;
-    vkCmdBeginRenderingKHR(cb, &ri);
+    if (dynamic_rendering_) {
+        VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+        VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+        if (rt) {
+            ca.imageView = ms ? rt->ms.view : rt->view;
+            ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        if (ds) {
+            da.imageView = ms ? ds->ms.view : ds->view;
+            da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+        ri.renderArea = {{0, 0}, {size->w, size->h}};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = rt ? 1 : 0;
+        ri.pColorAttachments = rt ? &ca : nullptr;
+        ri.pDepthAttachment = ds ? &da : nullptr;
+        ri.pStencilAttachment = ds ? &da : nullptr;
+        vkCmdBeginRenderingKHR(cb, &ri);
+    } else if (!BeginPass(cb, rt ? kColorFormat : VK_FORMAT_UNDEFINED, rt ? rt->view : VK_NULL_HANDLE, ds ? depth_fmt_ : VK_FORMAT_UNDEFINED,
+                          ds ? ds->view : VK_NULL_HANDLE, {size->w, size->h}, VK_ATTACHMENT_LOAD_OP_LOAD)) {
+        return false;
+    }
     Recorded();
     g_perf.render_begins++;
     rendering_ = true;
@@ -1434,11 +1498,127 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
 
 void VkBackend::EndRendering() {
     if (!rendering_) return;
-    vkCmdEndRenderingKHR(frames_[frame_].cmd);
+    EndPass(frames_[frame_].cmd);
     Recorded();
     g_perf.render_ends++;
     rendering_ = false;
     render_rt_ = render_ds_ = nullptr;
+}
+
+// the render pass for the attachments (the notes are at BeginPass's declaration): every attachment keeps the attachment layout it is in
+VkRenderPass VkBackend::RenderPassFor(VkFormat color, VkFormat depth, uint32_t samples, VkAttachmentLoadOp color_load) {
+    const std::array<uint64_t, 4> key{uint64_t(color), uint64_t(depth), samples, uint64_t(color_load)};
+    if (auto it = render_passes_.find(key); it != render_passes_.end()) return it->second;
+    VkAttachmentDescription at[2]{};
+    VkAttachmentReference cref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference dref{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    uint32_t n = 0;
+    if (color != VK_FORMAT_UNDEFINED) {
+        at[n].format = color;
+        at[n].samples = VkSampleCountFlagBits(samples);
+        at[n].loadOp = color_load;
+        at[n].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        at[n].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        at[n].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        at[n].initialLayout = at[n].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        cref.attachment = n++;
+        sub.colorAttachmentCount = 1;
+        sub.pColorAttachments = &cref;
+    }
+    if (depth != VK_FORMAT_UNDEFINED) {
+        at[n].format = depth;
+        at[n].samples = VkSampleCountFlagBits(samples);
+        at[n].loadOp = at[n].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        at[n].storeOp = at[n].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+        at[n].initialLayout = at[n].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        dref.attachment = n++;
+        sub.pDepthStencilAttachment = &dref;
+    }
+    // what the earlier passes wrote to an attachment, and the draws that follow another into the same target (no layout change between
+    // them, so no barrier of ToLayout's) see it: attachment writes before attachment reads and writes. Everything else is ordered by the
+    // barriers before the pass; the layouts stay, so none is needed after
+    constexpr VkPipelineStageFlags kStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    VkSubpassDependency dep{};
+    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep.dstSubpass = 0;
+    dep.srcStageMask = dep.dstStageMask = kStages;
+    dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    ci.attachmentCount = n;
+    ci.pAttachments = at;
+    ci.subpassCount = 1;
+    ci.pSubpasses = &sub;
+    ci.dependencyCount = 1;
+    ci.pDependencies = &dep;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    VkResult r = vkCreateRenderPass(device_, &ci, nullptr, &pass);
+    if (r != VK_SUCCESS) {
+        LOG_FIRST(4, "vulkan: a render pass could not be made (%s)", ResultName(r));
+        return VK_NULL_HANDLE;
+    }
+    render_passes_[key] = pass;
+    return pass;
+}
+
+VkFramebuffer VkBackend::FramebufferFor(VkRenderPass pass, VkImageView color, VkImageView depth, VkExtent2D size) {
+    const std::array<uint64_t, 5> key{HandleNumber(pass), HandleNumber(color), HandleNumber(depth), size.width, size.height};
+    if (auto it = framebuffers_.find(key); it != framebuffers_.end()) return it->second;
+    VkImageView views[2];
+    uint32_t n = 0;
+    if (color) views[n++] = color;
+    if (depth) views[n++] = depth;
+    VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    ci.renderPass = pass;
+    ci.attachmentCount = n;
+    ci.pAttachments = views;
+    ci.width = size.width;
+    ci.height = size.height;
+    ci.layers = 1;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    VkResult r = vkCreateFramebuffer(device_, &ci, nullptr, &fb);
+    if (r != VK_SUCCESS) {
+        LOG_FIRST(4, "vulkan: a framebuffer could not be made (%s)", ResultName(r));
+        return VK_NULL_HANDLE;
+    }
+    framebuffers_[key] = fb;
+    return fb;
+}
+
+// the framebuffers that hold a view that is about to be destroyed
+void VkBackend::ForgetFramebuffers(VkImageView view) {
+    if (!view || framebuffers_.empty()) return;
+    const uint64_t v = HandleNumber(view);
+    for (auto it = framebuffers_.begin(); it != framebuffers_.end();) {
+        if (it->first[1] == v || it->first[2] == v) {
+            vkDestroyFramebuffer(device_, it->second, nullptr);
+            it = framebuffers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// begins the render pass for the attachments (a colour view, a depth and stencil view, or one of them), all at size
+bool VkBackend::BeginPass(VkCommandBuffer cb, VkFormat color_fmt, VkImageView color, VkFormat depth_fmt, VkImageView depth, VkExtent2D size,
+                          VkAttachmentLoadOp color_load) {
+    Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
+    VkRenderPass pass = RenderPassFor(color_fmt, depth_fmt, 1, color_load);
+    VkFramebuffer fb = pass ? FramebufferFor(pass, color, depth, size) : VK_NULL_HANDLE;
+    if (!fb) return false;
+    VkClearValue clear[2]{};  // a colour that is cleared is cleared to 0 (the depth is never cleared by a pass)
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    bi.renderPass = pass;
+    bi.framebuffer = fb;
+    bi.renderArea = {{0, 0}, size};
+    bi.clearValueCount = (color ? 1u : 0u) + (depth ? 1u : 0u);
+    bi.pClearValues = clear;
+    vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    return true;
 }
 
 // ---- anti-aliasing
@@ -1468,6 +1648,10 @@ void VkBackend::EndRendering() {
 // the counts this card takes for the frame's targets, said once in the log
 bool VkBackend::QuerySamples() {
     ms_supported_ = 0;
+    if (!dynamic_rendering_) {  // the twins' depth resolve is the end of a dynamic rendering: no anti-aliasing on render passes
+        LOGR("vulkan: anti-aliasing is not available: it needs dynamic rendering");
+        return false;
+    }
     VkPhysicalDeviceProperties p{};
     vkGetPhysicalDeviceProperties(gpu_, &p);
     VkPhysicalDeviceDepthStencilResolveProperties dsr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
@@ -1476,7 +1660,7 @@ bool VkBackend::QuerySamples() {
     if (vkGetPhysicalDeviceProperties2) vkGetPhysicalDeviceProperties2(gpu_, &p2);
     // the depth and stencil resolve is the end of a rendering with nothing drawn: sample zero for both, with the dynamic rendering the
     // renderer draws with
-    if (!dynamic_rendering_ || !vkGetPhysicalDeviceProperties2 || !(dsr.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) ||
+    if (!vkGetPhysicalDeviceProperties2 || !(dsr.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) ||
         !(dsr.supportedStencilResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)) {
         LOGR("vulkan: anti-aliasing is not available: the card cannot resolve depth and stencil buffers by their first sample");
         return false;
@@ -1713,7 +1897,7 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
                             uint32_t mask) {
     Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
     mask &= 0xF;
-    if (!mask || !dynamic_rendering_) return;
+    if (!mask) return;
     if (!clear_layout_) {
         VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1755,7 +1939,12 @@ void VkBackend::MaskedClear(const State& s, Target& t, uint32_t count, const uin
         ri.colorAttachmentCount = 1;
         ri.pColorAttachmentFormats = &color_fmt;
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pi.pNext = &ri;
+        if (dynamic_rendering_) {
+            pi.pNext = &ri;
+        } else {  // against a render pass of its colour attachment alone (compatible with the one BeginPass makes for the target)
+            pi.renderPass = RenderPassFor(kColorFormat, VK_FORMAT_UNDEFINED, samples, VK_ATTACHMENT_LOAD_OP_LOAD);
+            if (!pi.renderPass) return;
+        }
         pi.stageCount = 2;
         pi.pStages = st;
         pi.pVertexInputState = &vi;
@@ -1867,7 +2056,7 @@ void VkBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint
         vkCmdClearAttachments(Cmd(), n, at, uint32_t(rs.size()), rs.data());
         return;
     }
-    LOG_FIRST(1, "vulkan: clears need dynamic rendering (render passes are a later step)");
+    LOG_FIRST(1, "vulkan: a clear could not begin its rendering");
 }
 
 // ---- phase 1b: draws
@@ -2204,6 +2393,7 @@ bool VkBackend::MakeImage(Image& im, const VkImageCreateInfo& ci, VkImageViewTyp
 }
 
 void VkBackend::DestroyImage(Image& im) {
+    ForgetFramebuffers(im.view);
     if (im.view0) vkDestroyImageView(device_, im.view0, nullptr);
     if (im.view) vkDestroyImageView(device_, im.view, nullptr);
     if (im.image) vkDestroyImage(device_, im.image, nullptr);
@@ -2803,7 +2993,13 @@ VkPipeline VkBackend::Pipeline(const PipeKey& k) {
     ri.stencilAttachmentFormat = k.has_ds ? depth_fmt_ : VK_FORMAT_UNDEFINED;
 
     VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pi.pNext = &ri;
+    if (dynamic_rendering_) {
+        pi.pNext = &ri;
+    } else {  // against a render pass of the attachments the draw has (compatible with the one BeginPass makes for them)
+        pi.renderPass = RenderPassFor(k.has_rt ? kColorFormat : VK_FORMAT_UNDEFINED, k.has_ds ? depth_fmt_ : VK_FORMAT_UNDEFINED,
+                                      std::max(k.samples, 1u), VK_ATTACHMENT_LOAD_OP_LOAD);
+        if (!pi.renderPass) return VK_NULL_HANDLE;  // not remembered: tried again
+    }
     pi.stageCount = 2;
     pi.pStages = st;
     pi.pVertexInputState = &vi;
@@ -2827,10 +3023,6 @@ VkPipeline VkBackend::Pipeline(const PipeKey& k) {
 
 void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (lost_ || !device_) return;
-    if (!dynamic_rendering_) {
-        LOG_FIRST(1, "vulkan: draws need dynamic rendering (render passes are a later step)");
-        return;
-    }
     // the draw's total and its parts are timed with XBE_PERF only (d3d12.cpp's draw parts, filled in the same order of
     // the work: Vulkan places 2D after the constants are begun and uploads the geometry before the descriptors)
     // g_draw_same_state is relative to the draw the game made before this one, which may have stopped short (nothing to assemble, no
@@ -3009,6 +3201,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     k.has_rt = rt != nullptr;
     k.has_ds = ds != nullptr;
     k.samples = UseMs(rt, ds) ? samples_ : 1;  // anti-aliasing: BeginRendering draws into the twins under the same rule
+    k.render_pass = dynamic_rendering_ ? 0 : 1;
     k.blend = SimpleState(s, kMBlendEnable) != 0;
     if (k.blend) {
         k.src = SimpleState(s, kMSrcBlend);
@@ -3681,10 +3874,6 @@ bool VkBackend::InitUi() { return true; }
 void VkBackend::RenderUi(VkCommandBuffer, uint32_t) {}
 #else
 bool VkBackend::InitUi() {
-    if (!dynamic_rendering_) {
-        LOGR("vulkan: the in-game menu needs dynamic rendering; it is not shown on this card yet");
-        return true;
-    }
     VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -3706,10 +3895,16 @@ bool VkBackend::InitUi() {
     ii.ImageCount = std::max<uint32_t>(uint32_t(images_.size()), 2);
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.PipelineCache = VK_NULL_HANDLE;
-    ii.UseDynamicRendering = true;
-    ii.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
-    ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
-    ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swap_fmt_;
+    ii.UseDynamicRendering = dynamic_rendering_;
+    if (dynamic_rendering_) {
+        ii.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+        ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+        ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swap_fmt_;
+    } else {
+        // the menu's pipelines against the render pass RenderUi begins on the swapchain image (BeginPass makes the same one)
+        ii.RenderPass = RenderPassFor(swap_fmt_, VK_FORMAT_UNDEFINED, 1, VK_ATTACHMENT_LOAD_OP_LOAD);
+        if (!ii.RenderPass) return Fail("the menu's render pass could not be made");
+    }
     if (!ImGui_ImplVulkan_Init(&ii)) return Fail("the menu's Vulkan backend did not start");
     ui_ = true;
     app::g_ui_ready = true;
@@ -3806,19 +4001,24 @@ void VkBackend::RenderUi(VkCommandBuffer cb, uint32_t index) {
     // the swapchain image is a transfer destination after the blit: drawn into as a colour attachment
     VkImageLayout layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     ToLayout(images_[index], false, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
-    ca.imageView = image_views_[index];
-    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
-    ri.renderArea = {{0, 0}, extent_};
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &ca;
-    vkCmdBeginRenderingKHR(cb, &ri);
+    if (dynamic_rendering_) {
+        VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+        ca.imageView = image_views_[index];
+        ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+        ri.renderArea = {{0, 0}, extent_};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &ca;
+        vkCmdBeginRenderingKHR(cb, &ri);
+    } else if (!BeginPass(cb, swap_fmt_, image_views_[index], VK_FORMAT_UNDEFINED, VK_NULL_HANDLE, extent_, VK_ATTACHMENT_LOAD_OP_LOAD)) {
+        ToLayout(images_[index], false, layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        return;
+    }
     ImGui_ImplVulkan_RenderDrawData(dd, cb);
-    vkCmdEndRenderingKHR(cb);
+    EndPass(cb);
     ToLayout(images_[index], false, layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 }
 #endif
@@ -3882,11 +4082,13 @@ void VkBackend::UploadGammaRamp() {
 VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* entry, VkFormat fmt, bool multiply, bool stencil_mask, uint32_t samples) {
     // the flags sit in bits 30 and 31 of the format's place: every VkFormat is below 2^30 (the extensions' start at 1,000,000,000); above
     // it the pass's number (below 16) and the sample count's power of two (0 to 3)
+    // (bit 38: made against a render pass, not for dynamic rendering)
     const uint64_t sample_bits = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
-    uint64_t key = 0xC1EA510000000000ull | sample_bits << 36 | uint64_t(id) << 32 | uint64_t(stencil_mask) << 31 | uint64_t(multiply) << 30 | uint64_t(fmt);
+    uint64_t key = 0xC1EA510000000000ull | uint64_t(!dynamic_rendering_) << 38 | sample_bits << 36 | uint64_t(id) << 32 | uint64_t(stencil_mask) << 31 | uint64_t(multiply) << 30 | uint64_t(fmt);
     auto it = pipelines_.find(key);
     if (it != pipelines_.end()) return it->second;
     VkPipeline made = VK_NULL_HANDLE;
+    bool no_pass = false;  // its render pass couldn't be made: not remembered, so the next use tries again
     VkShaderModule vs = ShaderModule(0xC1EA5100ull + id * 2, hlsl, spirv::Stage::Vertex, "vs");
     VkShaderModule ps = ShaderModule(0xC1EA5101ull + id * 2, hlsl, spirv::Stage::Pixel, entry);
     if (vs && ps) {
@@ -3932,7 +4134,8 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         ri.pColorAttachmentFormats = &fmt;
         if (stencil_mask) ri.depthAttachmentFormat = ri.stencilAttachmentFormat = depth_fmt_;
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pi.pNext = &ri;
+        if (dynamic_rendering_) pi.pNext = &ri;
+        else pi.renderPass = RenderPassFor(fmt, stencil_mask ? depth_fmt_ : VK_FORMAT_UNDEFINED, std::max(samples, 1u), VK_ATTACHMENT_LOAD_OP_LOAD);
         pi.stageCount = 2;
         pi.pStages = st;
         pi.pVertexInputState = &vi;
@@ -3944,10 +4147,14 @@ VkPipeline VkBackend::PassPipeline(const char* hlsl, uint32_t id, const char* en
         pi.pColorBlendState = &bs;
         pi.pDynamicState = &dy;
         pi.layout = pipe_layout_;
-        if (vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &made) != VK_SUCCESS) made = VK_NULL_HANDLE;
+        if ((dynamic_rendering_ || pi.renderPass) && vkCreateGraphicsPipelines(device_, pipe_cache_, 1, &pi, nullptr, &made) == VK_SUCCESS)
+            pass_formats_[made] = fmt;  // RunPass makes its render pass from it
+        else
+            made = VK_NULL_HANDLE;
+        no_pass = !dynamic_rendering_ && !pi.renderPass;
     }
     if (!made) LOG_FIRST(4, "vulkan: the %s pass's pipeline could not be made", entry);
-    pipelines_[key] = made;
+    if (!no_pass) pipelines_[key] = made;
     return made;
 }
 
@@ -4011,25 +4218,32 @@ bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constan
     }
     vkUpdateDescriptorSets(device_, 6, wr, 0, nullptr);
 
-    VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
-    ca.imageView = area.target;
-    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = load;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    // the depth buffer's depth and stencil attached as a draw does (kept as they are: nothing here tests or writes the depth)
-    VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
-    da.imageView = stencil;
-    da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
-    ri.renderArea = {{0, 0}, area.size};
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &ca;
-    ri.pDepthAttachment = stencil ? &da : nullptr;
-    ri.pStencilAttachment = stencil ? &da : nullptr;
-    vkCmdBeginRenderingKHR(cb, &ri);
+    if (dynamic_rendering_) {
+        VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+        ca.imageView = area.target;
+        ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ca.loadOp = load;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        // the depth buffer's depth and stencil attached as a draw does (kept as they are: nothing here tests or writes the depth)
+        VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+        da.imageView = stencil;
+        da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
+        ri.renderArea = {{0, 0}, area.size};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &ca;
+        ri.pDepthAttachment = stencil ? &da : nullptr;
+        ri.pStencilAttachment = stencil ? &da : nullptr;
+        vkCmdBeginRenderingKHR(cb, &ri);
+    } else {
+        const auto made = pass_formats_.find(pipe);  // the pipeline's output format is the attachment's
+        if (made == pass_formats_.end() ||
+            !BeginPass(cb, made->second, area.target, stencil ? depth_fmt_ : VK_FORMAT_UNDEFINED, stencil, area.size, load))
+            return false;
+    }
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &set, 0, nullptr);
     VkViewport v{float(area.x), float(area.y + area.h), float(area.w), -float(area.h), 0, 1};
@@ -4037,7 +4251,7 @@ bool VkBackend::RunPass(VkCommandBuffer cb, VkPipeline pipe, const void* constan
     VkRect2D sc{{0, 0}, area.size};
     vkCmdSetScissor(cb, 0, 1, &sc);
     vkCmdDraw(cb, 3, 1, 0, 0);
-    vkCmdEndRenderingKHR(cb);
+    EndPass(cb);
     return true;
 }
 
@@ -4120,7 +4334,7 @@ bool VkBackend::AoWanted() const { return app::Get().ambient_occlusion && !g_ao_
 // darkened like the rest: they write no depth, so the pass sees the surface behind them.
 void VkBackend::SceneDone(const State& s, const SceneProjection& p) {
     if (!AoWanted() || ao_failed_ || lost_ || !device_ || ao_frame_ == presents_) return;
-    if (!dynamic_rendering_ || !vkCmdBeginRenderingKHR) return;
+    if (!CanBeginPass()) return;
     Target* rt = FindTarget(s.rt, false);
     Target* ds = FindTarget(s.zs, true);
     if (!rt || !ds || !ds->sample_view || rt->w != ds->w || rt->h != ds->h) {
@@ -4222,7 +4436,7 @@ void VkBackend::ShadowFade(const State&, uint32_t alpha, const SceneProjection& 
 // True when the quad's draw was taken by the passes: the picture is darkened where the stencil is not 0 by the blurred mask, and the
 // stencil is back to 0, as the quad leaves it. False leaves the draw to be made as the game asked.
 bool VkBackend::SoftShadowFade(const State& s, uint32_t count) {
-    if (soft_failed_ || lost_ || !device_ || !dynamic_rendering_ || !vkCmdBeginRenderingKHR) return false;
+    if (soft_failed_ || lost_ || !device_ || !CanBeginPass()) return false;
     // the game's quad (shadow::IsFadeQuad); anything else drawn while the fade is on goes as the game asked
     if (!shadow::IsFadeQuad(s, count)) return false;
     const SceneProjection& p = fade_proj_;
@@ -4346,7 +4560,7 @@ static void BlitConstants(float* c, bool gamma, uint32_t taps, float sharpen, fl
 // swapchain image as the blit does.
 bool VkBackend::DrawPicture(VkCommandBuffer cb, Target& front, uint32_t index, const PassArea& area, float sharpen, bool smaa) {
     Recorded();  // a command that is not a draw's own: nothing before it is to be repeated or assumed bound
-    if (!dynamic_rendering_ || !vkCmdBeginRenderingKHR) return false;
+    if (!CanBeginPass()) return false;
     VkPipeline pipe = PassPipeline(kBlitHlsl, 0, "psmain", swap_fmt_);
     if (!pipe) return false;
     ToLayout(front.image, false, front.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
