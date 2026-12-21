@@ -49,7 +49,8 @@ Not proven yet:
   now, compared with the Mac: 120 fps (and F6) and mid-level checkpoints (the setting does nothing on Windows yet).
 - **Android:** new in 0.6.0 (see "Installing it on Android"). Tried on a Retroid Pocket 5 (Snapdragon 865, Android 13) and a Pixel 9a
   (Tensor G4, Android 17): the first start built the game on the device, the opening level played at about 60 frames a second, with the
-  touch controls and the Retroid's built-in controls. Bluetooth and USB controllers, other devices and achievements on Android are untested.
+  touch controls and the Retroid's built-in controls, and achievements popped up as on the Mac. Bluetooth and USB controllers and other
+  devices are untested.
 
 Levels are very dark near the camera, with hard-edged shadows. That's the game's own lighting, and it matches footage of the
 game. The game's Brightness slider (Options, Display) lifts it.
