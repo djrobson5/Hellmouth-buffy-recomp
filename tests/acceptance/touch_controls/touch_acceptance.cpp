@@ -211,7 +211,8 @@ void TestNoRightStick() {
 void TestMultiTouch() {
     Controls c = Phone(kBuffy);
     float x, y;
-    const Shape* a = Find(c.Shapes(), Shape::kButton, kA);
+    const std::vector<Shape> shapes = c.Shapes();  // kept: Find points into it
+    const Shape* a = Find(shapes, Shape::kButton, kA);
     if (!FreePoint(c, 0.02f, 0.4f, x, y) || !a) {
         Check(false, "multi-touch: a stick place and an A button");
         return;
@@ -264,7 +265,8 @@ void TestShown() {
 // 7. The menu button (Q454): a tap asks for the menu once; while the menu is open nothing is drawn or sent.
 void TestMenu() {
     Controls c = Phone(kBuffy);
-    const Shape* m = Find(c.Shapes(), Shape::kMenu);
+    const std::vector<Shape> shapes = c.Shapes();  // kept: Find points into it
+    const Shape* m = Find(shapes, Shape::kMenu);
     if (!m) {
         Check(false, "menu: a menu button");
         return;
