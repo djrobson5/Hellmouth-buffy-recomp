@@ -167,6 +167,18 @@ bool Disc::Open(const std::filesystem::path& path, std::string& error) {
         error = "cannot open the file";
         return false;
     }
+    return ReadVolume(error);
+}
+
+#ifndef _WIN32
+bool Disc::Open(int fd, const std::filesystem::path& name, std::string& error) {
+    path_ = name;
+    file_ = fd;
+    return ReadVolume(error);
+}
+#endif
+
+bool Disc::ReadVolume(std::string& error) {
     for (uint64_t base : kPartitions) {
         uint8_t volume[kSector];
         if (ReadAt(base + kVolume, volume, kSector) != kSector || std::memcmp(volume, kMagic, kMagicSize) != 0 ||

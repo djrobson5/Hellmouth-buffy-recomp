@@ -92,6 +92,10 @@ std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()
 
 }  // namespace
 
+OpenPickedFile g_open_picked_file = nullptr;
+
+bool IsPickedUri(const fs::path& given) { return given.string().rfind("content://", 0) == 0; }
+
 std::string Sha1(const std::vector<uint8_t>& data) {
     alignas(8) uint8_t ctx[128];
     uint8_t digest[20];
@@ -126,7 +130,10 @@ bool FindGameFrom(const fs::path& given, GameFiles& game, GameSearch& search) {
         search.problem = text;
         return false;
     };
-    if (!given.empty()) {
+    const bool picked = IsPickedUri(given);
+    if (picked) {
+        isos.push_back(given);  // not a path: opened through the host (g_open_picked_file) below
+    } else if (!given.empty()) {
         if (fs::is_directory(given, ec)) folder = given;
         else if (fs::is_regular_file(given, ec)) isos.push_back(given);
         else return refuse(kExitNoGame, L"The game files couldn't be found: " + given.wstring() + L" does not exist.");
@@ -162,7 +169,8 @@ bool FindGameFrom(const fs::path& given, GameFiles& game, GameSearch& search) {
         LOGR("Game: %s in %s, title %08X, sha1 %s%s", IMAGE_XBE, name.string().c_str(), tid, sha.c_str(),
              match ? "" : same_title ? ", another release" : ", another game");
         LOGR("Game: %s", Edition(xbe).c_str());
-        fs::path dir = fs::is_directory(name, ec) ? name : name.parent_path();
+        // (a picked file's parent is no folder: D: is the Disc, and the game's folder is a real one, the data folder)
+        fs::path dir = IsPickedUri(name) ? DataDir() : fs::is_directory(name, ec) ? name : name.parent_path();
         if (match) {
             game = {dir, std::move(xbe)};
             kernel::MountDisc(std::move(disc));
@@ -178,12 +186,31 @@ bool FindGameFrom(const fs::path& given, GameFiles& game, GameSearch& search) {
         return false;
     };
 
+    // how a picked file is spoken of: its name is a URI, no use to a player
+    auto called = [](const fs::path& name) { return IsPickedUri(name) ? std::wstring(L"The file you chose") : name.filename().wstring(); };
+    std::wstring unreadable;  // why the picked file could not be opened, when it could not
+
     std::vector<uint8_t> xbe;
     if (!folder.empty() && ReadHostFile(folder / IMAGE_XBE, xbe) && consider(folder, std::move(xbe), nullptr)) return true;
     for (const fs::path& iso : isos) {
         auto disc = std::make_unique<kernel::Disc>();
         std::string error;
-        if (!disc->Open(iso, error)) {
+        if (IsPickedUri(iso)) {
+#ifndef _WIN32
+            int fd = g_open_picked_file ? g_open_picked_file(iso.string(), unreadable) : -1;
+            if (fd < 0) {
+                if (unreadable.empty()) unreadable = L"That file can't be read from where it is.";
+                LOGW("game: %s: the host could not open it", iso.string().c_str());
+                continue;
+            }
+            if (!disc->Open(fd, iso, error)) {
+                LOGW("game: %s: %s", iso.string().c_str(), error.c_str());
+                continue;
+            }
+#else
+            continue;
+#endif
+        } else if (!disc->Open(iso, error)) {
             LOGW("game: %s: %s", iso.string().c_str(), error.c_str());
             continue;
         }
@@ -195,6 +222,13 @@ bool FindGameFrom(const fs::path& given, GameFiles& game, GameSearch& search) {
     }
 
     if (other_name.empty()) {
+        if (picked) {
+            // the picked file: unreadable where it is (a cloud drive's, or its permission is gone), the disc of another game, or not a disc image of this one
+            const std::wstring title = kGame.title;
+            if (!unreadable.empty()) return refuse(kExitNoGame, unreadable);
+            if (!foreign.empty()) return refuse(kExitNoGame, L"That is the disc image of another game. Choose your " + title + L" disc image.");
+            return refuse(kExitNoGame, L"That file is not a disc image of " + title + L". Choose your " + title + L" disc image (an .iso file).");
+        }
         if (!foreign.empty())
             return refuse(kExitNoGame, L"The game files couldn't be found: " + foreign.wstring() + L" holds another game.");
         if (!given.empty())
@@ -205,11 +239,11 @@ bool FindGameFrom(const fs::path& given, GameFiles& game, GameSearch& search) {
 #ifdef XBE_GAME_CODE_DLL
     // the game's code is built from the copy that is run, at the first start, and has to be the release this program was made
     // for (its stamp says which): another release cannot be started by saying so
-    return refuse(kExitWrongRelease, other_name.filename().wstring() +
+    return refuse(kExitWrongRelease, called(other_name) +
                                          L" is a different release of the game than this program was made for. Only the US "
                                          L"release is supported for now.");
 #else
-    std::wstring text = other_name.filename().wstring() +
+    std::wstring text = called(other_name) +
                         L" is a different release of the game than this build was made from (only the US release is "
                         L"supported for now), and will most likely crash.";
     if (Args().any_release) LOGW("game: another release, started anyway (--any-release)");

@@ -291,6 +291,13 @@ struct GameSearch {
     int code = 0;  // the exit code Fail would have used
 };
 bool FindGameFrom(const std::filesystem::path& given, GameFiles& game, GameSearch& search);
+// A disc image chosen in a system file picker has no path, but a URI ("content://...", Android): FindGameFrom takes one as it takes a path, with the file
+// read in place and never copied, and D: is the Disc (GameFiles::dir is then DataDir, a real folder). The host that has such a picker sets this to turn
+// the URI into a descriptor open for reading, that can be read at a position, or -1 with problem told in words for the player. Unset, a URI is refused.
+// (The runtime knows nothing of how it is done: it is built without JNI too, for the headless Android build.)
+using OpenPickedFile = int (*)(const std::string& uri, std::wstring& problem);
+extern OpenPickedFile g_open_picked_file;
+bool IsPickedUri(const std::filesystem::path& given);
 // The game for a Windows start: --game, else the disc image remembered in <data>\disc_image.txt, else what is in assets beside
 // the exe, else a file picker asks the player and the choice is remembered. Where nobody can be asked (--no-dialogs, --prepare,
 // --relaunched) a game that cannot be found ends the run as FindGame does. False when the player cancels the picker.

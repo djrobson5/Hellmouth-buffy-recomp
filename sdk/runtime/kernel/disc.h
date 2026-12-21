@@ -25,6 +25,12 @@ public:
     ~Disc();
     // false with the reason when the file is no Xbox disc image
     bool Open(const std::filesystem::path& path, std::string& error);
+#ifndef _WIN32
+    // from a file already open for reading, which can be read at a position (pread): a disc image the host was given as a descriptor, not
+    // a path (Android's file picker). name is what the log calls it. The descriptor is this Disc's from the call on, closed with it, also
+    // when this returns false.
+    bool Open(int fd, const std::filesystem::path& name, std::string& error);
+#endif
     // from the root, any case, ".." steps up; null when missing
     const Entry* Find(const std::vector<std::string>& parts) const;
     const Entry* Find(std::string_view path) const;  // backslash separated
@@ -39,6 +45,7 @@ private:
     uint32_t ReadAt(uint64_t at, void* out, uint32_t len) const;
     uint32_t ReadCached(uint64_t at, void* out, uint32_t len) const;
     bool ReadDir(Entry& dir, int depth);
+    bool ReadVolume(std::string& error);  // the volume descriptor and the folders, from the file once it is open
 
     std::unique_ptr<Cache> cache_;  // small reads come from 1 MB blocks read ahead
 
