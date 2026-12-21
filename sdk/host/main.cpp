@@ -335,11 +335,6 @@ void SetAppIcon(SDL_Window* window) {
 
 }  // namespace
 
-#ifdef __ANDROID__
-// the disc image an app's data folder holds (adb push <iso> /sdcard/Android/data/<package>/files/buffy.iso)
-constexpr const char* kAndroidDisc = "buffy.iso";
-#endif
-
 // the same options as on Windows (app.h), "--game <path>" or "--game=<path>"; an argument without dashes is the game
 const CommandLine& Args() {
     static const bool parsed = [] {
@@ -390,12 +385,13 @@ const CommandLine& Args() {
         if (c.data.empty())
             if (const char* env = std::getenv("RECOMPLAUNCHER_DATA"); env && *env) c.data = env;
 #ifdef __ANDROID__
-        // An app's data folder is its own external files folder (no permission is needed for it; adb push puts the disc image there), and the
-        // disc image in it is the game: through --game as ever, so that FindGame looks at it as it would anywhere
+        // An app's data folder is its own external files folder (no permission is needed for it). The disc image is the player's choice in the
+        // system's file picker (ChooseDisc), kept as a URI in <data>/disc_image.txt: --game still names one for a developer (a path the app can
+        // read, such as one in that folder)
         if (c.data.empty())
             if (const char* files = SDL_GetAndroidExternalStoragePath(); files && *files) c.data = files;
-        if (c.game.empty() && !c.data.empty()) c.game = c.data / kAndroidDisc;
-        // a level load is another activity's start, which the arguments (--relaunched among them) go to by the Intent (host_android.cpp)
+        // a level load is another activity's start, which the arguments (--relaunched among them) go to by the Intent (host_android.cpp).
+        // It is no dialog's place (no message box for a failure either, as yet); ChooseDisc asks for the disc all the same, with the picker
         c.no_dialogs = true;
 #endif
         // a setup run for a launcher asks nobody anything
@@ -986,7 +982,15 @@ std::filesystem::path PickGame() {
         std::string path;
     };
     static Pick pick;
+    pick.path.clear();  // (Android asks again after a refused choice: the last one's answer is not this one's)
+    pick.done = false;
+#ifdef __ANDROID__
+    // The picker lists the files whose type the provider reports as the filter's, and for an .iso that is often application/octet-stream (or one that
+    // the extension doesn't map to): "iso" would grey the player's file out. Any file can be chosen, and FindGameFrom refuses what is no disc image.
+    static const SDL_DialogFileFilter filter{"Xbox disc image", "*"};
+#else
     static const SDL_DialogFileFilter filter{"Xbox disc image", "iso"};
+#endif
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, const_cast<SDL_DialogFileFilter*>(&filter));
     SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
@@ -1009,13 +1013,110 @@ std::filesystem::path PickGame() {
     return pick.path;
 }
 
+#ifdef __ANDROID__
+// A disc image the player chose in the system's file picker is a content:// URI, which the app reads in place (the file is 7.8 GB, never copied): the
+// activity (GameBase.openDisc) opens it through the content resolver, under the permission it took when the file was chosen and keeps (every level
+// load is a new process, and so is the next launch), and gives the descriptor, which this one checks can be read at a position. That is what a file
+// in a cloud drive can't be (a pipe, or no size): it is refused with a plain message, and the player is asked again. app::g_open_picked_file.
+int OpenPickedDisc(const std::string& uri, std::wstring& problem) {
+    problem = L"That file can't be read from where it is. Put the disc image on this device's storage (not a cloud drive) and choose it again.";
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!env || !activity) {
+        LOGE("disc image: no Java activity to open %s with", uri.c_str());
+        return -1;
+    }
+    // the class is the activity's own (a native thread's FindClass doesn't see the app's classes)
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID open = env->GetMethodID(cls, "openDisc", "(Ljava/lang/String;)I");
+    jint fd = -1;
+    if (open) {
+        jstring text = env->NewStringUTF(uri.c_str());  // (a URI is ASCII: its other characters are %-escaped)
+        fd = env->CallIntMethod(activity, open, text);
+        env->DeleteLocalRef(text);
+    } else {
+        LOGE("disc image: the activity has no openDisc method");
+    }
+    if (env->ExceptionCheck()) {
+        LOGE("disc image: openDisc threw a Java exception");
+        env->ExceptionDescribe();  // to logcat
+        env->ExceptionClear();
+        fd = -1;
+    }
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+    if (fd < 0) {
+        LOGW("disc image: %s could not be opened (the Hellmouth lines of logcat before this say why)", uri.c_str());
+        return -1;
+    }
+    const off_t size = lseek(fd, 0, SEEK_END);
+    if (size <= 0) {
+        LOGW("disc image: %s cannot be read at a position (size %lld, errno %d): not a file on this device", uri.c_str(), static_cast<long long>(size), errno);
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);  // the first start's compilers are this process's children: they don't need the disc
+    LOGR("disc image: %s, %lld bytes, read where it is", uri.c_str(), static_cast<long long>(size));
+    return fd;
+}
+
+// A picked file that won't be used gives its permission back (GameBase.forgetDisc): an app may keep only so many (128), and a refused or stale one
+// would stay in the list for good.
+void ReleasePickedDisc(const std::string& uri) {
+    if (!app::IsPickedUri(uri)) return;
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    if (jmethodID forget = env->GetMethodID(cls, "forgetDisc", "(Ljava/lang/String;)V")) {
+        jstring text = env->NewStringUTF(uri.c_str());
+        env->CallVoidMethod(activity, forget, text);
+        env->DeleteLocalRef(text);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+}
+
+// The picker closed with no file (on a handheld, B is Back): the game can't start without the disc, so the player is asked whether to choose it
+// or to quit, rather than the app vanishing. True: show the picker again.
+bool AskChooseAgain() {
+    static const std::string title = std::filesystem::path(app::kGame.short_title).string();
+    static const std::string text = "To play, choose your " + std::filesystem::path(app::kGame.title).string() +
+                                    " disc image (an .iso file on this device). It is read where it is, never copied.";
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit"},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Choose the disc image"},
+    };
+    const SDL_MessageBoxData box{SDL_MESSAGEBOX_INFORMATION, nullptr, title.c_str(), text.c_str(), 2, buttons, nullptr};
+    int pressed = 0;
+    if (!SDL_ShowMessageBox(&box, &pressed)) return false;
+    LOGR("disc image: no file chosen, the player %s", pressed == 1 ? "chooses again" : "quits");
+    return pressed == 1;
+}
+
+// the player is told why the file they chose can't be used (a message box: the activity is in front, no window of the game's yet)
+void RefuseChoice(const std::wstring& problem) {
+    static const std::string title = std::filesystem::path(app::kGame.short_title).string();
+    const std::string text = std::filesystem::path(problem).string();
+    LOGW("disc image: refused, the player is told: %s", text.c_str());
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr);
+}
+#endif
+
 // The game for a start: --game; else, in an app or with a data folder named, the disc image kept from the last start, else the player is
 // asked with a file panel; else (a bare executable on its own) it is not there. Where nobody can be asked (--no-dialogs, --prepare, a level
 // restart) a game that is not found ends the run (kExitNoGame). False when the player cancels the panel; a game that FindGame refuses
-// ends the run there (kExitNoGame, kExitWrongRelease).
+// ends the run there (kExitNoGame, kExitWrongRelease). On Android the file panel is the system's picker, and a start asks with it all the same
+// (Args sets no_dialogs there, for the message boxes a failure would show): what is kept is the URI it gives, and a choice that can't be used is told
+// and asked again, not the end of the run.
 bool ChooseDisc(app::GameFiles& game) {
     using namespace app;
+#ifdef __ANDROID__
+    const bool ask = !Args().prepare && !Args().relaunched;
+#else
     const bool ask = !Args().no_dialogs && !Args().prepare && !Args().relaunched;
+#endif
     const bool keep_game = Args().game.empty() && (InApp() || !Args().data.empty());
     if (keep_game) {
         // the kept path is forgotten only when the game is not found there (as on Windows, game_choice.cpp): a start that ends for another
@@ -1029,9 +1130,33 @@ bool ChooseDisc(app::GameFiles& game) {
             }
             LOGW("disc image: %s no longer works: %ls", kept.string().c_str(), search.problem.c_str());
             ForgetKeptGame();
+#ifdef __ANDROID__
+            if (ask) ReleasePickedDisc(kept.string());  // the player chooses again now (a level's restart keeps it: it fails, and the next start asks)
+#endif
             if (!ask) Fail(search.code ? search.code : kExitNoGame, search.problem.empty() ? std::wstring(kGame.missing) : search.problem);
         }
+#ifdef __ANDROID__
+        while (ask) {
+            LOGR("disc image: asking the player, with the system's file picker");
+            std::filesystem::path chosen = PickGame();
+            if (chosen.empty()) {
+                if (AskChooseAgain()) continue;
+                break;
+            }
+            LOGR("disc image: chosen %s", chosen.string().c_str());
+            GameSearch search;
+            if (FindGameFrom(chosen, game, search)) {
+                g_args.game = chosen;
+                KeepGame(chosen);
+                LOGR("Game: %s, kept for the next start", chosen.string().c_str());
+                return true;
+            }
+            ReleasePickedDisc(chosen.string());
+            RefuseChoice(search.problem.empty() ? std::wstring(kGame.missing) : search.problem);
+        }
+#else
         if (ask) g_args.game = PickGame();
+#endif
         if (g_args.game.empty() && ask) {
             LOGR("Exit: no disc image chosen");
             logx::Flush();
@@ -1182,6 +1307,7 @@ int main(int argc, char** argv) {
     g_argc = argc;
     g_argv = argv;
     kernel::g_relaunch_host = RelaunchAndroid;
+    app::g_open_picked_file = OpenPickedDisc;
 #else
     (void)argc, (void)argv;
 #endif
