@@ -267,7 +267,7 @@ build_libmain() {
         -x '/harness/(app_headless|main_test|pad_script|null_audio)\.cpp' \
         -e "$SDKH/main.cpp" -e "$SDKH/preview.cpp" -e "$SDKH/script_pad.cpp" -e "$SDKH/audio_sdl.cpp" -e "$SDKH/host_android.cpp" -e "$SDKH/ui_events.cpp" \
         -e "$SDKH/first_start.cpp" -e "$RT/app/game_build.cpp" \
-        -e "$RT/app/achievements.cpp" -e "$RT/app/overlay.cpp" -e "$RT/app/subtitles.cpp" -e "$RT/app/menu_paint.cpp" -e "$RT/app/menu_fonts.cpp" \
+        -e "$RT/app/achievements.cpp" -e "$RT/app/overlay.cpp" -e "$RT/app/subtitles.cpp" -e "$RT/app/menu_paint.cpp" -e "$RT/app/menu_fonts.cpp" -e "$RT/app/touch_host.cpp" \
         -e "$IMGUI/imgui.cpp" -e "$IMGUI/imgui_draw.cpp" -e "$IMGUI/imgui_tables.cpp" -e "$IMGUI/imgui_widgets.cpp" -e "$IMGUI/backends/imgui_impl_vulkan.cpp" \
         -e "$RT/core/input.cpp" -e "$RT/app/keyboard.cpp" -e "$RT/app/game_files.cpp" -e "$RT/app/settings.cpp" \
         -e "$RT/gpu/vk.cpp" -e "$RT/gpu/vk_loader.cpp" -e "$RT/gpu/vk_probe.cpp" -e "$RT/gpu/spirv.cpp" \

@@ -108,4 +108,10 @@ const app::GameInfo app::kGame = {
     // the menu's picture, beside its title: the game's own disc picture the first start made for the icon (<data>/Buffy.png, 256 square, the disc's picture as a full
     // square with no margin), all of it
     .menu_picture = {"Buffy.png", 0.0f, 0.0f, 1.0f, 1.0f},
+    // the on-screen controls of a touch screen (the SDK's, core/touch.h): what TInputDeviceController::Poll (0x244F0) reads, both sticks, the face
+    // buttons, Black, White, both triggers, Start and Back. No D-pad for now.
+    .onscreen_controls = {touch::kLeftStick, touch::kRightStick, touch::kA, touch::kB, touch::kX, touch::kY, touch::kBlack, touch::kWhite,
+                          touch::kLeftTrigger, touch::kRightTrigger, touch::kStart, touch::kBack},
+    // Buffy's health bar fills the top left corner down to about 0.15 of the height (Pixel 9a, 2026-12-21): the top row starts below it
+    .onscreen_top_clear = 0.17f,
 };

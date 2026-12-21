@@ -433,6 +433,7 @@ What this port changed:
   - `XBE_MENU_OPEN=<screen>[:pad]`: a debug aid, inert when unset. A second or so into the run the menu opens by itself on that screen (`:pad` shows the controller's hints):
     `picture`, `picture-scrolled`, `controls`, `game`, `achievements`, `keys`, `keys-end`, `capture` (waiting for a key), `refused` (a key the menu refuses, F6), `quit`, `reset`. A
     screen that binds a key is not offered: it would change the player's keys.
+  - `XBE_TOUCH_FORCE=1`: the on-screen touch controls (`app/touch_host.cpp`) show in a Mac window and the left mouse button is one finger, to try them without a phone; no mouse button reaches the game. Inert when unset.
 - A game's own dashboard icon as its menu picture and window icon: `GameInfo::picture_from_xbe_icon` (off by default; Hellmouth leaves it off, its picture comes
   from the first start). When it is on and the file `menu_picture.file` names is not in the data folder, `app::EnsureMenuPicture` (`sdk/runtime/app/menu_picture.h`)
   writes it there from the XBE's `$$XTIMAGE` section, an XPR0 resource, before the window is made and before the menu looks for the file, which it does once: in the window
