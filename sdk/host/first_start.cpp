@@ -54,10 +54,14 @@ constexpr uint64_t kJobMemory = 384ull << 20;  // clang's peak on the biggest fi
 std::wstring Wide(const std::string& utf8) { return fs::path(utf8).wstring(); }
 std::string Narrow(const std::wstring& w) { return fs::path(w).string(); }
 
-gb::Layout MakeLayout() { return gb::Layout{AppFolder(), DataDir(), LogFolder()}; }
+gb::Layout MakeLayout() {
+    gb::Layout layout{AppFolder(), DataDir(), LogFolder()};
+    layout.code = CodeDir();
+    return layout;
+}
 
 // the programs of a build that is running (gamebuild::PosixRunner): where a later build finds the ones a killed build left
-fs::path ChildrenFile(const gb::Layout& layout) { return layout.data / "cache" / "game-code.children"; }
+fs::path ChildrenFile(const gb::Layout& layout) { return layout.CodeRoot() / "cache" / "game-code.children"; }
 
 // compilers that run at once: one a logical processor, as many as the free memory holds
 size_t Slots() {
@@ -221,10 +225,10 @@ Result BuildWithWindow(const GameFiles& game, const gb::Layout& layout, const gb
 // passes the fact on (EnsurePictures' `locked`), never opens another. (main.cpp's Fail names the same file.)
 class BuildLock {
 public:
-    explicit BuildLock(const fs::path& data) {
+    explicit BuildLock(const fs::path& root) {  // Layout::CodeRoot
         std::error_code ec;
-        fs::create_directories(data / "cache", ec);
-        const std::string path = (data / "cache" / "game-code.lock").string();
+        fs::create_directories(root / "cache", ec);
+        const std::string path = (root / "cache" / "game-code.lock").string();
         fd_ = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (fd_ < 0) {
             LOGW("Game code: the lock file %s could not be opened (%s): another copy's build is not waited for", path.c_str(), std::strerror(errno));
@@ -259,7 +263,7 @@ gb::DllState State(const gb::Layout& layout, const gb::Recipe& recipe) {
 void EnsurePictures(const GameFiles& game, const gb::Layout& layout, const gb::Recipe& recipe, bool locked) {
     if (gb::PicturesCurrent(layout, recipe)) return;
     std::optional<BuildLock> lock;
-    if (!locked) lock.emplace(layout.data);  // a copy started at the same time is making them
+    if (!locked) lock.emplace(layout.CodeRoot());  // a copy started at the same time is making them
     if (gb::PicturesCurrent(layout, recipe)) return;
     gb::PosixRunner runner(layout.Log(), true, ChildrenFile(layout));
     gb::MakePictures(layout, recipe, [&](gb::PictureInputs& in, std::string& why) { return ReadPictureFiles(game, in, why); }, runner);
@@ -296,7 +300,7 @@ bool PrepareGameCode(const GameFiles& game) {
                                  L"built again. Start the program on its own to do that, or run it with --prepare.");
     }
 
-    BuildLock lock(layout.data);
+    BuildLock lock(layout.CodeRoot());
     const bool built_here = State(layout, recipe) != gb::DllState::Current;  // else a copy started earlier built it while this one waited
     if (built_here) {
         switch (BuildWithWindow(game, layout, recipe)) {
@@ -321,7 +325,7 @@ int PrepareOnly(const GameFiles& game) {
     std::signal(SIGPIPE, SIG_IGN);  // a launcher that has closed the pipe: the writes fail, the build is not killed by them
     const gb::Layout layout = MakeLayout();
     const gb::Recipe recipe = gamecode::Recipe(Slots());
-    BuildLock lock(layout.data);
+    BuildLock lock(layout.CodeRoot());
     auto clean = [&] {
         if (Args().clean_work) DeleteWork(layout);
     };

@@ -437,6 +437,18 @@ std::filesystem::path DataDir() {
     static const std::filesystem::path dir = !Args().data.empty() ? Args().data : InApp() ? AppData() : ExeDir();
     return dir;
 }
+// Where the game's code is built and kept (<CodeDir>/build, <CodeDir>/cache/game-code: gamebuild::Layout::code): the data folder, except on Android,
+// where a library can be loaded only from the app's internal files folder, while the data folder (the disc image, settings, saves, logs) is the
+// external one.
+std::filesystem::path CodeDir() {
+    static const std::filesystem::path dir = [] {
+#ifdef __ANDROID__
+        if (const char* internal = SDL_GetAndroidInternalStoragePath(); internal && *internal) return std::filesystem::path(internal);
+#endif
+        return DataDir();
+    }();
+    return dir;
+}
 // What ships with the program and is only read: the compiler folder of the first start and the pictures an app carries. Beside the
 // executable, or in an app, Contents/Resources (so that Contents/MacOS holds the one executable). sdk/host/bundle.sh does not put compiler/
 // there yet (that is milestone M5, the release's packaging): an app made by it today has none, and the first start says so (Blocker).
@@ -461,7 +473,7 @@ std::filesystem::path ShaderCacheDir() { return Args().shader_cache.empty() ? Da
 // own names when it is loaded, so it is loaded before the first call into the code. Fail is the caller's: the reason is the return.
 static std::filesystem::path GameCodePath() {
     if (!g_game_code.empty()) return g_game_code;
-    return DataDir() / "build" / gamecode::Recipe(1).library;
+    return CodeDir() / "build" / gamecode::Recipe(1).library;
 }
 
 // false with what to tell the player when the dylib will not do; code is the exit code Fail would use
@@ -544,7 +556,7 @@ void Fail(int code, const std::wstring& message) {
         const std::filesystem::path log = LogFolder() / "compile.log";
         // compile.log is a build's, written over only while its lock is held (first_start.cpp's BuildLock, the same file): when the lock is
         // taken, a build in another copy has the log open and this line is added to its end. No lock file: no build has run here.
-        int lock = open((DataDir() / "cache" / "game-code.lock").c_str(), O_RDWR | O_CLOEXEC);
+        int lock = open((CodeDir() / "cache" / "game-code.lock").c_str(), O_RDWR | O_CLOEXEC);
         const bool owned = lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0;
         std::ofstream(log, std::ios::binary | (owned ? std::ios::trunc : std::ios::app)) << "FAILED: " << text << "\n";
         if (lock >= 0) close(lock);  // the lock goes with it
@@ -1051,7 +1063,8 @@ int PrintPaths() {
     line("shader cache", ShaderCacheDir());
     line("disc image", KeptGameFile());
 #ifdef XBE_GAME_CODE_DLL
-    const gamebuild::Layout layout{AppFolder(), DataDir(), LogFolder()};
+    gamebuild::Layout layout{AppFolder(), DataDir(), LogFolder()};
+    layout.code = CodeDir();
     line("compiler", layout.Compiler());
     line("game code", GameCodePath());
     line("build work", layout.Work());

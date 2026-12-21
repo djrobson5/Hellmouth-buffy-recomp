@@ -273,6 +273,8 @@ std::filesystem::path ExeDir();
 // What ships with the program and is only read (the compiler folder of the first start, the achievement pictures an app carries): beside
 // the executable, or in an app (Buffy.app/Contents/MacOS/<exe>) its Contents/Resources. DataDir is where the game writes.
 std::filesystem::path AppFolder();
+// Where the game's code is built and kept (XBE_GAME_CODE_DLL; gamebuild::Layout::code): DataDir, except on Android (the app's internal files folder).
+std::filesystem::path CodeDir();
 #endif
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
 // image (.iso), which it mounts as D:; false after telling the player what is missing

@@ -56,9 +56,12 @@ struct Layout {
     fs::path logs;  // the log folder: <data>\logs, or where --log puts it
     fs::path tools; // Target::Elf: the folder of the tool programs, lib<name>.so (an Android app may run files only from its native library folder);
                     // empty: <app>/compiler, with the data files. The data files (include/, xdk/, lib/, sdk_names.txt, overrides.txt) are in <app>/compiler always.
+    fs::path code;  // the folder of Build, Work and the build's lock and children files, when that is not <data> (an Android app can load code only from
+                    // its internal storage, while the disc image and what the player keeps are in its external files folder); empty: <data>
+    fs::path CodeRoot() const { return code.empty() ? data : code; }
     fs::path Compiler() const { return app / "compiler"; }
-    fs::path Build() const { return data / "build"; }                  // the finished DLL
-    fs::path Work() const { return data / "cache" / "game-code"; }     // sources and objects: about 300 MB, kept for a quicker rebuild
+    fs::path Build() const { return CodeRoot() / "build"; }                  // the finished DLL
+    fs::path Work() const { return CodeRoot() / "cache" / "game-code"; }    // sources and objects: about 300 MB, kept for a quicker rebuild
     fs::path Log() const { return logs / "compile.log"; }
     fs::path PicturesScratch() const { return data / "cache" / "pictures"; }  // the two disc files while the pictures are made
     fs::path PicturesMarker() const { return data / "pictures.stamp"; }       // written last: the pictures are made, by this recipe
