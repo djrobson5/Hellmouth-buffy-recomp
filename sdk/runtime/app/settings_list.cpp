@@ -240,6 +240,14 @@ std::vector<cfg::Desc> HostSettings(Settings& s) {
          "How far the triggers must be pulled to count as pressed, in % of their travel. 0 leaves it to the game, as "
          "on the Xbox.",
          nullptr, &s.trigger_threshold, nullptr, 0, 90}),
+        {"touch", "controls", Type::Choice, "Touch controls",
+         "On a phone or tablet: Auto draws the buttons on the screen until you use a controller, and brings them back when you touch the "
+         "screen. Off never draws them; a touch is then a mouse click, as it is without them.",
+         nullptr, &s.touch_controls, nullptr, 0, 0, {"auto", "off"}, nullptr, nullptr, {"Auto", "Off"}},
+        {"touch", "size", Type::Choice, "Touch control size", "How big the buttons on the screen are.", nullptr, &s.touch_size,
+         nullptr, 0, 0, {"small", "medium", "large"}, nullptr, nullptr, {"Small", "Medium", "Large"}},
+        Unit("%", {"touch", "opacity", Type::Int, "Touch control opacity",
+         "How solid the buttons on the screen are drawn: lower is more see-through.", nullptr, &s.touch_opacity, nullptr, 10, 100}),
         Unit("%", {"audio", "volume", Type::Int, "Volume",
          "The whole game's sound. Over 100% raises quiet sound for quiet speakers or headphones; a limiter keeps the loudest moments from "
          "crackling. 100% is as the game plays it.",
@@ -390,7 +398,7 @@ const char* const kLiveMac[] = {
     "display.show_fps", "display.vsync", "display.high_frame_rate", "display.render_percent", "graphics.anti_aliasing",
     "graphics.smaa", "graphics.anisotropic_filtering", "graphics.lod_bias", "graphics.console_textures", "graphics.generate_mips", "graphics.sharpening",
     "graphics.smooth_2d", "graphics.colour_look", "graphics.look_strength", "graphics.ambient_occlusion", "graphics.ao_strength", "graphics.far_shadows", "graphics.soft_shadows", "graphics.brightness", "graphics.widescreen", "graphics.hud_edges",
-    "textures.replace", "textures.dump", "audio.volume", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "window.pause_unfocused",
+    "textures.replace", "textures.dump", "audio.volume", "audio.speakers", "input.vibration", "input.stick_deadzone", "input.trigger_threshold", "touch.controls", "touch.size", "touch.opacity", "window.pause_unfocused",
     "window.mute_unfocused", "window.background_input", "keyboard.mouse_aim", "keyboard.mouse_sensitivity",
     "keyboard.mouse_invert_y", "keyboard.enabled", "keyboard.player", "achievements.notify", "audio.menu_sounds", "menu.guide_text_size"};
 const char* const kLiveWindows[] = {
@@ -428,7 +436,7 @@ bool IsLive(const cfg::Desc& d) {
 int PageOf(const cfg::Desc& d) {
     std::string s = d.section;
     if (s == "display" || s == "graphics" || s == "textures") return 0;
-    if (s == "input" || s == "keyboard" || s == "controls" || s == "window") return 1;
+    if (s == "input" || s == "keyboard" || s == "controls" || s == "window" || s == "touch") return 1;
     if (s == "achievements" || s == "discord") return 2;
     return 2;
 }

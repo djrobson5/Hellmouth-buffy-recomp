@@ -126,6 +126,10 @@ struct Settings {
     uint32_t vibration = 100;              // 0 to 100, rumble strength
     uint32_t stick_deadzone = 0;           // 0 to 50, % of a stick's travel read as centred
     uint32_t trigger_threshold = 0;        // 0 to 90, % of a trigger's pull read as released
+    // [touch]: the on-screen controls (core/touch.h), on a device with a touch screen
+    uint32_t touch_controls = 0;           // [touch] controls: 0 auto (shown until a controller is used), 1 off
+    uint32_t touch_size = 1;               // [touch] size: 0 small, 1 medium, 2 large
+    uint32_t touch_opacity = 50;           // [touch] opacity: 10 to 100, % of solid
     // [controls]: for each Xbox button the game reads (A B X Y black white left trigger right trigger), the
     // controller button that presses it, as input::kSources; as on the Xbox by default
     uint32_t buttons[8] = {0, 1, 2, 3, 5, 4, 6, 7};
