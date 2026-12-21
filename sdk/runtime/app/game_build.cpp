@@ -9,6 +9,7 @@
 #include <set>
 #include <thread>
 
+#include "app/elf_export.h"
 #include "app/macho_export.h"
 #include "app/pe_export.h"
 #include "kernel/crypto.h"
@@ -18,6 +19,9 @@ namespace gamebuild {
 namespace {
 
 constexpr uint32_t kDllNotFound = 0xC0000135, kInitFailed = 0xC0000142, kBadImage = 0xC000007B, kAccessDenied = 0xC0000022;
+
+// a build for macOS or Android: the tools have no .exe, the objects are .o, the link is a dylib's or a shared library's
+bool Unix(Target t) { return t != Target::Pe; }
 
 using Clock = std::chrono::steady_clock;
 
@@ -149,7 +153,7 @@ std::string ImageStampOf(const std::string& text) {
 // files of the app (a Windows PC's zip is extracted by the player), and nothing of the Windows kind (a DLL a tool cannot find, a path limit) applies
 std::string HintFor(const Layout& layout, const Recipe& recipe, bool did_not_start, uint32_t code, bool vanished) {
     std::string hint;
-    if (recipe.target == Target::MachO) {
+    if (Unix(recipe.target)) {
         if (did_not_start || vanished)
             hint = "A file of the app's compiler folder may have been removed or blocked. Download the game again, then start it: what is done so "
                    "far is kept.";
@@ -180,9 +184,9 @@ std::string Command(const fs::path& program, const std::vector<Str>& args) {
 
 // a tool of the compiler folder: compiler\clang.exe for a DLL, compiler/clang for a dylib
 fs::path ToolPath(const Layout& layout, const Recipe& recipe, const char* name) {
-    return recipe.target == Target::MachO ? layout.Compiler() / name : layout.Tool(name);
+    return Unix(recipe.target) ? layout.Compiler() / name : layout.Tool(name);
 }
-std::string ToolName(const Recipe& recipe, const char* name) { return recipe.target == Target::MachO ? std::string(name) : std::string(name) + ".exe"; }
+std::string ToolName(const Recipe& recipe, const char* name) { return Unix(recipe.target) ? std::string(name) : std::string(name) + ".exe"; }
 
 enum class Ran { Ok, NotStarted, Failed, Cancelled };
 
@@ -403,7 +407,7 @@ bool Builder::CheckSources() {
     if (image != recipe_.image_stamp) {
         run_.Note("image: the sources say \"" + image + "\", this program expects \"" + recipe_.image_stamp + "\"");
         return Fail("Translating the game's code", "the game on the disc is not the release this program was made for",
-                    recipe_.target == Target::MachO
+                    Unix(recipe_.target)
                         ? "Use the US release's disc image. If it is, the app and its compiler folder may not belong together: download the game again, "
                           "and if it still fails keep logs/compile.log (it says what the sources claimed and what was expected)."
                         : "Use the US release's disc image. If it is, this program and the compiler files may not belong together: extract the whole zip "
@@ -457,7 +461,7 @@ bool Builder::Plan() {
     // an object is reused when its source, the flags it was compiled with (the ABI token is one of them) and the compiler are
     // what they were
     salt_ = recipe_.compile_flags + "\nclang " + std::to_string(SizeOf(ToolPath(layout_, recipe_, "clang"))) + "\n";
-    if (recipe_.target == Target::MachO) {
+    if (Unix(recipe_.target)) {
         // the compiler's own bytes: the tool may be a script that runs another (a development folder's), and a script's size says nothing of
         // the compiler it runs, so its content counts too (sdk/host/game_code_dylib.sh writes the real compiler's size and date into it)
         std::string tool_key;
@@ -470,7 +474,7 @@ bool Builder::Plan() {
         Job job;
         job.name = name;
         job.source = src_ / (name + ".cpp");
-        job.object = work_ / (name + (recipe_.target == Target::MachO ? ".o" : ".obj"));
+        job.object = work_ / (name + (Unix(recipe_.target) ? ".o" : ".obj"));
         job.key_file = fs::path(job.object).concat(".key");
         job.bytes = SizeOf(job.source);
         if (!KeyOf(salt_, job.source, job.key)) return Fail("Checking the sources", "cannot read " + name + ".cpp");
@@ -580,14 +584,29 @@ bool Builder::Link() {
     if (ec) return Fail("Linking " + recipe_.library, "cannot make " + U8(staging) + ": " + ec.message());
     std::vector<Str> args;
     for (const std::string& f : Split(recipe_.link_flags)) args.push_back(A(f));
-    if (recipe_.target == Target::MachO) {
+    if (Unix(recipe_.target)) {
         // the names the executable overrides stay undefined (it exports them); the others become aliases of their bodies
         AliasStats stats;
         std::string why;
-        if (!WriteAliasResponse(src_ / "exports.def", layout_.Compiler() / "overrides.txt", work_ / "alias.rsp", stats, why))
+        if (!WriteAliasResponse(src_ / "exports.def", layout_.Compiler() / "overrides.txt", work_ / "alias.rsp", stats, why, recipe_.target))
             return Fail("Linking " + recipe_.library, "the aliases could not be made: " + why);
         run_.Note("link: " + std::to_string(stats.listed) + " recompiled functions, " + std::to_string(stats.overridden) + " overridden by the executable (" +
                   std::to_string(stats.unused) + " more overrides are of names this image lacks), " + std::to_string(stats.aliased) + " aliased");
+        if (recipe_.target == Target::Elf) {
+            // The link line's inputs besides the objects: the C library's stubs (the compiler folder's lib/) and the runtime's shared library, which
+            // becomes the library's DT_NEEDED. With --no-undefined a name that none of them has fails here, not when the library is loaded.
+            if (recipe_.runtime.empty()) return Fail("Linking " + recipe_.library, "the runtime library path was not given");
+            if (!Exists(recipe_.runtime)) return Fail("Linking " + recipe_.library, "the runtime library was not found at " + U8(recipe_.runtime));
+            args.push_back(A("-soname"));
+            args.push_back(A(recipe_.library));
+            args.push_back(A("@alias.rsp"));
+            args.push_back(A("-o"));
+            args.push_back((staging / recipe_.library).native());
+            for (const std::string& name : all_) args.push_back(A(name + ".o"));
+            for (const char* lib : {"libc.so", "libm.so"}) args.push_back((layout_.Compiler() / "lib" / lib).native());
+            args.push_back(recipe_.runtime.native());
+            return RunTool("Linking " + recipe_.library, "ld.lld", args, work_);
+        }
         args.push_back(A("-install_name"));
         args.push_back(A("@rpath/" + recipe_.library));
         args.push_back(A("@alias.rsp"));
@@ -609,14 +628,15 @@ bool Builder::Install() {
     SetStage(Stage::Checking);
     fs::path staged = layout_.Build() / "new" / recipe_.library;
     std::string found, why;
-    const bool read = recipe_.target == Target::MachO ? macho::ReadExportedText(staged, "X86GameCodeStamp", found, why)
-                                                      : pe::ReadExportedText(staged, "X86GameCodeStamp", found, why);
+    const bool read = recipe_.target == Target::Elf     ? elf::ReadExportedText(staged, "X86GameCodeStamp", found, why)
+                      : recipe_.target == Target::MachO ? macho::ReadExportedText(staged, "X86GameCodeStamp", found, why)
+                                                        : pe::ReadExportedText(staged, "X86GameCodeStamp", found, why);
     if (!read)
         return Fail("Checking " + recipe_.library, "the linked file " + why, HintFor(layout_, recipe_, false, 0, true));
     if (found != recipe_.stamp) {
         run_.Note("stamp: built \"" + found + "\", expected \"" + recipe_.stamp + "\"");
         return Fail("Checking " + recipe_.library, "the new file is not for this program (its stamp differs)",
-                    recipe_.target == Target::MachO ? "The compiler files and this app may not belong together: download the game again."
+                    Unix(recipe_.target) ? "The compiler files and this app may not belong together: download the game again."
                                                     : "The compiler files and this program may not belong together: extract the whole zip again.");
     }
     fs::path final_dll = layout_.Build() / recipe_.library;
@@ -720,13 +740,20 @@ bool MakePictures(const Layout& layout, const Recipe& recipe, const ReadPictures
 std::string Blocker(const Layout& layout, const Recipe& recipe, bool translate) {
     const fs::path c = layout.Compiler();
     std::vector<fs::path> needed;
-    if (recipe.target == Target::MachO) {
-        needed = {ToolPath(layout, recipe, "clang"), ToolPath(layout, recipe, "ld64.lld"), c / "overrides.txt",
+    if (Unix(recipe.target)) {
+        const char* linker = recipe.target == Target::Elf ? "ld.lld" : "ld64.lld";
+        needed = {ToolPath(layout, recipe, "clang"), ToolPath(layout, recipe, linker), c / "overrides.txt",
                   c / "include" / "cpu" / "x86_ops.h", c / "include" / "cpu" / "x86_context.h", c / "include" / "freestanding" / "cstdint"};
         if (translate)
             for (const fs::path& f : {ToolPath(layout, recipe, "xbe_recomp"), ToolPath(layout, recipe, "buffy_config"), c / "sdk_names.txt",
                                       c / "xdk" / "4432" / "layout.toml"})
                 needed.push_back(f);
+        if (recipe.target == Target::Elf) {
+            // the runtime's library is not in the compiler folder (the host gives its path): its own messages, not the player's download
+            if (recipe.runtime.empty()) return "The runtime library path was not given.";
+            if (!Exists(recipe.runtime)) return "The runtime library was not found at " + U8(recipe.runtime) + ".";
+            for (const fs::path& f : {c / "lib" / "libc.so", c / "lib" / "libm.so"}) needed.push_back(f);
+        }
     } else {
         needed = {layout.Tool("clang"), layout.Tool("lld-link"), layout.Tool("xbe_recomp"), layout.Tool("buffy_config"),
                   c / "sdk_names.txt", c / (fs::path(recipe.library).stem().string() + ".lib"),
@@ -735,7 +762,7 @@ std::string Blocker(const Layout& layout, const Recipe& recipe, bool translate) 
     }
     for (const fs::path& f : needed)
         if (!Exists(f)) {
-            if (recipe.target == Target::MachO) {  // the app's own folder: nothing is extracted, the player has the app again by downloading it
+            if (Unix(recipe.target)) {  // the app's own folder: nothing is extracted, the player has the app again by downloading it
                 std::error_code ec;
                 const std::string what = fs::is_directory(c, ec) ? "compiler/" + U8(f.lexically_relative(c)) : std::string("compiler/");
                 return "The app is incomplete: " + what + " is missing. Download the game again.";
@@ -762,8 +789,9 @@ std::string Blocker(const Layout& layout, const Recipe& recipe, bool translate) 
 DllState CheckDll(const fs::path& dll, const std::string& stamp, std::string* found, Target target) {
     if (!Exists(dll)) return DllState::Missing;
     std::string text, why;
-    const bool read = target == Target::MachO ? macho::ReadExportedText(dll, "X86GameCodeStamp", text, why)
-                                              : pe::ReadExportedText(dll, "X86GameCodeStamp", text, why);
+    const bool read = target == Target::Elf     ? elf::ReadExportedText(dll, "X86GameCodeStamp", text, why)
+                      : target == Target::MachO ? macho::ReadExportedText(dll, "X86GameCodeStamp", text, why)
+                                                : pe::ReadExportedText(dll, "X86GameCodeStamp", text, why);
     if (!read) {
         if (found) *found = why;
         return DllState::Unreadable;
@@ -772,7 +800,7 @@ DllState CheckDll(const fs::path& dll, const std::string& stamp, std::string* fo
     return text == stamp ? DllState::Current : DllState::Stale;
 }
 
-bool WriteAliasResponse(const fs::path& exports_def, const fs::path& overrides, const fs::path& out, AliasStats& stats, std::string& why) {
+bool WriteAliasResponse(const fs::path& exports_def, const fs::path& overrides, const fs::path& out, AliasStats& stats, std::string& why, Target target) {
     stats = {};
     std::ifstream over(overrides);
     if (!over) {
@@ -812,7 +840,9 @@ bool WriteAliasResponse(const fs::path& exports_def, const fs::path& overrides, 
             stats.overridden++;
             continue;
         }
-        text += "-alias _" + impl + " _" + name + "\n";
+        // ld64.lld: "-alias _<impl> _<name>"; ld.lld: "--defsym=<name>=<impl>" (an ELF C name has no underscore added)
+        if (target == Target::Elf) text += "--defsym=" + name + "=" + impl + "\n";
+        else text += "-alias _" + impl + " _" + name + "\n";
         stats.aliased++;
     }
     stats.unused = overridden.size() - seen.size();

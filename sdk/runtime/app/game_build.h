@@ -12,6 +12,8 @@
 //   clang.exe          each source -> .obj, the biggest first, as many at once as the PC has room for
 //   lld-link.exe       the objects + <compiler>\<library>.lib (the executable's import library) -> <library>
 // then the DLL's stamp is read and must be the one the executable expects, and the DLL is moved into place.
+// On Android (Target::Elf) it is the same with ld.lld (run as `-flavor gnu`, the first of the link flags) and a shared library that links against
+// the runtime's own (Recipe::runtime, libmain.so) and the C library's stubs in <compiler>/lib; app/elf_export.h reads the stamp.
 // On macOS (Recipe::target MachO) the tools have no .exe and the link is a dylib's (app/macho_export.h reads the stamp):
 //   clang              each source -> .o (arm64)
 //   ld64.lld           the objects + alias.rsp (WriteAliasResponse) -> <library>.dylib, dynamic_lookup binding the names the executable
@@ -60,13 +62,14 @@ struct Layout {
     fs::path Tool(const char* name) const { return Compiler() / (std::string(name) + ".exe"); }
 };
 
-// what the game's code is built into: a PE DLL (Windows; lld-link) or a Mach-O dylib (macOS; ld64.lld)
-enum class Target { Pe, MachO };
+// what the game's code is built into: a PE DLL (Windows; lld-link), a Mach-O dylib (macOS; ld64.lld) or an ELF shared library (Android; ld.lld)
+enum class Target { Pe, MachO, Elf };
 
 // what the executable knows about its game code
 struct Recipe {
     Target target = Target::Pe;
-    std::string library;        // the DLL's name, Buffy.dll (Buffy.dylib for MachO)
+    std::string library;        // the DLL's name, Buffy.dll (Buffy.dylib for MachO, Buffy.so for Elf)
+    fs::path runtime;           // Elf: the runtime's shared library (libmain.so), which the game's library is linked against: its DT_NEEDED
     std::string config_library; // what game.toml's `library` says, when that is not `library` (Buffy.dll, which the recompiler's exports.def and the dylib share)
     std::string stamp;          // what the DLL's X86GameCodeStamp must say
     std::string image_stamp;    // the part of it that comes from the image ("image=<hash> symbols=<hash>"), which the sources must say too
@@ -155,11 +158,12 @@ Outcome BuildFromSources(const Layout& layout, const Recipe& recipe, const fs::p
 enum class DllState { Missing, Current, Stale, Unreadable };
 DllState CheckDll(const fs::path& dll, const std::string& stamp, std::string* found = nullptr, Target target = Target::Pe);
 
-// macOS: the response file for the dylib's link. In a Mach-O dylib a weak definition always beats the executable's override, so the
+// macOS and Android: the response file for the library's link. In a Mach-O dylib a weak definition always beats the executable's override, so the
 // generated code defines no weak name (X86_WEAK_FUNC in cpu/x86_ops.h expands to nothing there) and the link gives each recompiled
 // function its name as an alias of its body instead: "-alias ___imp__sub_X _sub_X", for every `__imp__sub_X` that exports.def lists
 // except the names the executable overrides (one name a line in `overrides`, as sdk/host/list_overrides.sh writes it from the built
 // executable). A function that is overridden keeps its name undefined in the dylib, which binds to the executable when it is loaded.
+// Android (Target::Elf) is the same with ld.lld's form of an alias, "--defsym=sub_X=__imp__sub_X", and the runtime's shared library for the executable.
 // (44 thousand lines: on the command line they would pass the argument limit.)
 struct AliasStats {
     size_t listed = 0;      // recompiled functions in exports.def
@@ -167,7 +171,8 @@ struct AliasStats {
     size_t aliased = 0;     // lines written
     size_t unused = 0;      // overrides that exports.def does not list (names this image lacks)
 };
-bool WriteAliasResponse(const fs::path& exports_def, const fs::path& overrides, const fs::path& out, AliasStats& stats, std::string& why);
+bool WriteAliasResponse(const fs::path& exports_def, const fs::path& overrides, const fs::path& out, AliasStats& stats, std::string& why,
+                        Target target);
 
 // the last bytes of a text file, from a whole line: where a tool's error is
 std::string LogTail(const fs::path& log, size_t bytes);

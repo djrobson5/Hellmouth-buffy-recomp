@@ -5,7 +5,7 @@
 // tools/sim_first_start.sh builds it and drives it.
 //
 //   first_start_check --app <folder with compiler/> --data <data folder> --game <disc image or folder with Default.xbe>
-//       [--slots N] [--stop-after N] [--abi <token>] [--pictures N] [--check] [--print-stamp] [--sources <folder>]
+//       [--slots N] [--stop-after N] [--abi <token>] [--pictures N] [--check] [--print-stamp] [--sources <folder>] [--runtime <libmain.so>]
 //   --check        only say whether the DLL is current (exit 0 current, 1 not)
 //   --stop-after   cancel after N files are compiled (a closed window)
 //   --abi          pretend the executable has another ABI token (an update)
@@ -15,6 +15,7 @@
 //   --sources      compile and link the sources in <folder> (tools/regen.sh's generated/game) and nothing else, with no disc: the build
 //                  of the game's code for a macOS host (sdk/host/build.sh --game-code-dylib, which compiles this with its own
 //                  game_code_flags.h, that of a Mach-O dylib). --game is not needed.
+//   --runtime      Android's (a game_code_flags.h of an ELF shared library): the runtime library the game's library is linked against and loaded with
 // Prints what --prepare prints ("progress <0 to 1> <text>" lines) on stdout and "error: <step>: <reason>" on stderr.
 #include <cstdio>
 #include <cstdlib>
@@ -100,7 +101,7 @@ bool ReadPictureFiles(const fs::path& game, gamebuild::PictureInputs& in, std::s
 }  // namespace
 
 int main(int argc, char** argv) {
-    fs::path app, data, game, sources;
+    fs::path app, data, game, sources, runtime;
     size_t slots = 4;
     long stop_after = -1;
     bool check_only = false, print_stamp = false;
@@ -113,6 +114,7 @@ int main(int argc, char** argv) {
         else if (a == "--data") data = next();
         else if (a == "--game") game = next();
         else if (a == "--sources") sources = next();
+        else if (a == "--runtime") runtime = next();
         else if (a == "--slots") slots = size_t(std::atol(next().c_str()));
         else if (a == "--stop-after") stop_after = std::atol(next().c_str());
         else if (a == "--abi") abi = next();
@@ -125,13 +127,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (app.empty() || data.empty() || (game.empty() && sources.empty())) {
-        std::fprintf(stderr, "usage: first_start_check --app <folder> --data <folder> --game <disc image> [--slots N] [--stop-after N] [--abi token] [--check] [--sources folder]\n");
+        std::fprintf(stderr, "usage: first_start_check --app <folder> --data <folder> --game <disc image> [--slots N] [--stop-after N] [--abi token] [--check] [--sources folder] [--runtime library]\n");
         return 2;
     }
     gamebuild::Layout layout{fs::absolute(app), fs::absolute(data), fs::absolute(data) / "logs"};
     gamebuild::Recipe recipe = gamecode::Recipe(slots);
     if (pictures >= 0) recipe.pictures = pictures;
     if (!sources.empty()) recipe.pictures = 0;  // no disc: no pictures
+    if (!runtime.empty()) recipe.runtime = fs::absolute(runtime);
     gamebuild::ReadPictures read_pictures = [&](gamebuild::PictureInputs& in, std::string& why) { return ReadPictureFiles(game, in, why); };
     if (!abi.empty()) {  // an update that changed the ABI: the stamp and the compile's token say so
         auto swap = [&](std::string& s) {

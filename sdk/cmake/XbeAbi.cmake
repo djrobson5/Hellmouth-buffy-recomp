@@ -27,7 +27,8 @@ function(xbe_abi_inputs sdk_dir source_dir game_dir depends)
 endfunction()
 
 # Computes the token and writes <code_dir>/abi_inputs.txt and <code_dir>/game_code_flags.h (the files are not touched when they
-# would not change). platform: windows (llvm-mingw, a PE DLL) or macos (arm64, a Mach-O dylib for macOS 13). In the caller's scope:
+# would not change). platform: windows (llvm-mingw, a PE DLL), macos (arm64, a Mach-O dylib for macOS 13) or android (arm64, an ELF shared
+# library for API 30, built on the phone with the NDK's target and the compiler of tools/android/build_toolchain.sh). In the caller's scope:
 #   abi_token                  abi<32 hex>
 #   compile_flags, link_flags  the flags of the first start (compile_flags with -DXBE_GAME_CODE_ABI=<token>)
 #   headers, freestanding, override_dirs, abi_files   as xbe_abi_inputs
@@ -46,8 +47,17 @@ function(xbe_abi_write platform sdk_dir source_dir game_dir code_dir depends)
         set(compile_flags "-target arm64-apple-macos13 -std=c++20 -O2 -fno-strict-aliasing -nostdinc -nostdinc++ -w -DNDEBUG -DX86_GAME_CODE")
         set(link_flags "-dylib -arch arm64 -platform_version macos 13.0 13.0 -undefined dynamic_lookup")
         set(flags_extra "#define XBE_GAME_CODE_MACHO 1\n")
+    elseif(platform STREQUAL "android")
+        # as macOS's: no sysroot, the code is compiled against the freestanding headers alone. -fPIC for a shared library; no outline atomics
+        # (the __aarch64_cas4_acq_rel family is a compiler-rt helper that the library would then need from somewhere). Its undefined names
+        # bind to the runtime's shared library (libmain.so, a DT_NEEDED the link gives it), the C library and libm; ld.lld is run as
+        # `-flavor gnu` (the Android build of lld has no other name to tell its kind by); the library's name (-soname), the alias file,
+        # the output and the inputs go on the link line when it is run (app/game_build.cpp)
+        set(compile_flags "-target aarch64-linux-android30 -std=c++20 -O2 -fno-strict-aliasing -fPIC -mno-outline-atomics -nostdinc -nostdinc++ -w -DNDEBUG -DX86_GAME_CODE")
+        set(link_flags "-flavor gnu -shared --no-undefined -Bsymbolic --eh-frame-hdr --hash-style=gnu -z noexecstack -z max-page-size=16384")
+        set(flags_extra "#define XBE_GAME_CODE_ELF 1\n")
     else()
-        message(FATAL_ERROR "xbe_abi_write: platform is windows or macos, not '${platform}'")
+        message(FATAL_ERROR "xbe_abi_write: platform is windows, macos or android, not '${platform}'")
     endif()
     set(abi_text "xbe-game-code-abi 1\ncompile ${compile_flags}\nlink ${link_flags}\n")
     foreach(f ${abi_files})

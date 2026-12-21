@@ -1,5 +1,5 @@
 #pragma once
-// Starting and waiting on the build's programs on a POSIX system (macOS): the gamebuild::Runner that tools/first_start_check.cpp (the
+// Starting and waiting on the build's programs on a POSIX system (macOS, and Android for the build on the phone): the gamebuild::Runner that tools/first_start_check.cpp (the
 // check of the Windows first start, and the development build of the game's code dylib) and the Mac host's first start
 // (sdk/host/first_start.cpp) share. Their output and the build's own notes go to the build log (compile.log). Header only.
 //
@@ -8,7 +8,9 @@
 // (process id and start time, which tell a program of ours from a process that only has the same number later), and the next runner built
 // over the same file ends the groups an earlier, killed build left running. The caller holds the build's lock then.
 #include <fcntl.h>
+#ifdef __APPLE__
 #include <libproc.h>
+#endif
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -18,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -26,6 +29,32 @@
 extern char** environ;
 
 namespace gamebuild {
+
+// when a process started, as a number pair that tells it from another that has its pid later (macOS: its start time; elsewhere /proc's, in ticks);
+// false when it is not there
+inline bool ProcessStart(pid_t pid, int64_t& sec, int64_t& usec) {
+#ifdef __APPLE__
+    proc_bsdinfo info{};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != int(sizeof info)) return false;
+    sec = int64_t(info.pbi_start_tvsec);
+    usec = int64_t(info.pbi_start_tvusec);
+    return true;
+#else
+    std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    std::getline(f, line);
+    const size_t name_end = line.rfind(')');  // "pid (name) state ...": the name may hold anything
+    if (name_end == std::string::npos) return false;
+    std::istringstream rest(line.substr(name_end + 1));
+    std::string field;
+    for (int i = 3; i <= 21; i++) rest >> field;  // state is field 3, starttime the 22nd
+    long long ticks = 0;
+    if (!(rest >> ticks)) return false;
+    sec = ticks;
+    usec = 0;
+    return true;
+#endif
+}
 
 class PosixRunner : public Runner {
 public:
@@ -52,6 +81,8 @@ public:
         std::vector<char*> argv;
         for (std::string& s : storage) argv.push_back(s.data());
         argv.push_back(nullptr);
+        pid_t pid = 0;
+#ifdef __APPLE__
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addchdir_np(&actions, cwd.c_str());
@@ -67,7 +98,6 @@ public:
         posix_spawnattr_setsigdefault(&attr, &defaults);
         posix_spawnattr_setpgroup(&attr, 0);
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
-        pid_t pid = 0;
         int error = posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(), environ);
         posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attr);
@@ -75,13 +105,48 @@ public:
             why = std::strerror(error);
             return 0;
         }
+#else
+        // bionic has no posix_spawn_file_actions_addchdir_np below API 34: the same by hand
+        int pipe_fds[2];
+        if (pipe2(pipe_fds, O_CLOEXEC) != 0) {
+            why = std::strerror(errno);
+            return 0;
+        }
+        pid = fork();
+        if (pid == 0) {
+            setpgid(0, 0);
+            signal(SIGPIPE, SIG_DFL);
+            int null = open("/dev/null", O_RDONLY);
+            if (chdir(cwd.c_str()) != 0 || null < 0 || dup2(null, 0) < 0 || dup2(fd_, 1) < 0 || dup2(fd_, 2) < 0) {
+                int e = errno;
+                (void)!write(pipe_fds[1], &e, sizeof e);
+                _exit(127);
+            }
+            if (null > 2) close(null);  // stdin is a copy now: the tool does not inherit the original
+            execv(program.c_str(), argv.data());
+            int e = errno;
+            (void)!write(pipe_fds[1], &e, sizeof e);
+            _exit(127);
+        }
+        close(pipe_fds[1]);
+        int error = 0;
+        bool failed = pid < 0;
+        if (!failed) {  // the pipe closes at a good exec
+            ssize_t got;
+            do got = read(pipe_fds[0], &error, sizeof error);
+            while (got < 0 && errno == EINTR);
+            failed = got == ssize_t(sizeof error);
+        }
+        close(pipe_fds[0]);
+        if (failed) {
+            if (pid > 0) waitpid(pid, nullptr, 0);
+            why = std::strerror(pid < 0 ? errno : error);
+            return 0;
+        }
+#endif
         Child child;
         child.id = next_++;
-        proc_bsdinfo info{};
-        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == int(sizeof info)) {
-            child.sec = int64_t(info.pbi_start_tvsec);
-            child.usec = int64_t(info.pbi_start_tvusec);
-        }
+        ProcessStart(pid, child.sec, child.usec);
         running_[pid] = child;
         SaveChildren();
         return child.id;
@@ -152,9 +217,9 @@ private:
         int ended = 0;
         while (f >> pid >> sec >> usec) {
             if (pid <= 1 || pid_t(pid) == getpgrp() || pid_t(pid) == getpid()) continue;
-            proc_bsdinfo info{};
-            const bool alive = proc_pidinfo(pid_t(pid), PROC_PIDTBSDINFO, 0, &info, sizeof info) == int(sizeof info);
-            if (alive && (static_cast<long long>(info.pbi_start_tvsec) != sec || static_cast<long long>(info.pbi_start_tvusec) != usec)) continue;
+            int64_t start_sec = 0, start_usec = 0;
+            const bool alive = ProcessStart(pid_t(pid), start_sec, start_usec);
+            if (alive && (static_cast<long long>(start_sec) != sec || static_cast<long long>(start_usec) != usec)) continue;
             if (alive && getpgid(pid_t(pid)) != pid_t(pid)) continue;
             if (kill(-pid_t(pid), SIGKILL) == 0) ended++;
         }

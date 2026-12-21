@@ -3,7 +3,7 @@
 // (game_code_flags.h, one place for them) and the image the recompiler wrote (image_symbols.h), made into the stamp a DLL for
 // this executable and this game must say. Included by app/game_code.cpp, by tools/first_start_check.cpp (the Mac check of the Windows
 // first start, and the Mac build of the game's code dylib), and by the macOS host's game code loader (sdk/host/main.cpp).
-// game_code_flags.h says which: it defines XBE_GAME_CODE_MACHO when its flags build a Mach-O dylib.
+// game_code_flags.h says which: it defines XBE_GAME_CODE_MACHO when its flags build a Mach-O dylib, XBE_GAME_CODE_ELF an ELF shared library.
 #include <filesystem>
 #include <string>
 
@@ -40,7 +40,12 @@ inline constexpr int kPicturesRecipe = 1;
 inline gamebuild::Recipe Recipe(size_t slots) {
     gamebuild::Recipe r;
     r.library = IMAGE_LIBRARY;
-#ifdef XBE_GAME_CODE_MACHO
+#if defined(XBE_GAME_CODE_ELF)
+    // the recompiler's config names Buffy.dll (it writes exports.def for it); the Android build of that code is Buffy.so
+    r.target = gamebuild::Target::Elf;
+    r.config_library = IMAGE_LIBRARY;
+    r.library = std::filesystem::path(IMAGE_LIBRARY).stem().string() + ".so";
+#elif defined(XBE_GAME_CODE_MACHO)
     // the recompiler's config names Buffy.dll (it writes exports.def for it); the macOS build of that code is Buffy.dylib
     r.target = gamebuild::Target::MachO;
     r.config_library = IMAGE_LIBRARY;
