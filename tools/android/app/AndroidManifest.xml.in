@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Android app's manifest, a template: tools/android/package_android.sh replaces the upper case names between two at signs below, and fails
+     if one is left. The names:
+       APPLICATION_ID  org.xboxsdk.t<title id>, the Mac app's bundle ID scheme (a segment can't start with a digit, hence the t); permanent once released
+       VERSION_CODE    made from the game's version so that it always rises (see the script)
+       VERSION_NAME    the game's version
+       LABEL           the game's short title, as the Mac app's CFBundleName
+       DEBUGGABLE      false, except in a build made with the debuggable option
+     The classes are in the Java package org.xboxsdk.greenlight (tools/android/app/java), which any Greenlight game's app can share, so they are named
+     in full here: the application ID is the game's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="@APPLICATION_ID@"
+    android:versionCode="@VERSION_CODE@"
+    android:versionName="@VERSION_NAME@"
+    android:installLocation="auto">
+
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />
+
+    <!-- nothing here is required: a device without Vulkan 1.1 or a gamepad still installs it (the game says why it can't start) -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- extractNativeLibs: SDL opens libmain.so by its path in the app's native library folder, the first start links the game's code against it,
+         and it runs the compiler and the tools (libclang.so, liblld.so, libxbe_recomp.so, libbuffy_config.so) from there too -->
+    <application
+        android:label="@LABEL@"
+        android:icon="@mipmap/ic_launcher"
+        android:debuggable="@DEBUGGABLE@"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:allowBackup="false"
+        android:enableOnBackInvokedCallback="false"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+        android:hardwareAccelerated="true">
+
+        <!-- the game: two twin activities in two processes (a level load starts the other one, GameBase.relaunch) -->
+        <activity
+            android:name="org.xboxsdk.greenlight.GameA"
+            android:process=":a"
+            android:label="@LABEL@"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="standard"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:preferMinimalPostProcessing="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="org.xboxsdk.greenlight.GameB"
+            android:process=":b"
+            android:label="@LABEL@"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="standard"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:preferMinimalPostProcessing="true"
+            android:exported="false" />
+    </application>
+</manifest>
