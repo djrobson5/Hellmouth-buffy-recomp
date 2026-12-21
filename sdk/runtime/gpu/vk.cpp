@@ -4773,6 +4773,13 @@ void VkBackend::BlitToScreen(VkCommandBuffer cb, Target* front, uint32_t index) 
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstOffsets[0] = {x0, y0, 0};
         blit.dstOffsets[1] = {x0 + w, y0 + h, 1};
+        // the clear above and the blit both write the window's image: ordered, or the clear may land over the picture (sync validation's
+        // WRITE_AFTER_WRITE; the barrier ToLayout made for the front buffer is that image's alone)
+        VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+        g_perf.barriers++;
         vkCmdBlitImage(cb, front->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images_[index],
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     }
