@@ -484,11 +484,18 @@ private:
     VkDescriptorSetLayout draw_set_layout_ = VK_NULL_HANDLE;  // the draws' set: b0 and b1 as dynamic uniform buffers
     VkPipelineLayout draw_pipe_layout_ = VK_NULL_HANDLE;
     bool PresentFrame(const Surface& front);
+#ifdef __ANDROID__
+    bool EnsureSurface();
+#endif
     void LogFrame();
 
     std::string error_;
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+#ifdef __ANDROID__
+    bool surface_lost_ = false;   // acquire or present said VK_ERROR_SURFACE_LOST_KHR: the window's surface is gone
+    bool surface_stale_ = false;  // the app was away (no window, or in the background) since the surface was made: it is made again
+#endif
     VkPhysicalDevice gpu_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
@@ -5020,8 +5027,47 @@ void VkBackend::Present(const Surface& front) {
     MaybeSavePipelineCache();  // between frames, on the thread that draws
 }
 
+#ifdef __ANDROID__
+// Android takes the window away when the app goes to the background and gives a new one on return: the surface made from the old one is dead
+// then (its acquire and present fail with VK_ERROR_SURFACE_LOST_KHR, over and over). While the app is away the picture is not drawn: a frame
+// the title presents on its own is dropped (it is about to wait in app::Hold, as Paused is true), and the one it presents from Hold waits
+// here, in the app's own thread that presents, until the app is back in front with a window. Then the swapchain and the surface are
+// destroyed and a surface is made from the new window (the swapchain after it, below). True: the surface is good, and the frame goes on.
+bool VkBackend::EnsureSurface() {
+    const bool away = app::InBackground() || !app::AndroidWindow();
+    if (away) surface_stale_ = true;
+    if (!away && !surface_stale_ && !surface_lost_) return true;
+    if (away) {
+        if (!app::Held()) {
+            Submit(false);  // the frame's work still goes to the GPU
+            return false;
+        }
+        Submit(true);
+        LOGR("vulkan: no window to present to (the app is in the background): the game waits");
+        auto t0 = PerfClock::now();
+        if (!app::WaitForeground()) return false;  // the app is ending
+        LOGR("vulkan: the window is back after %.1f s", PerfMs(t0) / 1000.0);
+    }
+    Submit(true);
+    vkDeviceWaitIdle(device_);
+    DestroySwapchain();  // the old one belongs to the dead surface: no oldSwapchain across surfaces
+    if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
+    surface_ = VK_NULL_HANDLE;
+    if (!CreateSurface()) {
+        LOG_FIRST(4, "vulkan: a surface could not be made for the new window: %s", error_.c_str());
+        return false;  // still stale: tried again at the next frame, once there is a window
+    }
+    surface_stale_ = surface_lost_ = false;
+    LOGR("vulkan: new surface for the window; the swapchain follows");
+    return true;
+}
+#endif
+
 bool VkBackend::PresentFrame(const Surface& front) {
     if (lost_ || !device_) return false;
+#ifdef __ANDROID__
+    if (!EnsureSurface()) return false;
+#endif
     // the window resized, minimised or v-sync changed in the menu: a new swapchain
     if (!swap_ || vsync_ != app::Get().vsync) {
         Submit(true);
@@ -5074,6 +5120,14 @@ bool VkBackend::PresentFrame(const Surface& front) {
         if (!CreateSwapchain()) LOG_FIRST(4, "vulkan: the swapchain could not be made again: %s", error_.c_str());
         return false;
     }
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR) {  // the window went before the app's pause was seen (the UI thread does not wait for it)
+        LOGR("vulkan: the surface is lost (acquire)");
+        Submit(false);
+        surface_lost_ = true;
+        return false;
+    }
+#endif
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         LOG_FIRST(4, "vulkan: vkAcquireNextImageKHR failed (%s)", ResultName(r));
         Submit(false);
@@ -5138,6 +5192,13 @@ bool VkBackend::PresentFrame(const Surface& front) {
 #ifdef __ANDROID__
     // VK_SUBOPTIMAL_KHR is what a panel the compositor turns for us gives every frame (see CreateSwapchain); a new swapchain would be no better
     if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS;
+#endif
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR) {
+        LOGR("vulkan: the surface is lost (present)");
+        surface_lost_ = true;
+        return false;
+    }
 #endif
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
         vkDeviceWaitIdle(device_);

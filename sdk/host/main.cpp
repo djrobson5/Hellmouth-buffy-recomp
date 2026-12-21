@@ -20,12 +20,14 @@
 #include <atomic>
 #include <cmath>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -584,6 +586,44 @@ void* Window() { return g_window; }
 #ifdef __ANDROID__
 void* AndroidWindow() {
     return g_window ? SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr) : nullptr;
+}
+
+// Home, the recents screen or a call: Android pauses the activity and then takes the window away (SDL nulls the pointer above on the UI thread,
+// at once), and gives a new one on return. SDL's own thread sees the pause first (EventWatch in this file) and sets this; the renderer
+// (gpu/vk.cpp) stops presenting, and its thread waits in WaitForeground until there is a picture to draw to again.
+namespace {
+std::atomic<bool> g_background{false}, g_ending{false};
+std::mutex g_background_lock;
+std::condition_variable g_background_changed;
+}  // namespace
+
+bool InBackground() { return g_background.load(); }
+
+void SetBackground(bool background) {
+    {
+        std::lock_guard lock(g_background_lock);
+        g_background = background;
+    }
+    g_background_changed.notify_all();
+}
+
+void AppEnding() {
+    {
+        std::lock_guard lock(g_background_lock);
+        g_ending = true;
+    }
+    g_background_changed.notify_all();
+}
+
+void* WaitForeground() {
+    void* window = nullptr;
+    std::unique_lock lock(g_background_lock);
+    // the timeout is only a net under the notify (a wake that came between the check and the wait); the thread sleeps otherwise
+    while (!g_background_changed.wait_for(lock, std::chrono::milliseconds(250), [&] {
+        return g_ending.load() || kernel::g_relaunching.load() || (!g_background.load() && (window = AndroidWindow()) != nullptr);
+    })) {
+    }
+    return g_ending.load() || kernel::g_relaunching.load() ? nullptr : window;
 }
 #endif
 void* MetalLayer() { return g_metal_layer; }
@@ -1288,6 +1328,29 @@ std::optional<int> Keep() {
 }
 
 #ifdef __ANDROID__
+// SDL does not queue the app's lifecycle events: it calls the watchers with them, on the thread that pumps events (the one in main's loop) and
+// as the activity is paused, before that thread blocks until the activity is resumed (SDL_HINT_ANDROID_BLOCK_ON_PAUSE, left at its default)
+bool EventWatch(void*, SDL_Event* e) {
+    switch (e->type) {
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+            LOGR("android: the app goes to the background, the game waits");
+            app::SetBackground(true);
+            logx::Flush();  // the loop that flushes once a second is about to stop with the thread
+            break;
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+            LOGR("android: the app is back in front");
+            app::SetBackground(false);
+            break;
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_TERMINATING:
+            app::AppEnding();
+            break;
+        default:
+            break;
+    }
+    return true;
+}
+
 // A level load on Android (kernel::Relaunch): a process can't exec itself here, so the activity of this process starts the other of the two
 // (GameA in process :a, GameB in :b; GameBase.java) with this one's arguments and --relaunched as its Intent's extras, and this process
 // ends. The next one is a fresh process: nothing of this one's environment goes with it, which is why the flag is an argument.
@@ -1398,6 +1461,9 @@ int main(int argc, char** argv) {
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO))
         Fail(kExitNoD3D12, L"The window couldn't be opened: " + std::filesystem::path(SDL_GetError()).wstring());
+#ifdef __ANDROID__
+    SDL_AddEventWatch(EventWatch, nullptr);
+#endif
     int v = SDL_GetVersion();
     LOGR("SDL %d.%d.%d, %s", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v), SDL_GetCurrentVideoDriver());
 

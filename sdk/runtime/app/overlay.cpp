@@ -395,7 +395,12 @@ bool KeyCaptureDown(uint32_t vk, bool repeat) {
     if (r.consumed && !repeat && m.NoteBad() && !m.Note(now).empty()) LOGR("menu: key refused: %s", m.Note(now).c_str());
     return r.consumed;
 }
+#ifdef __ANDROID__
+// the game does not run while the app is away: the title's thread waits at its next Swap (Hold), the guest's clocks stopped and the sound silent
+bool Paused() { return g_open.load() || (Get().pause_unfocused && !g_focus.load()) || InBackground(); }
+#else
 bool Paused() { return g_open.load() || (Get().pause_unfocused && !g_focus.load()); }
+#endif
 bool Held() { return g_held.load(); }
 bool Muted() { return g_held.load() || (Get().mute_unfocused && !g_focus.load()); }
 

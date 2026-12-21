@@ -334,6 +334,11 @@ void Supervise();
 void* MetalLayer();  // not Windows: the window's CAMetalLayer, null when the window has none (the renderer draws into it)
 #ifdef __ANDROID__
 void* AndroidWindow();  // Android: the window's ANativeWindow, which the renderer's surface is made from (null before the window is up)
+bool InBackground();    // Android: the activity is paused (Home, recents): the window is going or gone
+void SetBackground(bool background);  // host: SDL's thread, as the activity is paused and resumed
+void AppEnding();                     // host: the app is being closed (wakes WaitForeground)
+// the renderer's thread, with the game held (Paused): waits until the app is in front with a window, which is then returned; null if the app ends
+void* WaitForeground();
 #endif
 void KeepScreenHeadroom();  // not Windows: after each swapchain is made (host::LayerKeepHeadroom says why)
 extern std::atomic<uint32_t> g_pixel_height;  // not Windows: the window's height in the screen's own pixels, for the render scale
