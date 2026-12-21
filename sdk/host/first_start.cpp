@@ -9,8 +9,9 @@
 // current ends the run (kExitNoGameCode, kExitStaleGameCode), as on Windows.
 // On Android (game_code_flags.h says XBE_GAME_CODE_ELF) it is the same build with the phone's own clang and lld: the tools are the lib<name>.so files of
 // the app's native library folder (where libmain.so, this program, was loaded from), the compiler's data files are what the app unpacked from its assets
-// into its internal files folder, and the game's code is built and kept there too (app::CodeDir). Nobody is asked anything and no window shows the
-// progress (host_android.cpp): each stage, with its time, is a line of the log, and so of logcat.
+// into its internal files folder, and the game's code is built and kept there too (app::CodeDir). Nobody is asked about the disc here, and the progress is
+// the activity's own views over the SDL surface (host_android.cpp), with the player's Back or Stop asking whether to stop, as the Mac's window does; a
+// failure is a message box in words for a phone, and each stage, with its time, is a line of the log, and so of logcat.
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -42,6 +43,9 @@
 #include "kernel/disc.h"
 
 namespace app {
+
+bool g_build_stopped = false;
+bool GameCodeBuildStopped() { return g_build_stopped; }
 
 void PrintOut(const std::string& line) {
     std::fputs((line + "\n").c_str(), stdout);
@@ -177,20 +181,31 @@ std::string TimeLeftText() {
     return "About " + std::to_string(minutes) + (minutes == 1 ? " minute left" : " minutes left");
 }
 
-// the player's text for a failure: the step, what happened, what to try, and the last lines of the log, where a tool's own error is
+// the player's text for a failure: the step, what happened, what to try, and the last lines of the log, where a tool's own error is. On a phone
+// the box is short (the tool's own lines are in the log and in logcat)
 std::string FailureText(const gb::Layout& layout, const gb::Failure& failure) {
     std::string text = "Getting the game ready failed.\n\n" + failure.step + ": " + failure.reason;
     if (!failure.hint.empty()) text += "\n\n" + failure.hint;
+#ifdef XBE_GAME_CODE_ELF
+    text += "\n\nThe details are in " + layout.Log().filename().string() + " in the app's logs folder.";
+#else
     if (std::string tail = gb::LogTail(layout.Log(), 1500); !tail.empty()) text += "\n\nThe last lines of the log:\n\n" + tail;
     text += "\n\nThe full details are in " + layout.Log().string() + ".";
+#endif
     return text;
 }
 
 void ShowMessage(const std::string& text) {
-    if (Args().no_dialogs) {  // an Android app: nobody is asked (its wording for a failure is not made yet), the text is in the log
+#ifdef XBE_GAME_CODE_ELF
+    // An Android app sets no_dialogs, which means that nobody is asked a question of the game's own (a level's restart is quiet): a failure of the first
+    // start is still told. (BuildWithWindow is not reached by a quiet start.)
+    LOGE("Game code: %s", text.c_str());
+#else
+    if (Args().no_dialogs) {  // nobody is there: the text is in the log
         LOGE("Game code: %s", text.c_str());
         return;
     }
+#endif
     static const std::string title = Narrow(kGame.title);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr);
 }
@@ -236,7 +251,10 @@ Result BuildWithWindow(const GameFiles& game, const gb::Layout& layout, const gb
     // no window shows the build here: each stage, and how far into the build it began, is a line of the log (and of logcat)
     const int64_t build_began = NowMs();
     std::atomic<int> logged_stage{-1};
+    std::atomic<uint32_t> logged_reruns{0};
     g_progress.changed = [&] {
+        if (const uint32_t reruns = g_progress.killed_reruns; logged_reruns.exchange(reruns) != reruns)
+            LOGW("Game code: the system killed a compiler or tool (signal 9): run again, %u time%s so far", reruns, reruns == 1 ? "" : "s");
         const int stage = int(g_progress.stage.load());
         if (logged_stage.exchange(stage) != stage)
             LOGR("Game code: stage %d of %d, %s (%.1f s into the build)", stage + 1, int(gb::Stage::Done) + 1, g_progress.Text().c_str(),
@@ -257,8 +275,13 @@ Result BuildWithWindow(const GameFiles& game, const gb::Layout& layout, const gb
         if (host::ProgressCloseRequested() &&
             host::ProgressAskStop(title, "Stop getting the game ready? What is done so far is kept, and the next start carries on."))
             g_progress.cancel = true;
+#ifdef XBE_GAME_CODE_ELF
+        host::ProgressShow("Getting the game ready for this device. This takes a few minutes.", g_progress.Text(),
+                           g_progress.Fraction(), TimeLeftText());
+#else
         host::ProgressShow("Getting the game ready for this Mac. This takes a few minutes.", g_progress.Text(), g_progress.Fraction(),
                            TimeLeftText());
+#endif
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     worker.join();
@@ -371,7 +394,15 @@ bool PrepareGameCode(const GameFiles& game) {
             case Result::Cancelled:
                 LOGR("Exit: the player stopped the build of the game's code");
                 logx::Flush();
+#ifdef XBE_GAME_CODE_ELF
+                // not _Exit: the activity is still in front, and what Android does with a process that dies under it is not known here (it may start it
+                // again). SDL_main returns instead (main.cpp, by GameCodeBuildStopped), which finishes the activity (GameBase then ends the process), and the
+                // next start carries on with the objects that are kept
+                g_build_stopped = true;
+                return false;
+#else
                 std::_Exit(kExitOk);
+#endif
             case Result::Failed:
                 return false;
         }

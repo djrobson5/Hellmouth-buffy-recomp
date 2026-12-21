@@ -564,8 +564,13 @@ void Fail(int code, const std::wstring& message) {
         std::ofstream(log, std::ios::binary | (owned ? std::ios::trunc : std::ios::app)) << "FAILED: " << text << "\n";
         if (lock >= 0) close(lock);  // the lock goes with it
     }
-    // SDL's message boxes are the first thread's, and guest threads fail too: this waits for it to show one
+    // SDL's message boxes are the first thread's, and guest threads fail too: this waits for it to show one. An Android app sets no_dialogs (it asks
+    // nothing of its own), but a run that ends is still told: otherwise the player is left with a black screen and an app that is gone
+#ifdef __ANDROID__
+    if (true)
+#else
     if (!Args().no_dialogs)
+#endif
         SDL_RunOnMainThread(
             [](void* p) {
                 static const std::string title = Narrow(kGame.short_title);
@@ -1377,7 +1382,7 @@ int main(int argc, char** argv) {
 #ifdef XBE_GAME_CODE_DLL
     // the code is built from the player's disc at the first start (and again after an update), behind a progress window; --game-code names
     // a dylib of one's own (development) and builds nothing
-    if (g_game_code.empty() && !PrepareGameCode(game)) return kExitNoGameCode;
+    if (g_game_code.empty() && !PrepareGameCode(game)) return GameCodeBuildStopped() ? kExitOk : kExitNoGameCode;
     {
         std::wstring problem;
         int code = 0;
