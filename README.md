@@ -1,6 +1,6 @@
 # Hellmouth
 
-*Buffy the Vampire Slayer* (Xbox, 2002), running natively on Apple Silicon Macs. Bring your own disc.
+*Buffy the Vampire Slayer* (Xbox, 2002), running natively on Apple Silicon Macs, Windows and Android. Bring your own disc.
 
 Hellmouth is a static recompilation, not an emulator. The game's x86 code is translated to C++ ahead of time and built into
 a Mac program, and the Xbox kernel and libraries are implemented on the Mac. It also adds something the original never had:
@@ -47,6 +47,9 @@ Not proven yet:
   Home, an Intel CPU and an NVIDIA RTX 4050 laptop GPU: the first start built the game from the disc in a couple of minutes, the
   game played, and achievements were earned. Other GPUs (AMD, Intel) are untested, and so is the D3D12 renderer. Missing there for
   now, compared with the Mac: 120 fps (and F6) and mid-level checkpoints (the setting does nothing on Windows yet).
+- **Android:** new in 0.6.0 (see "Installing it on Android"). Tried on a Retroid Pocket 5 (Snapdragon 865, Android 13) and a Pixel 9a
+  (Tensor G4, Android 17): the first start built the game on the device, the opening level played at about 60 frames a second, with the
+  touch controls and the Retroid's built-in controls. Bluetooth and USB controllers, other devices and achievements on Android are untested.
 
 Levels are very dark near the camera, with hard-edged shadows. That's the game's own lighting, and it matches footage of the
 game. The game's Brightness slider (Options, Display) lifts it.
@@ -98,6 +101,25 @@ You need Windows 10 or 11 (64 bit) and a disc image (.iso) of the USA release ma
 for your disc image, builds the game from it and starts it, and keeps it up to date. It keeps everything the game writes, the saves
 (`hdd\E`), `achievements.txt`, `settings.toml`, `logs\` and the built game, in a folder named `recompdata` inside the game's folder, and an
 update leaves that folder alone. The launcher's page for the game has the common settings; the game's own menu (F10) has the rest.
+
+## Installing it on Android
+
+You need a 64-bit ARM phone or handheld with Android 11 or later and Vulkan 1.1, and a disc image (.iso) of the USA release stored on the
+device itself (not in a cloud folder).
+
+1. Download `Hellmouth-<version>-android-arm64.apk` from [Releases](https://github.com/djrobson5/Hellmouth-buffy-recomp/releases/latest)
+   on the device and open it. Android asks you to allow installs from the app you downloaded it with the first time; allow it, then install.
+2. Open Buffy and choose your disc image in the file picker. The app reads it where it is, so leave it there.
+3. Wait while the first start builds the game on the device (about 4 to 5 minutes on a Retroid Pocket 5, once). If you leave the app,
+   the build pauses and carries on when you come back. Then the game starts, and the app offers once to add a home-screen shortcut with
+   the game's logo.
+
+Without a controller, the buttons are drawn on the screen: both sticks (they appear where your thumb lands), the face buttons, the
+triggers, Black, White, Start and Back, and a menu button in the corner that opens the settings menu. They hide when you use a
+controller, and a tap brings them back; their size and opacity are on the menu's Controls page. There is no on-screen D-pad.
+
+Saves, settings and achievements are in `Android/data/org.xboxsdk.t45410012/files`, reachable over USB. Uninstalling the app deletes
+them; installing a newer version over it keeps them.
 
 ## Building it by hand
 
