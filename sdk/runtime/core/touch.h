@@ -46,6 +46,7 @@ public:
 
     void SetScreen(float width, float height);  // the window in pixels
     void SetOptions(const Options& o);
+    void SetTopClear(float fraction);  // the top of the screen the game's HUD needs (GameInfo::onscreen_top_clear): the top row starts below it
     void Finger(int64_t id, Phase phase, float x, float y);
     void PadUsed();             // a real controller was used (a button, or a stick past its dead zone): they hide until the screen is touched
     void SetMenuOpen(bool open);  // the in-game menu is up: nothing is drawn or sent, whatever the fingers do
@@ -82,6 +83,7 @@ private:
     bool listed_[kControlCount] = {};
     Options options_;
     float width_ = 0, height_ = 0;
+    float top_clear_ = 0;  // a fraction of the height
     bool hidden_ = false, menu_open_ = false, menu_request_ = false;
     std::vector<Item> items_;
     std::vector<Finger_> fingers_;

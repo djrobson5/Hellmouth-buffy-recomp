@@ -18,6 +18,14 @@ Controls::Controls(std::vector<Control> list) {
         for (bool& l : listed_) l = true;
 }
 
+void Controls::SetTopClear(float fraction) {
+    const float f = std::clamp(fraction, 0.0f, 0.3f);
+    if (f == top_clear_) return;
+    top_clear_ = f;
+    ReleaseAll();
+    Layout();
+}
+
 void Controls::SetScreen(float width, float height) {
     if (width == width_ && height == height_) return;
     width_ = width;
@@ -71,18 +79,19 @@ void Controls::Layout() {
     const float W = width_, H = height_;
     const float d = std::min(0.115f * H, 0.07f * W) * kSizeScale[int(options_.size)];  // a round button's diameter
     const float mx = 0.065f * H, my = 0.05f * H;                                        // from the screen's sides, top and bottom
+    const float top = std::max(my, top_clear_ * H);                                     // the top row: below the game's HUD
     const float g = 0.15f * d;
     const float c = 1.1f * d;  // centre to centre in the diamond and the cross
     auto add = [&](Control ctl, float x, float y, float w, float h) {
         if (Listed(ctl)) items_.push_back({Shape::kButton, ctl, x, y, w, h});
     };
-    items_.push_back({Shape::kMenu, kControlCount, mx, my, 0.7f * d, 0.7f * d});
+    items_.push_back({Shape::kMenu, kControlCount, mx, top, 0.7f * d, 0.7f * d});
     const float lt_x = mx + 0.7f * d + g;
-    add(kLeftTrigger, lt_x, my, 1.5f * d, 0.8f * d);
-    add(kWhite, lt_x + 1.5f * d + g, my, 1.1f * d, 0.8f * d);
+    add(kLeftTrigger, lt_x, top, 1.5f * d, 0.8f * d);
+    add(kWhite, lt_x + 1.5f * d + g, top, 1.1f * d, 0.8f * d);
     const float rt_x = W - mx - 1.5f * d;
-    add(kRightTrigger, rt_x, my, 1.5f * d, 0.8f * d);
-    add(kBlack, rt_x - g - 1.1f * d, my, 1.1f * d, 0.8f * d);
+    add(kRightTrigger, rt_x, top, 1.5f * d, 0.8f * d);
+    add(kBlack, rt_x - g - 1.1f * d, top, 1.1f * d, 0.8f * d);
     {
         const float cx = W - mx - 1.6f * d, cy = H - my - 1.6f * d;
         add(kA, cx - d / 2, cy + c - d / 2, d, d);

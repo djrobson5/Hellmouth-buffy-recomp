@@ -26,7 +26,11 @@ bool g_touch_screen = false, g_force = false;
 
 // the game's list (GameInfo::onscreen_controls), made at the first use
 touch::Controls& C() {
-    static touch::Controls controls(app::kGame.onscreen_controls);
+    static touch::Controls controls = [] {
+        touch::Controls c(app::kGame.onscreen_controls);
+        c.SetTopClear(app::kGame.onscreen_top_clear);
+        return c;
+    }();
     return controls;
 }
 

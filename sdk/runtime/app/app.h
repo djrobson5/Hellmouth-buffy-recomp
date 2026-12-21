@@ -469,6 +469,9 @@ struct GameInfo {
     // kRightStick; they float under the thumb and are not drawn until held). The SDK lays them out, draws them and turns the fingers into player 1's pad.
     // Empty: the full pad, with the D-pad.
     std::vector<touch::Control> onscreen_controls;
+    // The top of the screen, as a fraction of its height, that the on-screen controls leave to the game's HUD (a health bar in a top corner): their
+    // top row starts below it. 0: they keep only their own margin.
+    float onscreen_top_clear = 0;
 };
 extern const GameInfo kGame;
 
