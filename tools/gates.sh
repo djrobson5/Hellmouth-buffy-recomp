@@ -2,10 +2,10 @@
 # The checks to run after a change, in one go: each prints one line, its log goes in the log folder, and the first that fails stops
 # the run (later checks use what earlier ones built). Run from anywhere; it works in the repository this script is in.
 #
-#   tools/gates.sh [--logs <folder>] [--windows] [--mac]
+#   tools/gates.sh [--logs <folder>] [--windows] [--mac] [--android]
 #
 #   --logs <folder>  where the logs go (default out/gates)
-#   --windows        only the Windows checks       --mac   only the Mac checks       (default: both)
+#   --windows        the Windows checks       --mac   the Mac checks       --android   the Android check      (any of them, together; default: all)
 #
 # Needs: LLVM_MINGW (llvm-mingw for this Mac) and RECOMPLAUNCHER_GUIDE (RecompLauncher's developer guide, for the check of
 # recomplauncher.json; the Mac packaging needs it too). With MAC_DEPS (tools/mac/build_libs.sh's output) the Mac checks also build and check the game-code-dylib app
@@ -27,19 +27,25 @@
 # source-built libraries (build/app-dylib-deps), check_game_code_dylib.sh, the first start again, Buffy --check-game-code (loads the game
 # code without a window), tools/mac/check_mac_deps.sh, tools/package_mac.sh (Buffy.app and the zip, with the recomplauncher.json check and the
 # audit of the folder and of the zip's contents) and tools/mac/sim_package_mac.sh (the zip extracted and played, also with a quarantine attribute).
+# Android: tools/android/package_android.sh --debug-key (the runtime built for the phone, the tools, the APK, signed with the debug key, and
+# tools/audit_android_package.py on it); it needs the phone's compiler (tools/android/build_toolchain.sh) and the libraries of tools/android/build_deps.sh
+# (ANDROID_DEPS, default ~/Projects/toolchains/android-deps), and without them it is skipped and says so, unless --android asked for it. The release's APK is
+# signed with the release key by tools/release.sh instead. Nothing is installed or run; about 15 seconds warm.
 set -uo pipefail
 
-LOGS= WIN=1 MAC=1
+LOGS= WIN=0 MAC=0 AND=0
 while [ $# -gt 0 ]; do
     case $1 in
         --logs) [ $# -ge 2 ] || { echo "--logs needs a folder" >&2; exit 2; }; LOGS=$2; shift 2 ;;
-        --windows) MAC=0; shift ;;
-        --mac) WIN=0; shift ;;
-        -h | --help) sed -n 2,20p "$0" | cut -c3-; exit 0 ;;
+        --windows) WIN=1; shift ;;
+        --mac) MAC=1; shift ;;
+        --android) AND=1; shift ;;
+        -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
-[ "$WIN$MAC" != 00 ] || { echo "--windows and --mac together leave nothing to run; give one or neither" >&2; exit 2; }
+ANDROID_ASKED=$AND
+[ "$WIN$MAC$AND" != 000 ] || { WIN=1 MAC=1 AND=1; }
 
 cd "$(dirname "$0")/.." || exit 1
 LOGS=${LOGS:-out/gates}
@@ -47,7 +53,9 @@ mkdir -p "$LOGS" || exit 1
 LOGS=$(cd "$LOGS" && pwd -P)
 
 die() { echo "gates: $*" >&2; exit 1; }
-[ -n "${LLVM_MINGW:-}" ] && [ -d "$LLVM_MINGW" ] || die "LLVM_MINGW is not set to a folder: llvm-mingw for this Mac"
+if [ "$WIN$MAC" != 00 ]; then
+    [ -n "${LLVM_MINGW:-}" ] && [ -d "$LLVM_MINGW" ] || die "LLVM_MINGW is not set to a folder: llvm-mingw for this Mac"
+fi
 if [ "$WIN" = 1 ] || { [ "$MAC" = 1 ] && [ -n "${MAC_DEPS:-}" ]; }; then
     [ -n "${RECOMPLAUNCHER_GUIDE:-}" ] && [ -f "$RECOMPLAUNCHER_GUIDE" ] || die "RECOMPLAUNCHER_GUIDE is not set to a file: RecompLauncher's developer guide"
 fi
@@ -142,6 +150,21 @@ if [ "$MAC" = 1 ]; then
         counted "mac package (zip)" "$LOGS/sim-package-mac.log" 'bash tools/mac/sim_package_mac.sh'
     else
         echo "skipped: the build against the source-built libraries (set MAC_DEPS to the output of tools/mac/build_libs.sh)"
+    fi
+fi
+if [ "$AND" = 1 ]; then
+    ADEPS=${ANDROID_DEPS:-$HOME/Projects/toolchains/android-deps}
+    if [ -f "$ADEPS/compiler/libclang.so" ] && [ -f "$ADEPS/compiler/liblld.so" ]; then
+        rc=0
+        bash tools/android/package_android.sh --debug-key -o build/android-out > "$LOGS/package-android.log" 2>&1 || rc=$?
+        au=$(grep -c 'AUDIT PASSED' "$LOGS/package-android.log" || true)
+        echo "android package: $au AUDIT PASSED (debug key)"
+        [ "$rc" = 0 ] && [ "$au" = 1 ] && ! grep -q 'AUDIT FAILED' "$LOGS/package-android.log" ||
+            fail "android package" "$LOGS/package-android.log" "exit status $rc; needs 1 AUDIT PASSED"
+    elif [ "$ANDROID_ASKED" = 1 ]; then
+        die "--android needs the phone's compiler: $ADEPS/compiler/libclang.so and liblld.so are not there (tools/android/build_toolchain.sh makes them)"
+    else
+        echo "skipped: the Android package (the phone's compiler is not in $ADEPS: tools/android/build_toolchain.sh and build_deps.sh make it)"
     fi
 fi
 echo "all gates passed (logs in $LOGS)"
