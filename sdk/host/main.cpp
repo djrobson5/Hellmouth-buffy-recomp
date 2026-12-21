@@ -1075,8 +1075,37 @@ void ReleasePickedDisc(const std::string& uri) {
     jclass cls = env->GetObjectClass(activity);
     if (jmethodID forget = env->GetMethodID(cls, "forgetDisc", "(Ljava/lang/String;)V")) {
         jstring text = env->NewStringUTF(uri.c_str());
-        env->CallVoidMethod(activity, forget, text);
-        env->DeleteLocalRef(text);
+        if (text) {
+            env->CallVoidMethod(activity, forget, text);
+            env->DeleteLocalRef(text);
+        } else {
+            env->ExceptionClear();  // (NewStringUTF returns null, with an OutOfMemoryError pending, when it can't make the string)
+        }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+}
+
+// The file the player picked is checked and kept: the permissions of every other file an earlier pick gave are given back (GameBase.forgetOtherDiscs).
+// The same file can come back under another URI (raw: or msf:), so old grants would otherwise pile up toward the 128 an app may keep.
+void KeepOnlyPickedDisc(const std::string& uri) {
+    if (!app::IsPickedUri(uri)) return;
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    if (jmethodID others = env->GetMethodID(cls, "forgetOtherDiscs", "(Ljava/lang/String;)V")) {
+        jstring text = env->NewStringUTF(uri.c_str());
+        if (text) {
+            env->CallVoidMethod(activity, others, text);
+            env->DeleteLocalRef(text);
+        } else {
+            env->ExceptionClear();  // (null, with an OutOfMemoryError pending: nothing is released)
+        }
+    } else {
+        env->ExceptionClear();  // (GetMethodID leaves a NoSuchMethodError pending)
+        LOGW("disc image: the activity has no forgetOtherDiscs method");
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->DeleteLocalRef(cls);
@@ -1153,6 +1182,7 @@ bool ChooseDisc(app::GameFiles& game) {
             if (FindGameFrom(chosen, game, search)) {
                 g_args.game = chosen;
                 KeepGame(chosen);
+                KeepOnlyPickedDisc(chosen.string());
                 LOGR("Game: %s, kept for the next start", chosen.string().c_str());
                 return true;
             }

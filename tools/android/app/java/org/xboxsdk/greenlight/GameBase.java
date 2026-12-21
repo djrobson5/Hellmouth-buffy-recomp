@@ -108,6 +108,43 @@ public abstract class GameBase extends SDLActivity {
         logPersistedPermissions("after a release");
     }
 
+    /** Called from native code (KeepOnlyPickedDisc in main.cpp) once the file the player picked has been checked and is kept: it gives back every
+     *  other persisted permission this app holds. The same file can come back under another URI on another pick (raw:/storage/... or msf:<id>), so a
+     *  kept URI is not the file's identity, and the grants of earlier picks would pile up toward the 128 an app may keep. The app reads one file.
+     *  Nothing is released unless the kept URI itself holds a persisted read permission: with it missing (or an empty string), the app would be left
+     *  with no way to read the disc after this process. */
+    public void forgetOtherDiscs(String keep) {
+        if (keep == null || keep.isEmpty()) {
+            Log.w(TAG, "disc: no URI to keep: nothing is released");
+            return;
+        }
+        try {
+            Uri kept = Uri.parse(keep);
+            List<UriPermission> held = getContentResolver().getPersistedUriPermissions();
+            boolean found = false;
+            for (UriPermission p : held) found = found || (p.getUri().equals(kept) && p.isReadPermission());
+            if (!found) {
+                Log.w(TAG, "disc: " + keep + " has no persisted read permission: nothing is released (the others may be all there is)");
+                logPersistedPermissions("after refusing to release");
+                return;
+            }
+            int released = 0;
+            for (UriPermission p : held) {
+                if (p.getUri().equals(kept)) continue;
+                try {
+                    getContentResolver().releasePersistableUriPermission(p.getUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    released++;
+                } catch (Exception e) {
+                    Log.w(TAG, "disc: could not release the permission for " + p.getUri() + ": " + e);
+                }
+            }
+            Log.i(TAG, "disc: kept " + keep + ", released " + released + " other permission(s)");
+        } catch (Exception e) {
+            Log.w(TAG, "disc: the other permissions could not be released: " + e);
+        }
+        logPersistedPermissions("after keeping the pick");
+    }
+
     /** Called from native code (OpenPickedDisc in main.cpp): the descriptor of the disc image the player chose, opened for reading, or -1. The
      *  caller owns it (detached). Refused without a persisted permission: a file that only this process can read would be gone at the first level load. */
     public int openDisc(String text) {
