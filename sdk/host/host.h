@@ -19,6 +19,11 @@ void ScriptTick();
 // ImGui's window side, for the in-game menu (ui_events.cpp). Window thread.
 void UiStart();
 void UiEvent(const SDL_Event& e);
+void UiReleasePointer();  // the finger the menu follows lets go (the window lost the focus); window thread
+// a finger of the screen itself: not a trackpad's (a Mac's gives fingers too), and not what SDL makes of a mouse or a pen
+inline bool DirectTouch(SDL_TouchID id) {
+    return id != SDL_MOUSE_TOUCHID && id != SDL_PEN_TOUCHID && SDL_GetTouchDeviceType(id) == SDL_TOUCH_DEVICE_DIRECT;
+}
 
 // the frame rate in the corner of the window (fps_overlay.mm). Window thread.
 bool FpsOverlayShown();

@@ -42,6 +42,18 @@ ImGuiKey Key(SDL_Scancode sc) {
     }
 }
 
+// the finger the menu follows (the first down, until it lifts)
+SDL_FingerID g_pointer = 0;
+bool g_pointer_down = false;
+
+void LetGoPointer(ImGuiIO& io) {
+    if (!g_pointer_down) return;
+    g_pointer_down = false;
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+    io.AddMouseButtonEvent(0, false);
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+}
+
 void MousePos(ImGuiIO& io, SDL_WindowID id, float x, float y) {
     SDL_Window* w = SDL_GetWindowFromID(id);
     const float density = w ? SDL_GetWindowPixelDensity(w) : 1.0f;
@@ -61,10 +73,17 @@ void UiStart() {
     app::OverlayInit();
 }
 
+void UiReleasePointer() {
+    if (!app::g_ui_ready) return;
+    std::lock_guard lock(app::UiLock());
+    LetGoPointer(ImGui::GetIO());
+}
+
 void UiEvent(const SDL_Event& e) {
     // releases always, so nothing stays down in ImGui after the menu closes; the rest only while it's open, as no frames
     // may be taking them otherwise
-    const bool release = e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
+    const bool release = e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED ||
+                         e.type == SDL_EVENT_WINDOW_FOCUS_LOST;
     if (!app::g_ui_ready || (!app::OverlayOpen() && !release)) return;
     std::lock_guard lock(app::UiLock());
     ImGuiIO& io = ImGui::GetIO();
@@ -88,22 +107,16 @@ void UiEvent(const SDL_Event& e) {
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
         case SDL_EVENT_FINGER_CANCELED: {
-            static SDL_FingerID pointer = 0;
-            static bool have = false;
             const bool lifted = e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
             if (lifted) {
-                if (!have || e.tfinger.fingerID != pointer) break;
-                have = false;
-                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
-                io.AddMouseButtonEvent(0, false);
-                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                if (g_pointer_down && e.tfinger.fingerID == g_pointer) LetGoPointer(io);
                 break;
             }
-            if (!touchhost::Active() || SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
-            if (e.type == SDL_EVENT_FINGER_DOWN && !have) {
-                have = true;
-                pointer = e.tfinger.fingerID;
-            } else if (!have || e.tfinger.fingerID != pointer) {
+            if (!touchhost::Active() || !DirectTouch(e.tfinger.touchID)) break;
+            if (e.type == SDL_EVENT_FINGER_DOWN && !g_pointer_down) {
+                g_pointer_down = true;
+                g_pointer = e.tfinger.fingerID;
+            } else if (!g_pointer_down || e.tfinger.fingerID != g_pointer) {
                 break;
             }
             io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
@@ -111,6 +124,9 @@ void UiEvent(const SDL_Event& e) {
             if (e.type == SDL_EVENT_FINGER_DOWN) io.AddMouseButtonEvent(0, true);
             break;
         }
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            LetGoPointer(io);
+            break;
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             if (e.key.scancode == SDL_SCANCODE_LSHIFT || e.key.scancode == SDL_SCANCODE_RSHIFT) io.AddKeyEvent(ImGuiMod_Shift, e.key.down);

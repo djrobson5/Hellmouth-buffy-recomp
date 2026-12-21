@@ -25,6 +25,7 @@
 
 #include "app/app.h"
 #include "app/menu_picture.h"
+#include "app/touch_host.h"
 #include "core/diag.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -514,7 +515,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (app::Args().describe) {
         std::vector<cfg::Desc> list;  // what a launcher can offer: not the settings that are the menu's alone (cfg::Desc::menu_only)
         for (const cfg::Desc& d : app::SettingsList())
-            if (!d.menu_only) list.push_back(d);
+            if (!d.menu_only && !touchhost::Unavailable(d)) list.push_back(d);
         Print(cfg::Describe(list, app::kGame.presets));
         return app::kExitOk;
     }

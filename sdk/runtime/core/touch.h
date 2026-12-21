@@ -49,6 +49,7 @@ public:
     void Finger(int64_t id, Phase phase, float x, float y);
     void PadUsed();             // a real controller was used (a button, or a stick past its dead zone): they hide until the screen is touched
     void SetMenuOpen(bool open);  // the in-game menu is up: nothing is drawn or sent, whatever the fingers do
+    void ReleaseAll() { fingers_.clear(); }  // every finger lets go (the window lost the focus, the app went to the background)
     bool Enabled() const;       // not off, and a touch screen (or forced): fingers count, and the touch pad belongs to player 1
     bool Shown() const;
     bool TakeMenuRequest();     // the menu button was tapped since the last call
@@ -65,11 +66,11 @@ private:
         float x, y, w, h;
     };
     struct Finger_ {
-        enum Role : uint8_t { kMenuButton, kButtonRole, kLeft, kRight };
+        enum Role : uint8_t { kMenuButton, kButtonRole, kLeft, kRight, kWake };
         int64_t id;
         Role role;
         Control control;      // the button held (kButtonRole), or kControlCount for none
-        float cx, cy;         // a stick: where it landed
+        float cx, cy;         // a stick: where it landed (kWake: the touch that brought the controls back, which does nothing)
         float x, y;           // where the finger is
     };
 
@@ -77,7 +78,6 @@ private:
     bool Listed(Control c) const { return listed_[c]; }
     int HitItem(float x, float y) const;  // the nearest item whose box (a little larger) holds the point, -1 for none
     float StickRadius() const;
-    void ReleaseAll() { fingers_.clear(); }
 
     bool listed_[kControlCount] = {};
     Options options_;

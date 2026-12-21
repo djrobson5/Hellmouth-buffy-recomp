@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -61,6 +62,7 @@ void SetScreen(float width, float height) {
 }
 
 void Finger(int64_t id, touch::Phase phase, float x, float y) {
+    if (!Active()) return;
     std::lock_guard lock(g_lock);
     C().Finger(id, phase, x, y);
 }
@@ -68,6 +70,11 @@ void Finger(int64_t id, touch::Phase phase, float x, float y) {
 void PadUsed() {
     std::lock_guard lock(g_lock);
     C().PadUsed();
+}
+
+void ReleaseAll() {
+    std::lock_guard lock(g_lock);
+    C().ReleaseAll();
 }
 
 void SetMenuOpen(bool open) {
@@ -85,7 +92,23 @@ void Sync() {
     Apply();
 }
 
-bool Active() { return g_active.load(); }
+// without ImGui (the picture from the CPU, or Vulkan that did not start) there is nothing to draw them with and no menu to open: not active, and it
+// follows if the UI comes up after SetDevice
+bool Active() { return g_active.load() && app::g_ui_ready.load(); }
+
+bool Possible() {
+#ifdef __ANDROID__
+    return true;
+#else
+    static const bool forced = [] {
+        const char* f = std::getenv("XBE_TOUCH_FORCE");
+        return f && f[0] == '1';
+    }();
+    return forced;
+#endif
+}
+
+bool Unavailable(const cfg::Desc& d) { return std::strcmp(d.section, "touch") == 0 && !Possible(); }
 
 namespace {
 // A thumb's push as the game should read it: a little jitter under the thumb is nothing, and a game that says what its own dead zone is
@@ -106,7 +129,7 @@ void Stick(int16_t tx, int16_t ty, int16_t& x, int16_t& y) {
 }  // namespace
 
 void Merge(int port, input::Pad& p) {
-    if (port != 0 || !g_active.load()) return;
+    if (port != 0 || !Active()) return;
     p.connected = true;  // the game sees a controller on player 1's port, so the touch controls work without one plugged in
     if (app::OverlayOpen()) return;
     input::Pad t;
@@ -130,8 +153,8 @@ void Label(ImDrawList* dl, float cx, float cy, float size, const char* text, ImU
     dl->AddText(nullptr, size, ImVec2(cx - t.x / 2, cy - t.y / 2), col, text);
 }
 
-void DrawShape(ImDrawList* dl, const touch::Shape& s, bool held, float k) {
-    const float x = s.x * k, y = s.y * k, w = s.w * k, h = s.h * k;
+void DrawShape(ImDrawList* dl, const touch::Shape& s, bool held, float kx, float ky) {
+    const float x = s.x * kx, y = s.y * ky, w = s.w * kx, h = s.h * ky;
     const float cx = x + w / 2, cy = y + h / 2, r = std::min(w, h) / 2;
     const float a = s.alpha;
     // what is held is lit: more solid and lighter
@@ -202,22 +225,23 @@ void DrawShape(ImDrawList* dl, const touch::Shape& s, bool held, float k) {
 }  // namespace
 
 void Draw() {
-    if (!g_active.load()) return;
+    if (!Active()) return;
     std::vector<touch::Shape> shapes;
     std::vector<bool> held;
-    float width = 0;
+    float width = 0, height = 0;
     {
         std::lock_guard lock(g_lock);
         touch::Controls& c = C();
         shapes = c.Shapes();
         for (const touch::Shape& s : shapes) held.push_back(s.kind == touch::Shape::kButton && c.Held(s.control));
         width = c.Width();
+        height = c.Height();
     }
-    if (shapes.empty() || width <= 0) return;
+    if (shapes.empty() || width <= 0 || height <= 0) return;
     // the shapes are in window pixels; the frame's own size is what the renderer draws in
-    const float k = ImGui::GetIO().DisplaySize.x / width;
+    const float kx = ImGui::GetIO().DisplaySize.x / width, ky = ImGui::GetIO().DisplaySize.y / height;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    for (size_t i = 0; i < shapes.size(); i++) DrawShape(dl, shapes[i], held[i], k);
+    for (size_t i = 0; i < shapes.size(); i++) DrawShape(dl, shapes[i], held[i], kx, ky);
 }
 
 }  // namespace touchhost

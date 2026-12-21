@@ -869,8 +869,9 @@ bool g_touch_force = false;
 constexpr int64_t kMouseFinger = 0x4D4F5553;  // an id no touch screen gives
 bool g_mouse_finger_down = false;
 
-// a finger of the screen itself: not a trackpad's (SDL gives a Mac's trackpad touches as fingers too)
-bool DirectTouch(SDL_TouchID id) { return SDL_GetTouchDeviceType(id) == SDL_TOUCH_DEVICE_DIRECT; }
+// the window lost the focus, or the Android app is going to the background: no finger stays down on the controls or on the menu (the thread that
+// pumps events reads this at its next event; the controls' own fingers are let go at once by whoever sets it)
+std::atomic<bool> g_let_go_fingers{false};
 
 // a stick or trigger pushed this far counts as a controller used: [input] stick_deadzone when the player set it larger, else a quarter of the travel
 bool PadMoved(const SDL_GamepadAxisEvent& a) {
@@ -881,8 +882,9 @@ bool PadMoved(const SDL_GamepadAxisEvent& a) {
 // each turn of the loop: what the menu and the settings say to the touch controls, and what they ask of the host
 void TouchTick() {
     touchhost::Sync();  // [touch] changed in the menu
-    touchhost::SetMenuOpen(app::OverlayOpen());
+    // the menu button first, so that a menu it opens is known to the controls in this same turn
     if (touchhost::TakeMenuRequest()) app::OverlayToggle();
+    touchhost::SetMenuOpen(app::OverlayOpen());
 #ifdef __ANDROID__
     // with the controls on, a tap is never a mouse click (Mouse1 is A and Mouse2 is Y in the keys' defaults); the menu takes the finger itself (host::UiEvent)
     static int taps = -1;
@@ -890,6 +892,7 @@ void TouchTick() {
     if (want != taps) {
         taps = want;
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, want ? "1" : "0");
+        SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, want ? "1" : "0");  // a pen's touch is no mouse click either
         if (!want) {
             // a tap that began as a mouse click never gets its release (SDL sends it only while taps are mouse clicks): let go of what it held
             for (uint32_t vk : {0x01u, 0x02u, 0x04u, 0x05u, 0x06u}) keys::Held(vk, false);
@@ -906,6 +909,7 @@ void TouchTick() {
 }
 
 void Event(const SDL_Event& e, bool& redraw) {
+    if (g_let_go_fingers.exchange(false)) host::UiReleasePointer();
     // Android's Back gesture or button is the menu's Back while the menu is up (even while it waits for a key: the key it would bind is no key); closed, it is
     // handled as it was before the touch controls (nothing)
     if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK && !e.key.repeat && app::OverlayEscape()) return;
@@ -1033,7 +1037,7 @@ void Event(const SDL_Event& e, bool& redraw) {
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
         case SDL_EVENT_FINGER_CANCELED: {
-            if (!DirectTouch(e.tfinger.touchID)) break;
+            if (!host::DirectTouch(e.tfinger.touchID)) break;
             const touch::Phase phase = e.type == SDL_EVENT_FINGER_DOWN ? touch::Phase::Down : e.type == SDL_EVENT_FINGER_MOTION ? touch::Phase::Move : touch::Phase::Up;
             // a finger that was taken away lifts where no button is, so that it presses nothing
             const bool cancelled = e.type == SDL_EVENT_FINGER_CANCELED;
@@ -1052,6 +1056,7 @@ void Event(const SDL_Event& e, bool& redraw) {
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             app::SetFocus(false);
+            touchhost::ReleaseAll();  // (the menu's finger is let go by UiEvent)
             break;
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
         case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
@@ -1075,6 +1080,7 @@ void Event(const SDL_Event& e, bool& redraw) {
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
             input::PadEvent(true, e.gdevice.which);
+            touchhost::PadUsed();  // a controller is there (also one built into the device, and those plugged in at the start): the controls wait for a touch
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
             input::PadEvent(false, e.gdevice.which);
@@ -1422,6 +1428,8 @@ bool EventWatch(void*, SDL_Event* e) {
     switch (e->type) {
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
             LOGR("android: the app goes to the background, the game waits");
+            touchhost::ReleaseAll();  // this thread blocks until the app is back: a finger that is up by then must not stay down
+            g_let_go_fingers = true;
             app::SetBackground(true);
             logx::Flush();  // the loop that flushes once a second is about to stop with the thread
             break;

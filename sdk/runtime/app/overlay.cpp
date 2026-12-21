@@ -125,7 +125,12 @@ menu::Menu& Model() {
     static menu::Menu model([] {
         menu::Env e;
         e.windows = !kMacHost;
-        e.settings = [] { return SettingsList(); };
+        e.settings = [] {
+            // the touch controls' rows only where they can be active (a phone, or XBE_TOUCH_FORCE=1)
+            std::vector<cfg::Desc> l = SettingsList();
+            l.erase(std::remove_if(l.begin(), l.end(), touchhost::Unavailable), l.end());
+            return l;
+        };
         e.keyboard_on = [] { return Get().keyboard; };
         e.sounds_on = [] { return Get().menu_sounds; };
         e.achievements = [] {
@@ -374,6 +379,7 @@ void* (*g_ui_picture)(const std::filesystem::path& png) = nullptr;
 std::string LauncherFields(const cfg::Desc& d) {
     const std::string k = std::string(d.section) + "." + d.key;
     if (d.menu_only) return {};  // the menu and the settings file alone
+    if (touchhost::Unavailable(d)) return {};
     if (std::string(d.section) == "keyboard" && d.type == cfg::Type::String)
         return "\"page\": \"Keys\", \"advanced\": true";
     for (const auto& o : kGame.options)
