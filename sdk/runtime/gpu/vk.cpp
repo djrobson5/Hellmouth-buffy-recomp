@@ -1589,7 +1589,20 @@ bool VkBackend::BeginRendering(Target* rt, Target* ds) {
 
 void VkBackend::EndRendering() {
     if (!rendering_) return;
-    EndPass(frames_[frame_].cmd);
+    VkCommandBuffer cb = frames_[frame_].cmd;
+    EndPass(cb);
+    // The next rendering often opens the same images again (the game turns Z off and on, so the depth attachment comes and goes, and each change
+    // is a new rendering): ToLayout makes no barrier when the layout is already right, and two renderings are not ordered without one. A tiler
+    // may then let the later one load, draw and store a tile before the earlier one's store lands, and the earlier tile wins (Mali-G715: a 32
+    // pixel square of the sky over the hill in front of it, T143). Attachment writes are ordered before the next attachment loads and writes.
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    const VkPipelineStageFlags stages =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    vkCmdPipelineBarrier(cb, stages, stages, 0, 1, &b, 0, nullptr, 0, nullptr);
+    g_perf.barriers++;
     Recorded();
     g_perf.render_ends++;
     rendering_ = false;
