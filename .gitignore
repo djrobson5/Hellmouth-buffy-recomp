@@ -25,6 +25,11 @@ final.map
 __pycache__/
 *.pyc
 
+# signing keys: the Android release key lives outside the repository (tools/android/make_release_key.sh); these never get in by mistake
+*.p12
+*.jks
+*.keystore
+
 # macOS
 .DS_Store
 
