@@ -63,5 +63,15 @@
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
             android:exported="false" />
+
+        <!-- what the home-screen shortcut starts (GameBase.offerShortcut): a pinned shortcut's start clears its task, which would destroy a running
+             game, so it starts this, which brings the game's task to the front or starts the game (GameShortcut). Its own task, default process -->
+        <activity
+            android:name="org.xboxsdk.greenlight.GameShortcut"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
     </application>
 </manifest>

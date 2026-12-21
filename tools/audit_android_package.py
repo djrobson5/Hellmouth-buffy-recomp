@@ -12,7 +12,7 @@ What it checks:
      versionCode is major * 1,000,000 + minor * 1,000 + patch, the label is the game's short title, minSdk is 30, targetSdk is the one of the manifest
      template (tools/android/app/AndroidManifest.xml.in), the app is NOT debuggable (unless --allow-debuggable: a test build), allowBackup is false,
      extractNativeLibs is true, the permissions are the one it needs, its two activities are the game's twins (only GameA exported, and the only
-     intent filter), and there is no service, receiver, provider or activity alias
+     intent filter), the shortcut's trampoline GameShortcut (not exported, default process), and there is no service, receiver, provider or activity alias
   2. the files are exactly the allowed ones (a list below): nothing else, and none missing; every file is listed with its size. No META-INF (the
      signature is a signing block, not files), resources.arsc stored uncompressed, and the archive aligned (zipalign -c -P 16)
   3. none has a name of a game derived file (generated code, the game's library Buffy.so, an .xbe, .iso, .xpr and the like, the pictures made at the
@@ -224,7 +224,10 @@ def main():
         x = acts.get(cls)
         if x is None or x.get("process") != process or x.get("exported") != exported:
             problems.append("manifest: activity %s should be in process %s, exported=%s (found %s)" % (cls, process, exported, x))
-    if set(acts) != {"org.xboxsdk.greenlight.GameA", "org.xboxsdk.greenlight.GameB"}:
+    x = acts.get("org.xboxsdk.greenlight.GameShortcut")  # the home-screen shortcut's trampoline: the app's own, in its default process
+    if x is None or x.get("process") is not None or x.get("exported") != "false":
+        problems.append("manifest: activity org.xboxsdk.greenlight.GameShortcut should be in the default process, exported=false (found %s)" % x)
+    if set(acts) != {"org.xboxsdk.greenlight.GameA", "org.xboxsdk.greenlight.GameB", "org.xboxsdk.greenlight.GameShortcut"}:
         problems.append("manifest: the activities are %s" % sorted(acts))
     for component in ("service", "receiver", "provider", "activity-alias"):
         if el.get(component):

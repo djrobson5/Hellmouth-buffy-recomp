@@ -1,11 +1,23 @@
 package org.xboxsdk.greenlight;
 
+import android.app.ActivityManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.system.Os;
@@ -27,6 +39,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -59,6 +72,188 @@ public abstract class GameBase extends SDLActivity {
         logPersistedPermissions("start of " + getClass().getSimpleName());
         super.onCreate(state);
         hideSystemBars();
+        Bitmap logo = loadLogo();
+        if (logo != null) showLogoInRecents(logo);
+    }
+
+    // ---- the game's logo ---------------------------------------------------------------------------------------------------------------
+    // The APK holds no game art (the launcher's icon is a plain H). The first start makes the game's logo from the player's disc and writes it as
+    // Buffy.png (256x256, RGBA) in the app's data folder, which is getExternalFilesDir(null): SDL_GetAndroidExternalStoragePath, the folder native
+    // code takes as its data folder (sdk/host/main.cpp). Once it exists, it is the game's picture in the recent apps, and a home-screen shortcut
+    // (offered once) carries it. The app drawer's icon stays the H: Android does not change it after the install.
+    private static final String LOGO_FILE = "Buffy.png";
+    private static final String SHORTCUT_ID = "game";
+    private static final String SHORTCUT_MARKER = "home-shortcut.offered";
+    private static final String HINT_MARKER = "home-shortcut.hinted";
+    private static boolean offeredHere;  // per process: this one asked to pin the shortcut (the system's dialog returns to onResume)
+    private static boolean offerScheduled;  // per process: the first onResume of it posts the offer, no other does
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private boolean resumed;
+
+    /** The logo, or null if there is none yet (the first start has not made it) or it does not decode. */
+    private Bitmap loadLogo() {
+        try {
+            File dir = getExternalFilesDir(null);
+            File f = dir == null ? null : new File(dir, LOGO_FILE);
+            if (f == null || !f.isFile()) return null;
+            return BitmapFactory.decodeFile(f.getPath());
+        } catch (Exception e) {
+            Log.w(TAG, "logo: could not be read: " + e);
+            return null;
+        }
+    }
+
+    private String appLabel() {
+        return getApplicationInfo().loadLabel(getPackageManager()).toString();
+    }
+
+    /** The recent apps' card shows the logo and the app's name. (TaskDescription.Builder, API 33, takes only a drawable resource: the bitmap's
+     *  constructor, deprecated since 33 but still working, is the only way to give it a picture made at run time; API 37 adds setIcon(Icon).) */
+    @SuppressWarnings("deprecation")
+    private void showLogoInRecents(Bitmap logo) {
+        try {
+            setTaskDescription(new ActivityManager.TaskDescription(appLabel(), logo));
+        } catch (Exception e) {
+            Log.w(TAG, "logo: the recent apps' picture could not be set: " + e);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (offeredHere) {  // back from the system's "add to home screen" dialog: if the shortcut is on the home screen now, say the H can go
+            uiHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    hintIfPinned();
+                }
+            }, 500);
+        }
+        if (!offerScheduled) {
+            offerScheduled = true;
+            uiHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    offerShortcut();
+                }
+            }, 2000);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    /** Offers once per install to pin a home-screen shortcut with the game's logo. Only when the player is looking at the app and the first start's
+     *  progress view is not showing (the system's dialog would come over a build that takes minutes), and the logo exists. The marker is written
+     *  when the request is made, whatever the answer: the player is asked once and never again. */
+    private void offerShortcut() {
+        try {
+            if (!resumed || progressShown) {
+                Log.i(TAG, "shortcut: not offered now (" + (!resumed ? "the app is not in front" : "the first start's progress view is showing") + ")");
+                return;
+            }
+            Bitmap logo = loadLogo();
+            if (logo == null) {
+                Log.i(TAG, "shortcut: no logo yet (" + LOGO_FILE + " is not made or does not decode)");
+                return;
+            }
+            showLogoInRecents(logo);
+            ShortcutManager manager = getSystemService(ShortcutManager.class);
+            if (manager == null || !manager.isRequestPinShortcutSupported()) {
+                Log.i(TAG, "shortcut: not supported by this launcher");
+                return;
+            }
+            for (ShortcutInfo pinned : manager.getPinnedShortcuts()) {
+                if (SHORTCUT_ID.equals(pinned.getId())) {
+                    Log.i(TAG, "shortcut: already pinned");
+                    hintIfPinned();
+                    return;
+                }
+            }
+            File marker = new File(getFilesDir(), SHORTCUT_MARKER);
+            if (marker.exists()) {
+                Log.i(TAG, "shortcut: already offered once");
+                return;
+            }
+            try (OutputStream o = new FileOutputStream(marker)) {  // before the request: if it can't be written, the player would be asked at every start
+                o.write('1');
+            }
+            Intent intent = new Intent(Intent.ACTION_MAIN);
+            intent.setComponent(new ComponentName(this, GameShortcut.class));
+            String label = appLabel();
+            ShortcutInfo info = new ShortcutInfo.Builder(this, SHORTCUT_ID)
+                    .setShortLabel(label)
+                    .setLongLabel(label)
+                    .setIcon(shortcutIcon(logo))
+                    .setIntent(intent)
+                    .build();
+            boolean ok = manager.requestPinShortcut(info, null);
+            offeredHere = ok;
+            Log.i(TAG, "shortcut: offered (the request was " + (ok ? "made" : "refused by the launcher") + ")");
+        } catch (Exception e) {
+            Log.w(TAG, "shortcut: error: " + e);
+        }
+    }
+
+    /** Once the shortcut is on the home screen, tells the player once that the launcher's plain H can go: an app can't remove a home-screen
+     *  icon itself (Android took that away in 8), and hiding the app's launcher entry would take the shortcut and the way into the app with it.
+     *  A toast, so the game is not stopped for it. The marker is written first: told once, never again. */
+    private void hintIfPinned() {
+        try {
+            if (!resumed) return;
+            File marker = new File(getFilesDir(), HINT_MARKER);
+            if (marker.exists()) return;
+            ShortcutManager manager = getSystemService(ShortcutManager.class);
+            if (manager == null) return;
+            boolean pinned = false;
+            for (ShortcutInfo s : manager.getPinnedShortcuts()) pinned |= SHORTCUT_ID.equals(s.getId());
+            if (!pinned) {
+                Log.i(TAG, "shortcut: not on the home screen (the player said no, or the launcher has not added it yet)");
+                return;
+            }
+            try (OutputStream o = new FileOutputStream(marker)) {
+                o.write('1');
+            }
+            // short: Android 12 and later cut a toast's text at two lines
+            Toast.makeText(this, "Shortcut added. You can remove the plain H icon: hold it, then Remove.", Toast.LENGTH_LONG).show();
+            Log.i(TAG, "shortcut: on the home screen; told the player the H can go");
+        } catch (Exception e) {
+            Log.w(TAG, "shortcut: the hint could not be shown: " + e);
+        }
+    }
+
+    /** An adaptive icon is 108 dp, of which the middle 72 dp show: 432 px here, with the logo at 288 px in the middle, on the mean colour of the
+     *  logo's outer 4 px (the colour of its edge, so that the mask shows no seam; alpha weighs the mean, and the result is opaque). */
+    private static Icon shortcutIcon(Bitmap logo) {
+        final int size = 432, inner = 288, edge = 4;
+        int w = logo.getWidth(), h = logo.getHeight();
+        int[] px = new int[w * h];
+        logo.getPixels(px, 0, w, 0, 0, w, h);
+        long a = 0, r = 0, g = 0, b = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (x >= edge && x < w - edge && y >= edge && y < h - edge) continue;
+                int c = px[y * w + x];
+                int alpha = c >>> 24;
+                a += alpha;
+                r += alpha * ((c >> 16) & 255);
+                g += alpha * ((c >> 8) & 255);
+                b += alpha * (c & 255);
+            }
+        }
+        int fill = a == 0 ? Color.BLACK : Color.rgb((int) (r / a), (int) (g / a), (int) (b / a));
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.drawColor(fill);
+        Paint paint = new Paint();
+        paint.setFilterBitmap(true);
+        float from = (size - inner) / 2f;
+        canvas.drawBitmap(logo, null, new RectF(from, from, from + inner, from + inner), paint);
+        return Icon.createWithAdaptiveBitmap(out);
     }
 
     /** The disc image is the player's file, chosen once in the system's file picker (SDL's showFileDialog, ACTION_OPEN_DOCUMENT) and read where
@@ -437,6 +632,7 @@ public abstract class GameBase extends SDLActivity {
     @Override
     protected void onDestroy() {
         progressShown = false;
+        uiHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         // SDL_main has returned (the player said Stop, or the game ended its run) and the activity is gone: the process goes too. If it stayed, the
         // next launch would find mSDLMainFinished set and SDLActivity.onCreate would System.exit(0) at once, and the player would have to tap twice.
