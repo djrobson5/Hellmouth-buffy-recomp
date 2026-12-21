@@ -453,7 +453,14 @@ std::filesystem::path CodeDir() {
 // executable, or in an app, Contents/Resources (so that Contents/MacOS holds the one executable). sdk/host/bundle.sh does not put compiler/
 // there yet (that is milestone M5, the release's packaging): an app made by it today has none, and the first start says so (Blocker).
 std::filesystem::path AppFolder() {
-    static const std::filesystem::path dir = InApp() ? ExeDir().parent_path() / "Resources" : ExeDir();
+    static const std::filesystem::path dir = [] {
+#ifdef __ANDROID__
+        // the compiler's data files, which the app unpacks from its assets (GameBase.java) into its internal files folder, with the tools in the
+        // native library folder (first_start.cpp)
+        if (const char* internal = SDL_GetAndroidInternalStoragePath(); internal && *internal) return std::filesystem::path(internal);
+#endif
+        return InApp() ? ExeDir().parent_path() / "Resources" : ExeDir();
+    }();
     return dir;
 }
 std::filesystem::path TextureDir() { return Args().textures.empty() ? DataDir() / "textures" : Args().textures; }
@@ -1325,6 +1332,9 @@ int main(int argc, char** argv) {
     ach::Connect();  // the game process only: not the keeper, --prepare or the first start's build, which return before here
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), SavesDir().string()))
         Fail(1, L"The game failed to start, see the log in the logs folder.");
+#ifdef __ANDROID__
+    LOGR("Game: booted from %s, the game is running", game.dir.string().c_str());
+#endif
 
     // [display] show_fps: the counter in the corner, or in the window's title for the picture from the CPU, which has no
     // Metal layer to put it on. FPS_LOG in the environment logs them too.

@@ -7,10 +7,18 @@
 // This file starts the programs (gamebuild::PosixRunner), reads the disc, and shows what the build is doing; main.cpp then loads the
 // dylib (its LoadGameCode). With --no-dialogs, or in a restart for a level, nothing is built and no window is made: a code that isn't
 // current ends the run (kExitNoGameCode, kExitStaleGameCode), as on Windows.
+// On Android (game_code_flags.h says XBE_GAME_CODE_ELF) it is the same build with the phone's own clang and lld: the tools are the lib<name>.so files of
+// the app's native library folder (where libmain.so, this program, was loaded from), the compiler's data files are what the app unpacked from its assets
+// into its internal files folder, and the game's code is built and kept there too (app::CodeDir). Nobody is asked anything and no window shows the
+// progress (host_android.cpp): each stage, with its time, is a line of the log, and so of logcat.
 #include <fcntl.h>
-#include <mach/mach.h>
 #include <sys/file.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -49,14 +57,29 @@ namespace {
 namespace fs = std::filesystem;
 namespace gb = gamebuild;
 
+#ifdef __APPLE__
 constexpr uint64_t kJobMemory = 384ull << 20;  // clang's peak on the biggest file is about 250 MB (measured on a Mac); room for more
+#endif
 
 std::wstring Wide(const std::string& utf8) { return fs::path(utf8).wstring(); }
 std::string Narrow(const std::wstring& w) { return fs::path(w).string(); }
 
+#ifdef XBE_GAME_CODE_ELF
+// The runtime library the game's library is linked against and loads with: the file this code is in (libmain.so), where Android's loader put it.
+// Its folder is the app's native library folder, the one place an app may run programs from (the tools are in it).
+fs::path RuntimeLibrary() {
+    Dl_info here{};
+    if (!dladdr(reinterpret_cast<void*>(&RuntimeLibrary), &here) || !here.dli_fname) return {};
+    return here.dli_fname;
+}
+#endif
+
 gb::Layout MakeLayout() {
     gb::Layout layout{AppFolder(), DataDir(), LogFolder()};
     layout.code = CodeDir();
+#ifdef XBE_GAME_CODE_ELF
+    layout.tools = RuntimeLibrary().parent_path();
+#endif
     return layout;
 }
 
@@ -66,11 +89,23 @@ fs::path ChildrenFile(const gb::Layout& layout) { return layout.CodeRoot() / "ca
 // compilers that run at once: one a logical processor, as many as the free memory holds
 size_t Slots() {
     size_t by_cpu = size_t(std::max<long>(1, sysconf(_SC_NPROCESSORS_ONLN)));
+#ifndef __APPLE__
+    return by_cpu;  // Android: nproc and the cpuset can disagree under an app's user; sysconf is what the build of a phone was timed with
+#else
     vm_statistics64_data_t vm{};
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     if (host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) != KERN_SUCCESS) return by_cpu;
     const uint64_t available = (uint64_t(vm.free_count) + vm.inactive_count) * uint64_t(vm_page_size);
     return std::clamp<size_t>(std::min<size_t>(size_t(available / kJobMemory), by_cpu), 1, by_cpu);
+#endif
+}
+
+gb::Recipe MakeRecipe() {
+    gb::Recipe recipe = gamecode::Recipe(Slots());
+#ifdef XBE_GAME_CODE_ELF
+    recipe.runtime = RuntimeLibrary();
+#endif
+    return recipe;
 }
 
 // the player's disc gives Default.xbe (FindGame has read it, and checked it is this program's release) and final.map, which only
@@ -152,6 +187,10 @@ std::string FailureText(const gb::Layout& layout, const gb::Failure& failure) {
 }
 
 void ShowMessage(const std::string& text) {
+    if (Args().no_dialogs) {  // an Android app: nobody is asked (its wording for a failure is not made yet), the text is in the log
+        LOGE("Game code: %s", text.c_str());
+        return;
+    }
     static const std::string title = Narrow(kGame.title);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr);
 }
@@ -193,6 +232,18 @@ Result BuildWithWindow(const GameFiles& game, const gb::Layout& layout, const gb
     gb::Failure failure;
     gb::Outcome outcome = gb::Outcome::Failed;
     std::atomic<bool> finished{false};
+#ifdef XBE_GAME_CODE_ELF
+    // no window shows the build here: each stage, and how far into the build it began, is a line of the log (and of logcat)
+    const int64_t build_began = NowMs();
+    std::atomic<int> logged_stage{-1};
+    g_progress.changed = [&] {
+        const int stage = int(g_progress.stage.load());
+        if (logged_stage.exchange(stage) != stage)
+            LOGR("Game code: stage %d of %d, %s (%.1f s into the build)", stage + 1, int(gb::Stage::Done) + 1, g_progress.Text().c_str(),
+                 double(NowMs() - build_began) / 1000.0);
+    };
+    LOGR("Game code: building %s from the disc, %zu compilers at once", CodeDylib(layout, recipe).string().c_str(), recipe.slots);
+#endif
     std::thread worker([&] {
         outcome = gb::Build(
             layout, recipe, [&](gb::Inputs& in, std::string& why) { return ReadDisc(game, in, why); },
@@ -211,12 +262,16 @@ Result BuildWithWindow(const GameFiles& game, const gb::Layout& layout, const gb
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     worker.join();
+    g_progress.changed = nullptr;
     host::ProgressClose();
     if (outcome == gb::Outcome::Failed) {
         LOGE("Game code: %s", failure.Line().c_str());
         ShowMessage(FailureText(layout, failure));
         return Result::Failed;
     }
+#ifdef XBE_GAME_CODE_ELF
+    LOGR("Game code: %s after %.1f s", outcome == gb::Outcome::Built ? "built" : "stopped", double(NowMs() - build_began) / 1000.0);
+#endif
     return outcome == gb::Outcome::Cancelled ? Result::Cancelled : Result::Start;
 }
 
@@ -281,9 +336,16 @@ void DeleteWork(const gb::Layout& layout) {
 
 bool PrepareGameCode(const GameFiles& game) {
     const gb::Layout layout = MakeLayout();
-    const gb::Recipe recipe = gamecode::Recipe(Slots());
+    const gb::Recipe recipe = MakeRecipe();
     gb::DllState state = State(layout, recipe);
+#ifdef XBE_GAME_CODE_ELF
+    // an Android app asks nobody anything (its Args() sets no_dialogs), and its first start builds all the same: only a level's restart does not
+    const bool quiet = Args().relaunched;
+    LOGR("Game code: tools in %s, compiler data in %s, runtime %s, %zu compilers", layout.tools.string().c_str(), layout.Compiler().string().c_str(),
+         recipe.runtime.string().c_str(), recipe.slots);
+#else
     const bool quiet = Args().relaunched || Args().no_dialogs;
+#endif
     if (state == gb::DllState::Current) {
         if (!quiet) EnsurePictures(game, layout, recipe, false);
         return true;
@@ -324,7 +386,7 @@ bool PrepareGameCode(const GameFiles& game) {
 int PrepareOnly(const GameFiles& game) {
     std::signal(SIGPIPE, SIG_IGN);  // a launcher that has closed the pipe: the writes fail, the build is not killed by them
     const gb::Layout layout = MakeLayout();
-    const gb::Recipe recipe = gamecode::Recipe(Slots());
+    const gb::Recipe recipe = MakeRecipe();
     BuildLock lock(layout.CodeRoot());
     auto clean = [&] {
         if (Args().clean_work) DeleteWork(layout);
