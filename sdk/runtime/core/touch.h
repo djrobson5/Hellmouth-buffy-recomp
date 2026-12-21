@@ -11,7 +11,7 @@
 
 namespace touch {
 
-// what a game lists in GameInfo::touch. The two sticks are floating (a touch puts the stick's centre under the thumb) and have no Shape
+// what a game lists in GameInfo::onscreen_controls. The two sticks are floating (a touch puts the stick's centre under the thumb) and have no Shape
 // until one is held; the rest are drawn as buttons, in the console controller's names
 enum Control : uint8_t {
     kLeftStick, kRightStick, kA, kB, kX, kY, kBlack, kWhite, kLeftTrigger, kRightTrigger,

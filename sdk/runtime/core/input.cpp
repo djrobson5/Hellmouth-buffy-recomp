@@ -13,6 +13,7 @@
 #include "app/app.h"
 #include "core/keys.h"
 #include "core/log.h"
+#include "app/touch_host.h"
 
 namespace input {
 
@@ -198,7 +199,7 @@ Pad Read(int port, bool remap) {
 
 Pad Raw(int port) { return Read(port, false); }
 
-bool Connected(int port) { return Read(port, false).connected || keys::Claims(port); }
+bool Connected(int port) { return Read(port, false).connected || keys::Claims(port) || (port == 0 && touchhost::Active()); }
 
 Pad Poll(int port) {
     Pad p = Read(port, true);
@@ -210,6 +211,7 @@ Pad Poll(int port) {
     }
     app::OverlayPad(port, p);  // both stick clicks open the in-game menu; nothing reaches the game while it is open
     keys::Merge(port, p);
+    touchhost::Merge(port, p);  // the on-screen controls' fingers, player 1's
     if (app::kGame.pad) app::kGame.pad(port, p);
     return p;
 }

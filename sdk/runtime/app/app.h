@@ -10,6 +10,7 @@
 
 #include "core/keys.h"
 #include "core/settings_file.h"
+#include "core/touch.h"
 
 namespace input {
 struct Pad;
@@ -464,6 +465,10 @@ struct GameInfo {
     // kernel/kernel.h). For a game whose threads share data in a way that only holds when no two of them run at once: Sudeki's
     // loader and main threads. XBE_TURNS=0 or 1 in the environment overrides it.
     bool take_turns = false;
+    // The game's on-screen controls for a touch screen (core/touch.h): the buttons it reads, in any order, and the two sticks it reads (kLeftStick,
+    // kRightStick; they float under the thumb and are not drawn until held). The SDK lays them out, draws them and turns the fingers into player 1's pad.
+    // Empty: the full pad, with the D-pad.
+    std::vector<touch::Control> onscreen_controls;
 };
 extern const GameInfo kGame;
 

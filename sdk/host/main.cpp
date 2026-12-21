@@ -38,6 +38,7 @@
 #include "app/app.h"
 #include "app/menu_picture.h"
 #include "app/supervisor_args.h"
+#include "app/touch_host.h"
 #include "core/input.h"
 #include "core/keys.h"
 #include "core/log.h"
@@ -862,7 +863,52 @@ void FitWindowToShape(bool wide) {
     SDL_SetWindowPosition(app::g_window, x + (w - width) / 2, y);
 }
 
+// XBE_TOUCH_FORCE=1: the on-screen touch controls show on a Mac, with the left mouse button as one finger, to try them in a window. The mouse then reaches
+// the game as nothing, as a touch does with the controls on.
+bool g_touch_force = false;
+constexpr int64_t kMouseFinger = 0x4D4F5553;  // an id no touch screen gives
+bool g_mouse_finger_down = false;
+
+// a finger of the screen itself: not a trackpad's (SDL gives a Mac's trackpad touches as fingers too)
+bool DirectTouch(SDL_TouchID id) { return SDL_GetTouchDeviceType(id) == SDL_TOUCH_DEVICE_DIRECT; }
+
+// a stick or trigger pushed this far counts as a controller used: [input] stick_deadzone when the player set it larger, else a quarter of the travel
+bool PadMoved(const SDL_GamepadAxisEvent& a) {
+    const int dead = std::max(8000, int(app::Get().stick_deadzone) * 328);
+    return std::abs(int(a.value)) > dead;
+}
+
+// each turn of the loop: what the menu and the settings say to the touch controls, and what they ask of the host
+void TouchTick() {
+    touchhost::Sync();  // [touch] changed in the menu
+    touchhost::SetMenuOpen(app::OverlayOpen());
+    if (touchhost::TakeMenuRequest()) app::OverlayToggle();
+#ifdef __ANDROID__
+    // with the controls on, a tap is never a mouse click (Mouse1 is A and Mouse2 is Y in the keys' defaults); the menu takes the finger itself (host::UiEvent)
+    static int taps = -1;
+    const int want = touchhost::Active() ? 0 : 1;
+    if (want != taps) {
+        taps = want;
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, want ? "1" : "0");
+        if (!want) {
+            // a tap that began as a mouse click never gets its release (SDL sends it only while taps are mouse clicks): let go of what it held
+            for (uint32_t vk : {0x01u, 0x02u, 0x04u, 0x05u, 0x06u}) keys::Held(vk, false);
+            SDL_Event up{};
+            up.type = SDL_EVENT_MOUSE_BUTTON_UP;
+            up.button.windowID = SDL_GetWindowID(app::g_window);
+            up.button.button = SDL_BUTTON_LEFT;
+            SDL_GetMouseState(&up.button.x, &up.button.y);
+            host::UiEvent(up);
+        }
+        LOGR("touch: the screen's taps are %s", want ? "mouse clicks" : "the on-screen controls' (no mouse clicks)");
+    }
+#endif
+}
+
 void Event(const SDL_Event& e, bool& redraw) {
+    // Android's Back gesture or button is the menu's Back while the menu is up (even while it waits for a key: the key it would bind is no key); closed, it is
+    // handled as it was before the touch controls (nothing)
+    if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_AC_BACK && !e.key.repeat && app::OverlayEscape()) return;
     // while the menu waits for a key to bind, it takes the press alone: not ImGui, not a hotkey (F6 and the rest are refused there
     // by name), not the game. Held still follows, so a key down as the menu closes is kept from the game.
     if (e.type == SDL_EVENT_KEY_DOWN && app::KeyCaptureDown(Vk(e.key.scancode), e.key.repeat)) {
@@ -933,14 +979,37 @@ void Event(const SDL_Event& e, bool& redraw) {
             keys::Held(Vk(e.key.scancode), false);
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (g_touch_force) {  // the left button is a finger, the others nothing: no click reaches the game
+                if (e.button.button == SDL_BUTTON_LEFT) {
+                    g_mouse_finger_down = true;
+                    const float k = SDL_GetWindowPixelDensity(app::g_window);
+                    touchhost::Finger(kMouseFinger, touch::Phase::Down, e.button.x * k, e.button.y * k);
+                }
+                break;
+            }
             keys::Held(MouseVk(e.button.button), true);
             keys::Latch(MouseVk(e.button.button));
             break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (g_touch_force) {
+                if (e.button.button == SDL_BUTTON_LEFT && g_mouse_finger_down) {
+                    g_mouse_finger_down = false;
+                    const float k = SDL_GetWindowPixelDensity(app::g_window);
+                    touchhost::Finger(kMouseFinger, touch::Phase::Up, e.button.x * k, e.button.y * k);
+                }
+                break;
+            }
             keys::Held(MouseVk(e.button.button), false);
             break;
         case SDL_EVENT_MOUSE_MOTION:
         {
+            if (g_touch_force) {
+                if (g_mouse_finger_down) {
+                    const float k = SDL_GetWindowPixelDensity(app::g_window);
+                    touchhost::Finger(kMouseFinger, touch::Phase::Move, e.motion.x * k, e.motion.y * k);
+                }
+                break;
+            }
             // SDL gives fractions of a count: kept for the next event, or a slow trackpad reads as no movement at all
             static float rest_x = 0, rest_y = 0;
             rest_x += e.motion.xrel;
@@ -960,6 +1029,24 @@ void Event(const SDL_Event& e, bool& redraw) {
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             keys::PointerOver(false);
             break;
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: {
+            if (!DirectTouch(e.tfinger.touchID)) break;
+            const touch::Phase phase = e.type == SDL_EVENT_FINGER_DOWN ? touch::Phase::Down : e.type == SDL_EVENT_FINGER_MOTION ? touch::Phase::Move : touch::Phase::Up;
+            // a finger that was taken away lifts where no button is, so that it presses nothing
+            const bool cancelled = e.type == SDL_EVENT_FINGER_CANCELED;
+            touchhost::Finger(int64_t(e.tfinger.fingerID), phase, cancelled ? -1e9f : e.tfinger.x * float(app::g_pixel_width.load()),
+                              cancelled ? -1e9f : e.tfinger.y * float(app::g_pixel_height.load()));
+            break;
+        }
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            touchhost::PadUsed();  // a controller is in use: the on-screen controls go until the screen is touched
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            if (PadMoved(e.gaxis)) touchhost::PadUsed();
+            break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             app::SetFocus(true);
             break;
@@ -974,6 +1061,7 @@ void Event(const SDL_Event& e, bool& redraw) {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             app::g_pixel_width = uint32_t(e.window.data1);
             app::g_pixel_height = uint32_t(e.window.data2);
+            touchhost::SetScreen(float(e.window.data1), float(e.window.data2));
             app::NoteFullScreen();
             redraw = true;
             break;
@@ -1536,6 +1624,20 @@ int main(int argc, char** argv) {
     g_pixel_height = uint32_t(pixel_h);
     NoteFullScreen();
     LOGR("window: %dx%d, %dx%d pixels", int(out.width), int(out.height), pixel_w, pixel_h);
+    // the on-screen touch controls: a phone's screen is a touch screen; a Mac's window shows them only for a test (XBE_TOUCH_FORCE=1)
+    {
+        const char* force = std::getenv("XBE_TOUCH_FORCE");
+        g_touch_force = force && force[0] == '1';
+#ifdef __ANDROID__
+        const bool touch_screen = true;
+#else
+        const bool touch_screen = false;
+#endif
+        touchhost::SetDevice(touch_screen, g_touch_force);
+        touchhost::SetScreen(float(pixel_w), float(pixel_h));
+        TouchTick();  // taps are the controls' from here, not mouse clicks, before the game boots
+        if (g_touch_force) LOGR("touch: the on-screen controls are forced on, the left mouse button is a finger (XBE_TOUCH_FORCE)");
+    }
     // the Metal layer for Vulkan is made here as macOS wants it made on this thread. The picture from the CPU starts if
     // that renderer is the one chosen or Vulkan can't start, from the title's thread.
 #ifndef __ANDROID__
@@ -1579,6 +1681,7 @@ int main(int argc, char** argv) {
             while (SDL_PollEvent(&e)) Event(e, redraw);
         }
         host::ScriptTick();
+        TouchTick();
         RetryFullScreen();
         if (g_handing && SDL_GetTicks() >= g_handover_until) {
             LOGW("handover: no frames yet, the window shows anyway");

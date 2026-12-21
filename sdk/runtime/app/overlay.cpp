@@ -39,6 +39,7 @@
 #include "app/menu_model.h"
 #include "app/menu_paint.h"
 #include "app/overlay_font.h"
+#include "app/touch_host.h"
 #include "audio/menu_sound.h"
 #include "core/guide.h"
 #include "core/input.h"
@@ -616,6 +617,7 @@ void DrawOverlay(double fps) {
                                                 "Texture packs off (F8)");
     }
     DrawSubtitles(UiScale());
+    touchhost::Draw();  // the on-screen controls, while they are shown (never with the menu up)
 
     menu::Menu& m = Model();
     const double now = Now();

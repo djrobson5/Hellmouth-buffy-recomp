@@ -126,8 +126,8 @@ void Controls::Finger(int64_t id, Phase phase, float x, float y) {
     if (!Enabled()) return;
     auto known = std::find_if(fingers_.begin(), fingers_.end(), [&](const Finger_& f) { return f.id == id; });
     if (phase == Phase::Down) {
-        hidden_ = false;  // a touch brings them back, the menu's too
-        if (menu_open_) return;
+        if (menu_open_) return;  // the menu's taps are the menu's: they neither press nor bring the controls back
+        hidden_ = false;         // a touch brings them back
         if (known != fingers_.end()) phase = Phase::Move;
     }
     if (phase == Phase::Down) {

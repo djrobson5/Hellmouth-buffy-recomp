@@ -6,7 +6,10 @@
 
 #include <mutex>
 
+#include <cfloat>
+
 #include "app/app.h"
+#include "app/touch_host.h"
 #include "host.h"
 
 namespace host {
@@ -61,7 +64,7 @@ void UiStart() {
 void UiEvent(const SDL_Event& e) {
     // releases always, so nothing stays down in ImGui after the menu closes; the rest only while it's open, as no frames
     // may be taking them otherwise
-    const bool release = e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_MOUSE_BUTTON_UP;
+    const bool release = e.type == SDL_EVENT_KEY_UP || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
     if (!app::g_ui_ready || (!app::OverlayOpen() && !release)) return;
     std::lock_guard lock(app::UiLock());
     ImGuiIO& io = ImGui::GetIO();
@@ -79,6 +82,35 @@ void UiEvent(const SDL_Event& e) {
         case SDL_EVENT_MOUSE_WHEEL:
             io.AddMouseWheelEvent(e.wheel.x, e.wheel.y);
             break;
+        // With the touch controls on, SDL makes no mouse of a tap (main.cpp), so the menu takes the first finger itself as a touch screen's pointer: rows, sliders
+        // and the Guide's text answer it as they do a mouse. A finger only points while it is down: it leaves the menu no hovered row.
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: {
+            static SDL_FingerID pointer = 0;
+            static bool have = false;
+            const bool lifted = e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED;
+            if (lifted) {
+                if (!have || e.tfinger.fingerID != pointer) break;
+                have = false;
+                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+                io.AddMouseButtonEvent(0, false);
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                break;
+            }
+            if (!touchhost::Active() || SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+            if (e.type == SDL_EVENT_FINGER_DOWN && !have) {
+                have = true;
+                pointer = e.tfinger.fingerID;
+            } else if (!have || e.tfinger.fingerID != pointer) {
+                break;
+            }
+            io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+            io.AddMousePosEvent(e.tfinger.x * io.DisplaySize.x, e.tfinger.y * io.DisplaySize.y);
+            if (e.type == SDL_EVENT_FINGER_DOWN) io.AddMouseButtonEvent(0, true);
+            break;
+        }
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             if (e.key.scancode == SDL_SCANCODE_LSHIFT || e.key.scancode == SDL_SCANCODE_RSHIFT) io.AddKeyEvent(ImGuiMod_Shift, e.key.down);
