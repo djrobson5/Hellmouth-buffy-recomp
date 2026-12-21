@@ -61,7 +61,10 @@ void MakeLevels(Image& img);
 bool WritePng(const std::filesystem::path& file, uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba);
 // written on a thread of its own, so a dump does not stall the frame; a file that exists is left alone
 void WritePngLater(std::filesystem::path file, uint32_t width, uint32_t height, std::vector<uint8_t> rgba);
-// level 0 of a texture as RGBA8, rows packed: from BGRA8, RGBA8, BC1, BC2 or BC3; false for another format
+// one level (or one face, or one depth slice) of a width x height texture as RGBA8 (R, G, B, A bytes), rows packed: from BGRA8,
+// RGBA8, BC1, BC2 or BC3, whose input is block rows (RowBytes x Rows, a level under 4 texels a side is one block); false for another
+// format or too few bytes. BC1's 3 colour blocks (colour 0 <= colour 1) give a transparent black fourth colour, as a GPU's BC1 RGBA does.
+bool ToRgba(Format f, uint32_t width, uint32_t height, const uint8_t* level, size_t size, std::vector<uint8_t>& rgba);
 bool ToRgba(Format f, uint32_t width, uint32_t height, const std::vector<uint8_t>& level, std::vector<uint8_t>& rgba);
 
 // replacement files (.png, .dds) under a folder and its subfolders, by hash; scanned once

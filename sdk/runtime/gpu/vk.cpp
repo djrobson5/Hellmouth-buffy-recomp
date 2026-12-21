@@ -598,6 +598,7 @@ private:
     VkDeviceSize ubo_align_ = 256;
     bool anisotropy_ = false;  // the card's samplerAnisotropy, asked for at device creation
     bool fill_lines_ = false;  // fillModeNonSolid: wireframe
+    bool decode_bc_ = false;   // the card can't sample BC1 to BC3 (or XBE_VK_DECODE_BC=1): the game's DXT textures are decoded to RGBA8 on upload
     Image dummy_[4];           // 2D, cube, 3D, depth
     VkBuffer readback_ = VK_NULL_HANDLE;  // Sync's, host visible, grown as needed
     VkDeviceMemory readback_mem_ = VK_NULL_HANDLE;
@@ -634,6 +635,18 @@ VkFormat PackVkFormat(pack::Format f) {
         case pack::Format::BC7: return VK_FORMAT_BC7_UNORM_BLOCK;
         default: return VK_FORMAT_UNDEFINED;
     }
+}
+
+// a DXT level as DecodeLevel gives it (block rows, every depth slice) replaced by w x h texels of 8 bit R, G, B, A, rows packed, the
+// pixels of a BC1 to BC3 image; a slice that is short of bytes is left transparent black
+void DecodeBcLevel(Host host, uint32_t w, uint32_t h, uint32_t depth, std::vector<uint8_t>& px) {
+    const pack::Format pf = PackFormat(host);
+    const size_t slice = size_t(pack::RowBytes(pf, w)) * pack::Rows(pf, h), texels = size_t(w) * h * 4;
+    std::vector<uint8_t> out(texels * depth), one;
+    for (uint32_t z = 0; z < depth; z++)
+        if (px.size() >= slice * (z + 1) && pack::ToRgba(pf, w, h, px.data() + slice * z, slice, one))
+            std::memcpy(&out[texels * z], one.data(), texels);
+    px.swap(out);
 }
 
 uint64_t TargetKey(uint32_t data, bool depth) { return uint64_t(data) << 1 | (depth ? 1 : 0); }
@@ -874,6 +887,26 @@ bool VkBackend::CreateDevice() {
     on.pNext = v12 ? static_cast<void*>(&v12_on) : dynamic_rendering_ ? static_cast<void*>(&dr_on) : nullptr;
     anisotropy_ = have.features.samplerAnisotropy;
     fill_lines_ = have.features.fillModeNonSolid;
+    // DXT textures: held as BC1 to BC3 when the card samples and copies into all three (and has textureCompressionBC), else decoded to RGBA8
+    // on the CPU when uploaded. XBE_VK_DECODE_BC=1 decodes on any card, to test that path where BC exists
+    {
+        const char* force = std::getenv("XBE_VK_DECODE_BC");
+        constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                              VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        const struct { VkFormat format; const char* name; } bc[3] = {{VK_FORMAT_BC1_RGBA_UNORM_BLOCK, "BC1_RGBA_UNORM"},
+                                                                     {VK_FORMAT_BC2_UNORM_BLOCK, "BC2_UNORM"},
+                                                                     {VK_FORMAT_BC3_UNORM_BLOCK, "BC3_UNORM"}};
+        std::string why;
+        if (force && std::strcmp(force, "1") == 0) why = "XBE_VK_DECODE_BC=1";
+        else if (!have.features.textureCompressionBC) why = "textureCompressionBC is off";
+        for (const auto& f : bc) {
+            VkFormatProperties fp{};
+            vkGetPhysicalDeviceFormatProperties(gpu_, f.format, &fp);
+            if ((fp.optimalTilingFeatures & need) != need && why.empty()) why = std::string(f.name) + " can't be sampled or copied into";
+        }
+        decode_bc_ = !why.empty();
+        LOGI("vulkan: DXT textures %s", decode_bc_ ? ("are decoded to RGBA8 on the CPU (" + why + ")").c_str() : "are uploaded as BC1, BC2 and BC3");
+    }
     on.features.samplerAnisotropy = have.features.samplerAnisotropy;
     on.features.fillModeNonSolid = have.features.fillModeNonSolid;
     on.features.textureCompressionBC = have.features.textureCompressionBC;
@@ -2201,11 +2234,12 @@ VkFormat VkVertexFormat(uint32_t dxgi) {
     }
 }
 
-VkFormat VkTextureFormat(Host h) {
+// decode_bc: the DXT formats are held as 8 bit RGBA texels, decoded when uploaded (VkBackend::decode_bc_)
+VkFormat VkTextureFormat(Host h, bool decode_bc) {
     switch (h) {
-        case Host::BC1: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-        case Host::BC2: return VK_FORMAT_BC2_UNORM_BLOCK;
-        case Host::BC3: return VK_FORMAT_BC3_UNORM_BLOCK;
+        case Host::BC1: return decode_bc ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case Host::BC2: return decode_bc ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_BC2_UNORM_BLOCK;
+        case Host::BC3: return decode_bc ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_BC3_UNORM_BLOCK;
         case Host::R32F: return VK_FORMAT_R32_SFLOAT;
         case Host::R16Unorm: return VK_FORMAT_R16_UNORM;
         default: return VK_FORMAT_B8G8R8A8_UNORM;
@@ -2683,7 +2717,7 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         Retire(tx.img);
         tx = Tex{};
         tx.d = d;
-        bool bc = fi.compressed;
+        bool bc = fi.compressed && !decode_bc_;  // a decoded texture is plain texels: no whole blocks to round up to
         uint32_t w = d.width, h = d.height;
         tx.levels = d.levels;
         tx.mips = want_mips;
@@ -2696,7 +2730,7 @@ VkImageView VkBackend::GuestTexture(const State& s, int stage, const TextureDesc
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ci.flags = d.cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
         ci.imageType = d.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-        ci.format = VkTextureFormat(fi.host);
+        ci.format = VkTextureFormat(fi.host, decode_bc_);
         ci.extent = {w, h, d.depth};
         ci.mipLevels = tx.levels;
         ci.arrayLayers = d.cube ? 6 : 1;
@@ -2876,10 +2910,15 @@ void VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
     for (uint32_t f = 0; f < (d.cube ? 6u : 1u); f++) {
         for (uint32_t l = 0; l < tx.levels; l++) {
             uint32_t pitch = 0;
+            const bool blocks = fi.compressed && !decode_bc_;  // the level is uploaded as BC blocks, else as texels
             if (tx.mips && l > 0) {
                 pitch = std::max(tx.host_w >> l, 1u) * 4;  // the level is a tightly packed 4 byte texel picture (gpu/mips.h)
             } else {
                 DecodeLevel(d, l, f, p, colours, px, pitch);
+                if (fi.compressed && decode_bc_) {
+                    DecodeBcLevel(fi.host, std::max(tx.host_w >> l, 1u), std::max(tx.host_h >> l, 1u), std::max(d.depth >> l, 1u), px);
+                    pitch = std::max(tx.host_w >> l, 1u) * 4;
+                }
                 if (tx.mips) {
                     auto perf_m = PerfClock::now();
                     BuildMipChain(px.data(), tx.host_w, tx.host_h, chain);
@@ -2893,9 +2932,9 @@ void VkBackend::UploadTexture(Tex& tx, const uint8_t* p, const uint32_t* colours
             uint32_t lw = std::max(tx.host_w >> l, 1u), lh = std::max(tx.host_h >> l, 1u);
             uint32_t ld = std::max(d.depth >> l, 1u);
             // the copy's rows as Vulkan reads them: whole blocks for BC, texels otherwise
-            uint32_t rows = fi.compressed ? (lh + 3) / 4 : lh;
-            uint32_t row_bytes = fi.compressed ? ((lw + 3) / 4) * (fi.host == Host::BC1 ? 8u : 16u)
-                                               : lw * (fi.host == Host::R16Unorm ? 2u : 4u);
+            uint32_t rows = blocks ? (lh + 3) / 4 : lh;
+            uint32_t row_bytes = blocks ? ((lw + 3) / 4) * (fi.host == Host::BC1 ? 8u : 16u)
+                                        : lw * (fi.host == Host::R16Unorm ? 2u : 4u);
             VkDeviceSize bytes = VkDeviceSize(row_bytes) * rows * ld;
             VkDeviceSize off;
             uint8_t* cpu;

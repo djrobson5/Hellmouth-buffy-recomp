@@ -9,14 +9,14 @@
 #   --logs <folder>  where the logs go (default out/gates-sdk in the game, or in Greenlight)
 #
 # Checks: surround (the 5.1 pan gains, the master volume, the sound groups' gains and, on a Mac, Spatial headphones), vk reuse (the Vulkan renderer's reuse of the draw before), mips
-# (generated mip chains), ao shaders and shadow shaders (compiled to SPIR-V and validated), pixel flags (the pixel shader and key of a texture flag
+# (generated mip chains), bc decode (the CPU decode of BC1 to BC3 for cards that can't sample them), ao shaders and shadow shaders (compiled to SPIR-V and validated), pixel flags (the pixel shader and key of a texture flag
 # such as kTexWide, compiled to SPIR-V and validated), key edit (the menu's key rules), guide (the Guide page's file: its parts, your place and where the
 # game looks for it, over a made up guide), menu model and menu
 # paint (the in-game menu's rules and look, over the made up game of tools/checks/fixture), msaa (anti-aliasing's sample counts and its carry-over
 # pass, compiled to SPIR-V and validated), settings filter (the game-aware settings list), split
 # (a vertex program's per vertex and per pixel parts, and VertexProgramHlsl's output against its stored hash), xbe icon (the XBE's dashboard
 # icon), and tools/render_states.py --check (the render state headers against the XDK layouts). Those that compile gpu/state.h with no game
-# (mips, shadow shaders, pixel flags, vk reuse, split) run once for each XDK that has render state numbers (runtime/gpu/render_states_<build>.h: 4432
+# (mips, bc decode, shadow shaders, pixel flags, vk reuse, split) run once for each XDK that has render state numbers (runtime/gpu/render_states_<build>.h: 4432
 # and 5455), as `<check> (XDK <build>)`. Each check's own header says more (tools/checks/check_*.sh).
 #
 # Needs: clang++ (Xcode's, on a Mac; the surround check also builds a Mac audio test with the system frameworks), python3 (3.11 or later: tomllib),
@@ -85,6 +85,7 @@ for x in $XDKS; do
     export GREENLIGHT_STATE_XDK=$x
     counted "vk reuse (XDK $x)" "$LOGS/check-vk-reuse-$x.log" "bash '$C/check_vk_reuse.sh'"
     counted "mips (XDK $x)" "$LOGS/check-mips-$x.log" "bash '$C/check_mips.sh'"
+    counted "bc decode (XDK $x)" "$LOGS/check-bc-decode-$x.log" "bash '$C/check_bc_decode.sh'"
     counted "shadow shaders (XDK $x)" "$LOGS/check-shadow-$x.log" "bash '$C/check_shadow.sh'"
     counted "pixel flags (XDK $x)" "$LOGS/check-pixel-flags-$x.log" "bash '$C/check_pixel_flags.sh'"
     counted "split (XDK $x)" "$LOGS/check-split-$x.log" "bash '$C/check_split.sh'"

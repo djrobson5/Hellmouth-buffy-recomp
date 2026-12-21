@@ -163,21 +163,25 @@ Writes& Queue() {
 }  // namespace
 
 bool ToRgba(Format f, uint32_t w, uint32_t h, const std::vector<uint8_t>& level, std::vector<uint8_t>& rgba) {
+    return ToRgba(f, w, h, level.data(), level.size(), rgba);
+}
+
+bool ToRgba(Format f, uint32_t w, uint32_t h, const uint8_t* level, size_t size, std::vector<uint8_t>& rgba) {
     size_t n = size_t(w) * h;
     rgba.assign(n * 4, 0);
     if (f == Format::RGBA8 || f == Format::BGRA8) {
-        if (level.size() < n * 4) return false;
-        std::memcpy(rgba.data(), level.data(), n * 4);
+        if (size < n * 4) return false;
+        std::memcpy(rgba.data(), level, n * 4);
         if (f == Format::BGRA8)
             for (size_t i = 0; i < n; i++) std::swap(rgba[i * 4], rgba[i * 4 + 2]);
         return true;
     }
     if (f != Format::BC1 && f != Format::BC2 && f != Format::BC3) return false;
     uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4, bytes = f == Format::BC1 ? 8 : 16;
-    if (level.size() < size_t(bw) * bh * bytes) return false;
+    if (size < size_t(bw) * bh * bytes) return false;
     for (uint32_t by = 0; by < bh; by++)
         for (uint32_t bx = 0; bx < bw; bx++) {
-            const uint8_t* b = &level[(size_t(by) * bw + bx) * bytes];
+            const uint8_t* b = level + (size_t(by) * bw + bx) * bytes;
             uint8_t t[16][4];
             ColourBlock(f == Format::BC1 ? b : b + 8, f == Format::BC1, t);
             if (f == Format::BC2) {  // 4 bit alpha
