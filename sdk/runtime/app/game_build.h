@@ -13,7 +13,8 @@
 //   lld-link.exe       the objects + <compiler>\<library>.lib (the executable's import library) -> <library>
 // then the DLL's stamp is read and must be the one the executable expects, and the DLL is moved into place.
 // On Android (Target::Elf) it is the same with ld.lld (run as `-flavor gnu`, the first of the link flags) and a shared library that links against
-// the runtime's own (Recipe::runtime, libmain.so) and the C library's stubs in <compiler>/lib; app/elf_export.h reads the stamp.
+// the runtime's own (Recipe::runtime, libmain.so) and the C library's stubs in <compiler>/lib; app/elf_export.h reads the stamp. The tools are
+// files named lib<tool>.so (libclang.so, liblld.so, libxbe_recomp.so, libbuffy_config.so) in Layout::tools, the app's native library folder.
 // On macOS (Recipe::target MachO) the tools have no .exe and the link is a dylib's (app/macho_export.h reads the stamp):
 //   clang              each source -> .o (arm64)
 //   ld64.lld           the objects + alias.rsp (WriteAliasResponse) -> <library>.dylib, dynamic_lookup binding the names the executable
@@ -53,6 +54,8 @@ struct Layout {
     fs::path app;   // the folder of the executable: <app>\compiler holds the tools
     fs::path data;  // the data folder
     fs::path logs;  // the log folder: <data>\logs, or where --log puts it
+    fs::path tools; // Target::Elf: the folder of the tool programs, lib<name>.so (an Android app may run files only from its native library folder);
+                    // empty: <app>/compiler, with the data files. The data files (include/, xdk/, lib/, sdk_names.txt, overrides.txt) are in <app>/compiler always.
     fs::path Compiler() const { return app / "compiler"; }
     fs::path Build() const { return data / "build"; }                  // the finished DLL
     fs::path Work() const { return data / "cache" / "game-code"; }     // sources and objects: about 300 MB, kept for a quicker rebuild

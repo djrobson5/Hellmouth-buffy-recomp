@@ -182,11 +182,22 @@ std::string Command(const fs::path& program, const std::vector<Str>& args) {
     return line;
 }
 
-// a tool of the compiler folder: compiler\clang.exe for a DLL, compiler/clang for a dylib
+// the file of a tool on Android: lib<name>.so, which is where an app may run a program from (ld.lld is liblld.so)
+std::string ElfToolFile(const char* name) { return std::strcmp(name, "ld.lld") == 0 ? std::string("liblld.so") : "lib" + std::string(name) + ".so"; }
+
+// a tool of the compiler folder: compiler\clang.exe for a DLL, compiler/clang for a dylib; for an ELF library lib<name>.so in the tools folder
+// (the compiler folder when the layout names none)
+fs::path ToolDir(const Layout& layout, const Recipe& recipe) {
+    return recipe.target == Target::Elf && !layout.tools.empty() ? layout.tools : layout.Compiler();
+}
 fs::path ToolPath(const Layout& layout, const Recipe& recipe, const char* name) {
+    if (recipe.target == Target::Elf) return ToolDir(layout, recipe) / ElfToolFile(name);
     return Unix(recipe.target) ? layout.Compiler() / name : layout.Tool(name);
 }
-std::string ToolName(const Recipe& recipe, const char* name) { return Unix(recipe.target) ? std::string(name) : std::string(name) + ".exe"; }
+std::string ToolName(const Recipe& recipe, const char* name) {
+    if (recipe.target == Target::Elf) return ElfToolFile(name);
+    return Unix(recipe.target) ? std::string(name) : std::string(name) + ".exe";
+}
 
 enum class Ran { Ok, NotStarted, Failed, Cancelled };
 
@@ -363,9 +374,12 @@ bool Builder::Config() {
     SetStage(Stage::Config);
     std::error_code ec;
     fs::remove(work_ / "game.toml", ec);
-    if (!RunTool("Making the game's configuration", "buffy_config",
-                 {A("--map"), A("final.map"), A("--xbe"), A("Default.xbe"), A("--out"), A("game.toml")}, work_))
-        return false;
+    std::vector<Str> args = {A("--map"), A("final.map"), A("--xbe"), A("Default.xbe"), A("--out"), A("game.toml")};
+    if (recipe_.target == Target::Elf) {  // the tool looks for the names beside itself, which is the app's read-only library folder here
+        args.push_back(A("--names"));
+        args.push_back((layout_.Compiler() / "sdk_names.txt").native());
+    }
+    if (!RunTool("Making the game's configuration", "buffy_config", args, work_)) return false;
     std::string toml = ReadText(work_ / "game.toml");
     if (toml.empty()) return Fail("Making the game's configuration", ToolName(recipe_, "buffy_config") + " wrote no game.toml", HintFor(layout_, recipe_, false, 0, true));
     if (!ConfigNumber(toml, "partitions", partitions_) || partitions_ == 0 || partitions_ > 4096)
@@ -764,7 +778,8 @@ std::string Blocker(const Layout& layout, const Recipe& recipe, bool translate) 
         if (!Exists(f)) {
             if (Unix(recipe.target)) {  // the app's own folder: nothing is extracted, the player has the app again by downloading it
                 std::error_code ec;
-                const std::string what = fs::is_directory(c, ec) ? "compiler/" + U8(f.lexically_relative(c)) : std::string("compiler/");
+                std::string what = fs::is_directory(c, ec) ? "compiler/" + U8(f.lexically_relative(c)) : std::string("compiler/");
+                if (recipe.target == Target::Elf && !layout.tools.empty() && f.parent_path() == layout.tools) what = U8(f.filename());  // a tool: in the library folder, not in compiler/
                 return "The app is incomplete: " + what + " is missing. Download the game again.";
             }
             return "The compiler folder is missing " + U8(f.filename()) + " (" + U8(c) + "). Extract the whole zip again, keeping its folders together, then start the game.";

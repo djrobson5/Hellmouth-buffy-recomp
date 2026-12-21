@@ -16,6 +16,7 @@
 //                  of the game's code for a macOS host (sdk/host/build.sh --game-code-dylib, which compiles this with its own
 //                  game_code_flags.h, that of a Mach-O dylib). --game is not needed.
 //   --runtime      Android's (a game_code_flags.h of an ELF shared library): the runtime library the game's library is linked against and loaded with
+//   --tools        Android's: the folder the tools are run from, lib<tool>.so (the app's native library folder; <app>/compiler has the data files)
 // Prints what --prepare prints ("progress <0 to 1> <text>" lines) on stdout and "error: <step>: <reason>" on stderr.
 #include <cstdio>
 #include <cstdlib>
@@ -101,7 +102,7 @@ bool ReadPictureFiles(const fs::path& game, gamebuild::PictureInputs& in, std::s
 }  // namespace
 
 int main(int argc, char** argv) {
-    fs::path app, data, game, sources, runtime;
+    fs::path app, data, game, sources, runtime, tools;
     size_t slots = 4;
     long stop_after = -1;
     bool check_only = false, print_stamp = false;
@@ -115,6 +116,7 @@ int main(int argc, char** argv) {
         else if (a == "--game") game = next();
         else if (a == "--sources") sources = next();
         else if (a == "--runtime") runtime = next();
+        else if (a == "--tools") tools = next();
         else if (a == "--slots") slots = size_t(std::atol(next().c_str()));
         else if (a == "--stop-after") stop_after = std::atol(next().c_str());
         else if (a == "--abi") abi = next();
@@ -127,10 +129,11 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (app.empty() || data.empty() || (game.empty() && sources.empty())) {
-        std::fprintf(stderr, "usage: first_start_check --app <folder> --data <folder> --game <disc image> [--slots N] [--stop-after N] [--abi token] [--check] [--sources folder] [--runtime library]\n");
+        std::fprintf(stderr, "usage: first_start_check --app <folder> --data <folder> --game <disc image> [--slots N] [--stop-after N] [--abi token] [--check] [--sources folder] [--runtime library] [--tools folder]\n");
         return 2;
     }
     gamebuild::Layout layout{fs::absolute(app), fs::absolute(data), fs::absolute(data) / "logs"};
+    if (!tools.empty()) layout.tools = fs::absolute(tools);
     gamebuild::Recipe recipe = gamecode::Recipe(slots);
     if (pictures >= 0) recipe.pictures = pictures;
     if (!sources.empty()) recipe.pictures = 0;  // no disc: no pictures
