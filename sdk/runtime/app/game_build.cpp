@@ -19,6 +19,11 @@ namespace gamebuild {
 namespace {
 
 constexpr uint32_t kDllNotFound = 0xC0000135, kInitFailed = 0xC0000142, kBadImage = 0xC000007B, kAccessDenied = 0xC0000022;
+// what a POSIX Runner reports for a program that SIGKILL ended: 128 + 9 (a literal, as this file also builds where there is no SIGKILL)
+constexpr uint32_t kKilled = 128 + 9;
+// Android's low-memory killer and its phantom-process killer end a compiler with SIGKILL while the app itself goes on, and a compiler that is
+// run again finishes: a program ended that way is started again up to this many times before the step fails
+constexpr int kMaxReruns = 2;
 
 // a build for macOS or Android: the tools have no .exe, the objects are .o, the link is a dylib's or a shared library's
 bool Unix(Target t) { return t != Target::Pe; }
@@ -150,9 +155,19 @@ std::string ImageStampOf(const std::string& text) {
 }
 
 // what to try after a tool failed: antivirus and a long path are the two causes the first starts of other releases met. On a Mac the tools are
-// files of the app (a Windows PC's zip is extracted by the player), and nothing of the Windows kind (a DLL a tool cannot find, a path limit) applies
+// files of the app (a Windows PC's zip is extracted by the player), and nothing of the Windows kind (a DLL a tool cannot find, a path limit) applies.
+// On a phone nothing of either kind does: no download, no antivirus, and what the player can do is free some memory or space, or install the app again
 std::string HintFor(const Layout& layout, const Recipe& recipe, bool did_not_start, uint32_t code, bool vanished) {
     std::string hint;
+    if (recipe.target == Target::Elf) {
+        if (code == kKilled)
+            return "Android stopped part of the work, most likely because the device ran short of memory. Close other apps, then open this one "
+                   "again: what is done so far is kept.";
+        if (did_not_start || vanished)
+            hint = "The device may be out of space, or a file of the app may be missing. Free up some space, then open the app again. If it "
+                   "fails again, install the app again over this one (do not uninstall it first). What is done so far is kept.";
+        return hint;
+    }
     if (Unix(recipe.target)) {
         if (did_not_start || vanished)
             hint = "A file of the app's compiler folder may have been removed or blocked. Download the game again, then start it: what is done so "
@@ -202,24 +217,33 @@ std::string ToolName(const Recipe& recipe, const char* name) {
 enum class Ran { Ok, NotStarted, Failed, Cancelled };
 
 // one program, waited for: the line "run: <command>", then "exit: <what> after N ms". `code` is its exit code; `why` says what stopped one
-// that did not start. Cancelled when `cancel` was set (everything running is ended).
+// that did not start. Cancelled when `cancel` was set (everything running is ended). `rerun_killed`: a program that SIGKILL ended is run again
+// (kMaxReruns times at most, a line of the log each), and `reruns` counts them.
 Ran RunProgram(Runner& run, const fs::path& program, const std::vector<Str>& args, const fs::path& cwd, const std::atomic<bool>& cancel, uint32_t& code,
-               std::string& why) {
-    run.Note("run: " + Command(program, args));
-    int64_t began = NowMs();
-    int id = run.Start(program, args, cwd, why);
-    if (!id) return Ran::NotStarted;
-    for (;;) {
-        Runner::Ended ended = run.Wait(250);
-        if (cancel) {
-            run.KillAll();
-            return Ran::Cancelled;
+               std::string& why, bool rerun_killed = false, std::atomic<uint32_t>* reruns = nullptr) {
+    for (int rerun = 0;; rerun++) {
+        run.Note("run: " + Command(program, args));
+        int64_t began = NowMs();
+        int id = run.Start(program, args, cwd, why);
+        if (!id) return Ran::NotStarted;
+        for (;;) {
+            Runner::Ended ended = run.Wait(250);
+            if (cancel) {
+                run.KillAll();
+                return Ran::Cancelled;
+            }
+            if (!ended.id) continue;
+            if (ended.id != id) continue;  // not ours: nothing else runs now
+            run.Note("exit: " + ExitText(ended.code) + " after " + std::to_string(NowMs() - began) + " ms");
+            code = ended.code;
+            if (ended.code == 0) return Ran::Ok;
+            if (rerun_killed && ended.code == kKilled && rerun < kMaxReruns) {
+                run.Note("killed (signal 9) by the system, not by this build: run again (" + std::to_string(rerun + 1) + " of " + std::to_string(kMaxReruns) + ")");
+                if (reruns) ++*reruns;
+                break;
+            }
+            return Ran::Failed;
         }
-        if (!ended.id) continue;
-        if (ended.id != id) continue;  // not ours: nothing else runs now
-        run.Note("exit: " + ExitText(ended.code) + " after " + std::to_string(NowMs() - began) + " ms");
-        code = ended.code;
-        return ended.code == 0 ? Ran::Ok : Ran::Failed;
     }
 }
 
@@ -251,7 +275,7 @@ bool MakePicturesImpl(const Layout& layout, const Recipe& recipe, const ReadPict
     fs::create_directories(layout.data, ec);
     uint32_t code = 0;
     switch (RunProgram(run, ToolPath(layout, recipe, "buffy_config"), {A("--pictures"), A("levelThumbnails.mtx"), A("launch_buffy.xpr"), layout.data.native()},
-                       scratch, cancel, code, why)) {
+                       scratch, cancel, code, why, recipe.target == Target::Elf)) {
         case Ran::Ok:
             break;
         case Ran::Cancelled:
@@ -341,7 +365,10 @@ private:
 bool Builder::RunTool(const std::string& step, const char* tool, const std::vector<Str>& args, const fs::path& cwd) {
     std::string why;
     uint32_t code = 0;
-    switch (RunProgram(run_, ToolPath(layout_, recipe_, tool), args, cwd, progress_.cancel, code, why)) {
+    const uint32_t reruns_before = progress_.killed_reruns;
+    const Ran ran = RunProgram(run_, ToolPath(layout_, recipe_, tool), args, cwd, progress_.cancel, code, why, recipe_.target == Target::Elf, &progress_.killed_reruns);
+    if (progress_.killed_reruns != reruns_before) Changed();  // (the host's log says so)
+    switch (ran) {
         case Ran::Ok:
             return true;
         case Ran::Cancelled:
@@ -524,21 +551,25 @@ bool Builder::Compile() {
     base.push_back(A("-c"));
 
     std::map<int, const Job*> running;
+    std::map<const Job*, int> reruns;  // per file: how many times Android's killer ended its compiler (Android only)
     size_t next = 0;
     auto stop = [&]() {
         run_.KillAll();
         RemoveTemps();
     };
+    auto start = [&](const Job& job, std::string& why) {
+        std::vector<Str> args = base;
+        args.push_back(src_ == work_ ? A(job.name + ".cpp") : job.source.native());  // beside the objects: by name
+        args.push_back(A("-o"));
+        args.push_back(A(job.object.filename().string() + ".tmp"));
+        run_.Note("run: clang " + job.name + ".cpp");
+        return run_.Start(ToolPath(layout_, recipe_, "clang"), args, work_, why);
+    };
     while (next < jobs_.size() || !running.empty()) {
         while (running.size() < slots && next < jobs_.size()) {
             const Job& job = jobs_[next++];
-            std::vector<Str> args = base;
-            args.push_back(src_ == work_ ? A(job.name + ".cpp") : job.source.native());  // beside the objects: by name
-            args.push_back(A("-o"));
-            args.push_back(A(job.object.filename().string() + ".tmp"));
             std::string why;
-            run_.Note("run: clang " + job.name + ".cpp");
-            int id = run_.Start(ToolPath(layout_, recipe_, "clang"), args, work_, why);
+            int id = start(job, why);
             if (!id) {
                 stop();
                 return Fail("Compiling " + job.name + ".cpp", ToolName(recipe_, "clang") + " could not be started (" + why + ")", HintFor(layout_, recipe_, true, 0, false));
@@ -557,6 +588,23 @@ bool Builder::Compile() {
         running.erase(it);
         if (ended.code != 0) {
             run_.Note("clang " + job.name + ".cpp: " + ExitText(ended.code));
+            int& killed = reruns[&job];
+            if (recipe_.target == Target::Elf && ended.code == kKilled && killed < kMaxReruns) {
+                // not a failure of the file: the system ended its compiler (low memory, or the phantom-process limit), so it is compiled again
+                killed++;
+                run_.Note("clang " + job.name + ".cpp: killed (signal 9) by the system, not by this build: run again (" + std::to_string(killed) + " of " +
+                          std::to_string(kMaxReruns) + ")");
+                progress_.killed_reruns++;
+                Changed();  // (the host's log says so)
+                std::string why;
+                int id = start(job, why);
+                if (!id) {
+                    stop();
+                    return Fail("Compiling " + job.name + ".cpp", ToolName(recipe_, "clang") + " could not be started (" + why + ")", HintFor(layout_, recipe_, true, 0, false));
+                }
+                running[id] = &job;
+                continue;
+            }
             stop();
             return Fail("Compiling " + job.name + ".cpp", ToolName(recipe_, "clang") + " failed (" + ExitText(ended.code) + ")", HintFor(layout_, recipe_, false, ended.code, false));
         }
@@ -650,8 +698,9 @@ bool Builder::Install() {
     if (found != recipe_.stamp) {
         run_.Note("stamp: built \"" + found + "\", expected \"" + recipe_.stamp + "\"");
         return Fail("Checking " + recipe_.library, "the new file is not for this program (its stamp differs)",
-                    Unix(recipe_.target) ? "The compiler files and this app may not belong together: download the game again."
-                                                    : "The compiler files and this program may not belong together: extract the whole zip again.");
+                    recipe_.target == Target::Elf ? "The app's own files do not belong together: install the app again over this one (do not uninstall it first)."
+                    : Unix(recipe_.target)        ? "The compiler files and this app may not belong together: download the game again."
+                                                  : "The compiler files and this program may not belong together: extract the whole zip again.");
     }
     fs::path final_dll = layout_.Build() / recipe_.library;
     std::error_code ec;
@@ -662,7 +711,8 @@ bool Builder::Install() {
     }
     if (ec)
         return Fail("Saving " + recipe_.library, ec.message(),
-                    "If the game is running, close it and start it again. Otherwise antivirus software may be holding the file. " +
+                    (recipe_.target == Target::Elf ? std::string("Close the app completely and open it again. ")
+                                                   : std::string("If the game is running, close it and start it again. Otherwise antivirus software may be holding the file. ")) +
                         HintFor(layout_, recipe_, false, 0, false));
     fs::remove_all(layout_.Build() / "new", ec);
     WriteFile(layout_.Build() / (recipe_.library + ".stamp"), (found + "\n").data(), found.size() + 1);
@@ -780,6 +830,8 @@ std::string Blocker(const Layout& layout, const Recipe& recipe, bool translate) 
                 std::error_code ec;
                 std::string what = fs::is_directory(c, ec) ? "compiler/" + U8(f.lexically_relative(c)) : std::string("compiler/");
                 if (recipe.target == Target::Elf && !layout.tools.empty() && f.parent_path() == layout.tools) what = U8(f.filename());  // a tool: in the library folder, not in compiler/
+                if (recipe.target == Target::Elf)
+                    return "The app is incomplete: " + what + " is missing. Install the app again over this one (do not uninstall it first).";
                 return "The app is incomplete: " + what + " is missing. Download the game again.";
             }
             return "The compiler folder is missing " + U8(f.filename()) + " (" + U8(c) + "). Extract the whole zip again, keeping its folders together, then start the game.";
@@ -791,13 +843,17 @@ std::string Blocker(const Layout& layout, const Recipe& recipe, bool translate) 
     // can the folders be written? a file is made and removed
     for (const fs::path& dir : {layout.Work(), layout.Build()}) {
         fs::path probe = dir / "write-test.tmp";
-        if (!WriteFile(probe, "x", 1))
+        if (!WriteFile(probe, "x", 1)) {
+            if (recipe.target == Target::Elf) return "The app cannot save files on this device. Free up some space, then open the app again.";
             return "The folder " + U8(dir) + " cannot be written to. Move the game to a folder you can write to, such as Documents, or choose one with --data.";
+        }
         fs::remove(probe, ec);
     }
     fs::space_info space = fs::space(layout.Work(), ec);
-    if (!ec && space.available < (1ull << 30))
+    if (!ec && space.available < (1ull << 30)) {
+        if (recipe.target == Target::Elf) return "Getting the game ready needs 1 GB of free space on this device. Free up some space, then open the app again.";
         return "Preparing the game needs 1 GB of free space on the drive of " + U8(layout.Work()) + ".";
+    }
     return {};
 }
 

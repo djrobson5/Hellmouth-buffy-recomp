@@ -96,6 +96,7 @@ struct Progress {
     std::atomic<uint32_t> first_wave{1};                   // files compiled before the time left means anything
     std::atomic<int64_t> compile_start_ms{0};              // steady clock
     std::atomic<bool> cancel{false};
+    std::atomic<uint32_t> killed_reruns{0};               // programs the system's SIGKILL ended and the build ran again (Android only)
     std::function<void()> changed;
     // 0 to 1. The stages that do not report in between count for what they take: the compiles take nearly all the time, so
     // they count by the bytes of source done, as the big files take longer
