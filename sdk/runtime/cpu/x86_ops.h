@@ -33,7 +33,10 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 // name as an alias of its body (-alias __imp_sub_X sub_X, from a response file that app/game_build.cpp writes from exports.def
 // and the executable's list of overrides). The executable reaches the dylib's bodies (X86_EXTERN_FUNC) through slots that
 // dispatch::Load fills with dlsym, as a Mach-O executable cannot import what is loaded after it starts.
-#if defined(X86_GAME_CODE) && defined(__APPLE__)
+// Everywhere that is not Windows (macOS, Android) it is that second way: _WIN32 is the one test. On Android the code is an ELF shared
+// library whose runtime is a shared library too (libmain.so), the library's DT_NEEDED: its undefined names bind to it, and the aliases
+// are --defsym (app/game_build.cpp).
+#if defined(X86_GAME_CODE) && !defined(_WIN32)
 #define X86_HOST_API
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl)
@@ -42,7 +45,7 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))
 #else
-#if defined(XBE_GAME_CODE_DLL) && defined(__APPLE__)
+#if defined(XBE_GAME_CODE_DLL) && !defined(_WIN32)
 #define X86_HOST_API __attribute__((visibility("default")))
 #define X86_HOST_EXPORT __attribute__((visibility("default")))
 #elif defined(XBE_GAME_CODE_DLL)
@@ -57,7 +60,7 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 #endif
 
 #define X86_FUNC(name) extern "C" X86_HOST_EXPORT void name(X86Context& __restrict ctx, uint8_t* base)
-#if defined(XBE_GAME_CODE_DLL) && defined(__APPLE__) && !defined(X86_GAME_CODE)
+#if defined(XBE_GAME_CODE_DLL) && !defined(_WIN32) && !defined(X86_GAME_CODE)
 // the executable's reach into the dylib: a call through a slot that dispatch::Load fills by name (it fails, naming the symbol,
 // when the dylib lacks one). X86_HOST_API: defined in cpu/dispatch.cpp.
 X86_HOST_API X86Func* x86_extern_register(const char* name, X86Func** slot);
@@ -69,9 +72,9 @@ X86_HOST_API X86Func* x86_extern_register(const char* name, X86Func** slot);
 #define X86_EXTERN_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
 #endif
 // [xbe] trace: logs the caller and arguments on entry, eax on return
-#if defined(X86_GAME_CODE) && defined(__APPLE__)
-// the dylib has no weak definition to fall back to: a traced function would need its own alias (not made)
-#define X86_TRACED_FUNC(name, impl, va) static_assert(sizeof(#name) == 0, "[xbe] trace is not supported in the macOS game code dylib")
+#if defined(X86_GAME_CODE) && !defined(_WIN32)
+// the game code library (macOS dylib, Android shared library) has no weak definition to fall back to: a traced function would need its own alias (not made)
+#define X86_TRACED_FUNC(name, impl, va) static_assert(sizeof(#name) == 0, "[xbe] trace is not supported in the game code library (macOS, Android)")
 #else
 #define X86_TRACED_FUNC(name, impl, va)                                        \
     extern "C" void name##_traced(X86Context& __restrict ctx, uint8_t* base) { \
