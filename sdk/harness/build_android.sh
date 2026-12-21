@@ -4,20 +4,23 @@
 # runs (app/game_build.cpp, Target::Elf), which makes it ON the phone with the Android build of clang and lld (tools/android/build_toolchain.sh).
 #   -r repo (holding sdk/ and src/)   -g generated folder of the image   -o out folder   -n exe name (default Buffy: the relaunch finds it by that name)
 #   -G folder for the generated objects (unused: none are built)
+#   -t folder tools/android/build_tools.sh left (its sdk_names.txt goes in compiler/, the names buffy_config binds)
 # env: NDK (the Android NDK), JOBS, HOST_OPT (-O1, as the harness's other builds)
 # Leaves in <out>: <name> (the executable), libmain.so (the runtime), game_code/ (the ABI token, game_code_flags.h, first_start_check: the first
 # start's build code for Android), compiler/ (what that build finds beside the tools: include/, lib/ with the C library's link stubs,
-# overrides.txt). The compiler and linker themselves (libclang.so, liblld.so) are not made here; they go in compiler/clang and compiler/ld.lld on the phone.
-# The game's code is not built here: `first_start_check --sources <generated> --runtime <out>/libmain.so` does it, on the phone (or on a Mac, with a clang and an
-# ld.lld that run there, as a check of the link line).
+# overrides.txt, and with -t sdk_names.txt and xdk/4432/layout.toml). The tools themselves are not made here: libclang.so and liblld.so (tools/android/build_toolchain.sh)
+# and libxbe_recomp.so and libbuffy_config.so (tools/android/build_tools.sh) are lib*.so files of the app's native library folder, which first_start_check
+# is given with --tools; compiler/ is its --app folder's data files (the app unpacks them from its assets).
+# The game's code is not built here: `first_start_check --tools <folder of the lib*.so tools> --app <out> --data <folder> --game <disc image> --runtime <out>/libmain.so`
+# does it, on the phone (or on a Mac, with a clang and an lld that run there under those names, as a check of the link line).
 set -e
-while getopts r:g:o:n:G: opt; do
+while getopts r:g:o:n:G:t: opt; do
     case $opt in
-        r) REPO=$OPTARG ;; g) GEN=$OPTARG ;; o) OUT=$OPTARG ;; n) NAME=$OPTARG ;; G) ;;
-        *) sed -n 2,11p "$0"; exit 2 ;;
+        r) REPO=$OPTARG ;; g) GEN=$OPTARG ;; o) OUT=$OPTARG ;; n) NAME=$OPTARG ;; G) ;; t) TOOLS=$OPTARG ;;
+        *) sed -n 2,15p "$0"; exit 2 ;;
     esac
 done
-[ -n "$REPO" ] && [ -n "$GEN" ] && [ -n "$OUT" ] || { sed -n 2,11p "$0"; exit 2; }
+[ -n "$REPO" ] && [ -n "$GEN" ] && [ -n "$OUT" ] || { sed -n 2,15p "$0"; exit 2; }
 NAME=${NAME:-Buffy}
 REPO=$(realpath "$REPO"); GEN=$(realpath "$GEN"); mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 HERE=$(dirname "$(realpath "$0")"); RT=$REPO/sdk/runtime
@@ -52,7 +55,7 @@ EOF
 echo "built $OUT/$NAME and $OUT/libmain.so"
 
 # the first start's build code, for Android: with the ELF flags (game_code_flags.h) it builds a shared library
-"$CXX" -std=c++20 -O1 -pie -static-libstdc++ -Wno-deprecated-declarations -I"$RT" -I"$CODE" -I"$GEN" \
+"$CXX" -std=c++20 -O1 -pie -static-libstdc++ -Wl,-z,max-page-size=16384 -Wno-deprecated-declarations -I"$RT" -I"$CODE" -I"$GEN" \
     "$REPO/tools/first_start_check.cpp" "$RT/app/game_build.cpp" "$RT/kernel/disc.cpp" "$RT/kernel/crypto.cpp" -o "$CODE/first_start_check"
 
 # what it finds beside the compiler: the headers, the C library's link stubs (API 30) and the runtime's overrides
@@ -62,3 +65,8 @@ cp "$RT/cpu/x86_ops.h" "$RT/cpu/x86_context.h" "$C/include/cpu/"
 cp "$RT"/cpu/freestanding/* "$C/include/freestanding/"
 for l in libc.so libm.so; do cp -f "$LLVM/sysroot/usr/lib/aarch64-linux-android/30/$l" "$C/lib/$l"; done
 NM=$LLVM/bin/llvm-nm "$REPO/sdk/host/list_overrides.sh" "$OUT/libmain.so" "$C/overrides.txt"
+if [ -n "${TOOLS:-}" ]; then
+    mkdir -p "$C/xdk/4432"
+    cp -f "$TOOLS/sdk_names.txt" "$C/sdk_names.txt"
+    cp -f "$REPO/sdk/xdk/4432/layout.toml" "$C/xdk/4432/"
+fi
