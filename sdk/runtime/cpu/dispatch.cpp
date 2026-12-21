@@ -9,8 +9,12 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include "app/macho_export.h"
+#else
+#include "app/elf_export.h"
+#endif
 #endif
 
 #include <cxxabi.h>
@@ -58,7 +62,7 @@ uint32_t g_entry = X86EntryPoint;
 thread_local X86Resume t_resume{};
 #endif
 
-#if defined(XBE_GAME_CODE_DLL) && defined(__APPLE__)
+#if defined(XBE_GAME_CODE_DLL) && !defined(_WIN32)
 // the X86_EXTERN_FUNC slots of this executable (cpu/x86_ops.h), which register at start up; dispatch::Load fills them
 std::vector<std::pair<const char*, X86Func**>>& Externs() {
     static std::vector<std::pair<const char*, X86Func**>> externs;
@@ -116,11 +120,17 @@ LoadResult Load(const std::filesystem::path& dll, const std::wstring& exe_name, 
 }
 #endif
 
-#if defined(XBE_GAME_CODE_DLL) && defined(__APPLE__)
+#if defined(XBE_GAME_CODE_DLL) && !defined(_WIN32)
 // a name the loader could not bind: is it one of this program's (the runtime, an override, a recompiled body), so that the dylib was made for
 // another version of it, or one of the system's, which a dylib for a newer macOS may want?
 bool IsOurs(const std::string& name) {
-    return name.find("sub_") != std::string::npos || name.find("x86_") != std::string::npos || name.find("X86") != std::string::npos;
+    if (name.find("sub_") != std::string::npos || name.find("x86_") != std::string::npos || name.find("X86") != std::string::npos) return true;
+#ifndef __APPLE__
+    // the C++ runtime the executable exports for the library's exception handling (and bionic's unwinder, which the executable binds the same way)
+    return name.compare(0, 6, "__cxa_") == 0 || name.compare(0, 15, "__gxx_personali") == 0 || name.compare(0, 8, "_Unwind_") == 0 || name.compare(0, 4, "_ZSt") == 0;
+#else
+    return false;
+#endif
 }
 
 LoadResult Load(const std::filesystem::path& dylib, const char* stamp) {
@@ -129,13 +139,22 @@ LoadResult Load(const std::filesystem::path& dylib, const char* stamp) {
         const char* why = dlerror();
         g_dylib_stamp = why ? why : "";
         // the loader binds the dylib's undefined names to this executable before anything of the dylib runs: one the executable does
-        // not export is a dylib for another version of it ("symbol not found in flat namespace '_sub_00012345'")
-        const size_t at = g_dylib_stamp.find("symbol not found");
+        // not export is a dylib for another version of it ("symbol not found in flat namespace '_sub_00012345'"; bionic: `cannot locate
+        // symbol "sub_00012345" referenced by "/data/.../Buffy.so"...`)
+#ifdef __APPLE__
+        const size_t at = g_dylib_stamp.find("symbol not found"), quote = '\'';
+#else
+        const size_t at = g_dylib_stamp.find("cannot locate symbol"), quote = '"';
+#endif
         if (at == std::string::npos) return {LoadStatus::NotLoaded, 0, "", g_dylib_stamp};
-        const size_t q1 = g_dylib_stamp.find('\'', at), q2 = q1 == std::string::npos ? q1 : g_dylib_stamp.find('\'', q1 + 1);
+        const size_t q1 = g_dylib_stamp.find(char(quote), at), q2 = q1 == std::string::npos ? q1 : g_dylib_stamp.find(char(quote), q1 + 1);
         const std::string name = q2 == std::string::npos ? std::string() : g_dylib_stamp.substr(q1 + 1, q2 - q1 - 1);
         if (!name.empty() && !IsOurs(name)) {
+#ifdef __APPLE__
             LoadResult r{LoadStatus::NotLoaded, 0, "", "it needs '" + name + "' from this Mac's system libraries, which this macOS does not have"};
+#else
+            LoadResult r{LoadStatus::NotLoaded, 0, "", "it needs '" + name + "' from this device's system libraries, which this Android does not have"};
+#endif
             r.system_missing = true;
             return r;
         }
@@ -163,10 +182,11 @@ LoadResult Load(const std::filesystem::path& dylib, const char* stamp) {
     // list of the overrides made when the executable was built: a list that is stale or empty would make the dylib define them, and the
     // recompiled originals would run in place of the replacements without a word. The names this executable defines are read from its own
     // file; each must be absent from the dylib.
-    char self[4096];
-    uint32_t self_size = sizeof self;
     std::vector<std::string> overrides;
     std::string why;
+#ifdef __APPLE__
+    char self[4096];
+    uint32_t self_size = sizeof self;
     if (_NSGetExecutablePath(self, &self_size) != 0 || !macho::DefinedNames(std::filesystem::weakly_canonical(self), "sub_", overrides, why))
         return refuse({LoadStatus::NoTables, 0, "", "this program's own overrides could not be read (" + (why.empty() ? std::string("its path is too long") : why) + ")"});
     for (const std::string& name : overrides)
@@ -174,6 +194,24 @@ LoadResult Load(const std::filesystem::path& dylib, const char* stamp) {
             g_dylib_stamp = "the dylib defines " + name + ", which this executable overrides: it was linked with a list of overrides that is not this executable's";
             return refuse({LoadStatus::Stale, 0, "", g_dylib_stamp});
         }
+#else
+    // As a library's own lookup goes through its DT_NEEDED libraries too (the runtime's, which has the overrides), dlsym on the handle would find
+    // the runtime's definition. So both sides are read from their files: the runtime's (the file this function is in: libmain.so, or the program
+    // itself where the two are one) and the game library's.
+    Dl_info here{};
+    std::vector<std::string> defined;
+    if (!dladdr(reinterpret_cast<void*>(&x86_extern_register), &here) || !here.dli_fname ||
+        !elf::DefinedNames(std::filesystem::weakly_canonical(here.dli_fname), "sub_", overrides, why) || !elf::DefinedNames(dylib, "sub_", defined, why))
+        return refuse({LoadStatus::NoTables, 0, "", "the overrides could not be read (" + (why.empty() ? std::string("no path for this program") : why) + ")"});
+    {
+        const std::unordered_set<std::string> mine(overrides.begin(), overrides.end());
+        for (const std::string& name : defined)
+            if (mine.count(name)) {
+                g_dylib_stamp = "the library defines " + name + ", which the runtime overrides: it was linked with a list of overrides that is not the runtime's";
+                return refuse({LoadStatus::Stale, 0, "", g_dylib_stamp});
+            }
+    }
+#endif
     // what the executable calls in the dylib (its overrides call the recompiled body they replace): each by name
     for (auto& [name, slot] : Externs()) {
         *slot = reinterpret_cast<X86Func*>(dlsym(h, name));
@@ -244,7 +282,7 @@ uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordina
 
 }  // namespace dispatch
 
-#if defined(XBE_GAME_CODE_DLL) && defined(__APPLE__)
+#if defined(XBE_GAME_CODE_DLL) && !defined(_WIN32)
 X86Func* x86_extern_register(const char* name, X86Func** slot) {
     Externs().push_back({name, slot});
     return nullptr;

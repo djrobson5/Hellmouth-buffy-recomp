@@ -22,9 +22,10 @@ struct LoadResult {
 LoadResult Load(const std::filesystem::path& dll, const std::wstring& exe_name, const char* stamp);
 }  // namespace dispatch
 
-#if defined(XBE_GAME_CODE_DLL) && defined(__APPLE__)
+#if defined(XBE_GAME_CODE_DLL) && !defined(_WIN32)
 namespace dispatch {
-// macOS: the dylib at an absolute path, bound to this executable (dlopen RTLD_NOW|RTLD_LOCAL: a name it needs that the executable does
+// macOS, and Android (an ELF shared library, with the runtime's own library as its DT_NEEDED; the overrides are then read from the files of both,
+// as dlsym on the handle would find the runtime's names): the dylib at an absolute path, bound to this executable (dlopen RTLD_NOW|RTLD_LOCAL: a name it needs that the executable does
 // not export fails here, saying which, and is Stale: the dylib was made for another version of the executable), its tables and
 // stamp looked up by name, the slots of the executable's X86_EXTERN_FUNC calls filled, and a check that the dylib defines none of the
 // sub_ functions this executable defines (its overrides: a dylib that did would win over them, as a weak definition does, and silently
