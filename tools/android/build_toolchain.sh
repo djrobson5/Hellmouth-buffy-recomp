@@ -6,7 +6,7 @@
 # libraries) named lib*.so, because Android runs files only from an app's native library folder and only packs lib*.so files into it
 # (extractNativeLibs=true). The licences and the pin go in <out>/licenses/llvm/ and a line in <out>/VERSIONS.txt. Skips what is already built from
 # the pinned version. The tools aren't wrappers. Clang is told -nostdinc by the first start, so no lib/clang/<version>/include is needed.
-# The build tools of the Mac (tablegen) come from Xcode (/usr/bin/clang): nothing from Homebrew. The NDK 27 does not default to 16 KB pages:
+# The build tools of the Mac (tablegen) come from Xcode (/usr/bin/clang): nothing from Homebrew. We pass the flag for 16 KB pages (the NDK 27 default is untested):
 # both binaries are linked with -z max-page-size=16384 here, and the script checks every LOAD segment.
 #
 # How the tools behave under these names (findings of the device test on a Retroid Pocket 5, Android 13, Dec 2026):
